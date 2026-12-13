@@ -10,6 +10,7 @@ LXC=/var/lib/lxc/android
 # Files from the overlays arrive with the build user's ids.
 for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/ssh /etc/flash-bootimage \
+         /etc/systemd/system.conf.d/60-stone-hybris.conf /etc/environment.d/60-stone-hybris.conf \
          /etc/systemd/system/stone-usbnet.service /usr/lib/stone \
          /usr/lib/droid-vendor-overlay /root/.ssh \
          /etc/udev/rules.d/61-stone-dynparts.rules \
