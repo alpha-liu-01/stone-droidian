@@ -1,8 +1,14 @@
 #!/bin/sh
 # stone-usbnet: a USB NCM gadget, so the computer can reach sshd at
-# 10.15.19.82 (NetworkManager profile stone-usb on the phone, 10.15.19.100
-# on the computer). The phone's own USB stack (Android's init.qcom.usb.rc) is
-# emptied in /usr/lib/droid-vendor-overlay so it does not take the UDC.
+# 10.15.19.82 (10.15.19.100 on the computer, see tools/phone). The phone's own
+# USB stack (Android's init.qcom.usb.rc) is emptied in
+# /usr/lib/droid-vendor-overlay so it does not take the UDC.
+#
+# This script sets the address itself: NetworkManager leaves gadget interfaces
+# unmanaged (85-nm-unmanaged.rules, DEVTYPE=gadget). The MAC addresses are
+# random on every boot: kernel #21's u_ether_configfs.h (Qualcomm) refuses
+# host_addr/dev_addr before the function is bound (ENODEV) and after (EBUSY),
+# so the computer finds the interface by its USB strings, not by MAC.
 set -u
 CFG=/sys/kernel/config
 G=$CFG/usb_gadget/stone
@@ -25,8 +31,6 @@ if [ ! -d "$G" ]; then
     echo usbnet > "$G/strings/0x409/product"
     echo ncm > "$G/configs/c.1/strings/0x409/configuration"
     echo 500 > "$G/configs/c.1/MaxPower"
-    echo 02:00:5e:10:15:19 > "$G/functions/ncm.usb0/host_addr"
-    echo 02:00:5e:10:15:82 > "$G/functions/ncm.usb0/dev_addr"
     ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/"
 fi
 
@@ -44,4 +48,8 @@ done
 
 cur=$(cat "$G/UDC" 2>/dev/null)
 [ "$cur" = "$udc" ] || echo "$udc" > "$G/UDC"
-echo "stone-usbnet: bound to $udc, interface $(cat $G/functions/ncm.usb0/ifname 2>/dev/null)"
+ifname=$(cat "$G/functions/ncm.usb0/ifname" 2>/dev/null)
+[ -n "$ifname" ] || ifname=usb0
+ip addr replace 10.15.19.82/24 dev "$ifname"
+ip link set "$ifname" up
+echo "stone-usbnet: bound to $udc, $ifname up as 10.15.19.82/24"

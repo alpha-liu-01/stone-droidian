@@ -9,14 +9,13 @@ LXC=/var/lib/lxc/android
 
 # Files from the overlays arrive with the build user's ids.
 for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
-         /etc/ssh /etc/NetworkManager/system-connections \
+         /etc/ssh /etc/flash-bootimage \
          /etc/systemd/system/stone-usbnet.service /usr/lib/stone \
          /usr/lib/droid-vendor-overlay /root/.ssh \
          /etc/udev/rules.d/61-stone-dynparts.rules \
          /etc/apt/preferences.d/50-stone-next; do
     if [ -e "$p" ]; then chown -R root:root "$p"; fi
 done
-chmod 600 /etc/NetworkManager/system-connections/stone-usb.nmconnection
 chmod 600 /etc/ssh/ssh_host_*_key
 chmod 644 /etc/ssh/ssh_host_*_key.pub
 chmod 700 /root/.ssh
