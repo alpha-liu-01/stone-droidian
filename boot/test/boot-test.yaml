@@ -1,0 +1,8 @@
+# boot/test.sh: runs test/vm-test.sh in debos' fakemachine VM. No root
+# filesystem is built; architecture only makes debos expect arm64.
+architecture: arm64
+actions:
+  - action: run
+    description: boot/init against the test disk
+    chroot: false
+    script: vm-test.sh

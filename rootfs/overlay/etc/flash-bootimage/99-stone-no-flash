@@ -1,0 +1,5 @@
+# stone: never let flash-bootimage write boot, dtbo or vbmeta or switch slots.
+# boot_b is built by stone-droidian's boot/build.sh and flashed by hand; a
+# Droidian kernel package would otherwise flash its own image here. This file
+# is read after the kernel package's /lib/flash-bootimage/<version>.conf.
+FLASH_BOOTIMAGE=no

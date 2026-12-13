@@ -1,0 +1,322 @@
+#!/bin/sh
+# First init for Droidian on sunstone (docs/roadmap-02-boot.md).
+#
+# The userdata GPT partition is the Droidian root filesystem itself
+# (rootfs/mkimage.sh). This init mounts it, then builds the layout that
+# Droidian's own initramfs (initramfs-tools-halium, scripts/halium,
+# "Normal boot" branch, Android image in "rootfs" mode) leaves for systemd:
+#
+#   /var/lib/lxc/android/rootfs  the Halium image, loop, read-only
+#   /android                     bind of that image
+#   /android/data                bind of /userdata/android-data (persistent)
+#   /android/system              bind of the image's /system
+#   /dev/mapper/dynpart-*        super, booted slot only, read-only
+#   /android/vendor              dynpart-vendor<slot>, read-only
+#
+# android-mount.service (lxc-android's mount-android.sh) does the rest at
+# runtime, as on any Droidian device. Before switch_root this init also
+# applies the vendor fixups, installs the kernel's out-of-tree modules,
+# grows the filesystem to the partition and sets the clock.
+#
+# Carried over from stone-ut's boot/ut-init/init: the mount points the
+# Android 14 vendor ramdisk lacks, the recovery branch, the USB serial
+# failure report, the boot-mode log and the clock.
+
+export PATH=/bin
+
+mkdir -p /proc /sys /dev /tmp /config /newroot
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts
+mount -t devpts devpts /dev/pts
+
+# P is where /proc, /sys and /dev are: here, or under /newroot once moved.
+P=
+log() {
+    echo "stone-init: $*" > "$P/dev/kmsg"
+    echo "$*" >> /tmp/report.txt
+}
+
+# No console and no fbcon: a failure is only visible over USB. The host
+# sees a CDC ACM serial port (0525:a4a7, product "boot-fail") that repeats
+# this report and the kernel log every 3 s.
+fail() {
+    log "FAIL: $*"
+    mount -t configfs none /config 2>/dev/null
+    G=/config/usb_gadget/g1
+    mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" "$G/functions/acm.GS0"
+    echo 0x0525 > "$G/idVendor"
+    echo 0xa4a7 > "$G/idProduct"
+    echo stone-droidian > "$G/strings/0x409/manufacturer"
+    echo boot-fail > "$G/strings/0x409/product"
+    serial=stone
+    for x in $(cat "$P/proc/cmdline" 2>/dev/null); do
+        case "$x" in
+        androidboot.serialno=*) serial=${x#*=} ;;
+        esac
+    done
+    echo "$serial" > "$G/strings/0x409/serialnumber"
+    echo fail > "$G/configs/c.1/strings/0x409/configuration"
+    ln -s "$G/functions/acm.GS0" "$G/configs/c.1/" 2>/dev/null
+    i=0
+    while [ -z "$(ls "$P/sys/class/udc" 2>/dev/null)" ] && [ "$i" -lt 300 ]; do
+        i=$((i + 1))
+        sleep 0.1
+    done
+    ls "$P/sys/class/udc" 2>/dev/null | head -n 1 > "$G/UDC"
+    while true; do
+        {
+            echo "===== STONE-DROIDIAN-FAIL-BEGIN ====="
+            cat /tmp/report.txt
+            echo "===== DMESG ====="
+            dmesg
+            echo "===== STONE-DROIDIAN-FAIL-END ====="
+        } > "$P/dev/ttyGS0" 2>/dev/null
+        sleep 3
+    done
+}
+
+log "init start"
+
+# Recovery. stone has no recovery partition: as with crDroid ("recovery as
+# boot"), the bootloader boots this image for recovery too, and passes
+# androidboot.force_normal_boot=1 only for a normal boot. For a recovery boot,
+# unpack UBports' unified recovery ramdisk (the one in stone-ut's boot image)
+# into a tmpfs and hand over to its Android init. A charger boot
+# (androidboot.mode=charger) is not a recovery boot. Droidian's initramfs
+# makes the same choice (identify_boot_mode).
+NORMAL_BOOT=
+BOOT_MODE=
+for x in $(cat /proc/cmdline); do
+    case "$x" in
+    androidboot.force_normal_boot=1) NORMAL_BOOT=y ;;
+    androidboot.mode=*) BOOT_MODE=${x#*=} ;;
+    esac
+done
+if [ -z "$NORMAL_BOOT" ] && [ "$BOOT_MODE" != charger ] && [ -f /ramdisk-recovery.img ]; then
+    log "recovery boot (no androidboot.force_normal_boot=1)"
+    mkdir -p /recovery
+    mount -t tmpfs -o mode=0755 tmpfs /recovery || fail "could not mount the recovery tmpfs"
+    (cd /recovery && gzip -dc /ramdisk-recovery.img | cpio -i -d -m) || fail "could not unpack the recovery ramdisk"
+    [ -e /recovery/system/bin/init ] || fail "recovery ramdisk has no /system/bin/init"
+    # The vendor ramdisk's /lib/modules are GKI modules that do not match this
+    # kernel; leave them behind, so first-stage init skips module loading
+    # instead of failing on them. Android's init mounts /proc, /sys and /dev.
+    umount /dev/pts
+    umount /dev
+    umount /sys
+    umount /proc
+    exec switch_root /recovery /init
+fi
+
+part_dev() {
+    name="$1"
+    for ue in /sys/class/block/*/uevent; do
+        if grep -q "^PARTNAME=${name}$" "$ue"; then
+            devname=$(sed -n 's/^DEVNAME=//p' "$ue")
+            echo "/dev/${devname}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+SLOT=
+for x in $(cat /proc/cmdline); do
+    case "$x" in
+    androidboot.slot_suffix=*) SLOT=${x#*=} ;;
+    esac
+done
+
+i=0
+USERDATA=""
+while [ "$i" -lt 100 ]; do
+    USERDATA=$(part_dev userdata) && break
+    i=$((i + 1))
+    sleep 0.1
+done
+[ -n "$USERDATA" ] || fail "userdata partition not found"
+[ -b "$USERDATA" ] || fail "userdata node $USERDATA missing"
+SUPER=$(part_dev super) || log "super partition not found"
+log "userdata is $USERDATA, super is ${SUPER:-missing}, slot ${SLOT:-none}"
+
+mount -t ext4 -o rw "$USERDATA" /newroot || fail "failed to mount $USERDATA"
+[ -x /newroot/sbin/init ] || fail "missing /sbin/init"
+[ -x /newroot/usr/bin/python3 ] || fail "missing python3 in the root filesystem"
+ANDROID_IMG=/var/lib/lxc/android/android-rootfs.img
+[ -f "/newroot$ANDROID_IMG" ] || log "$ANDROID_IMG is absent"
+
+LOGDIR=/newroot/var/log/stone
+mkdir -p "$LOGDIR"
+# One line per boot, kept across boots: what the bootloader asked for
+# (androidboot.mode, e.g. charger) and why the PMIC powered on.
+PON=$(dmesg | sed -n 's/.*PMIC@SID0 Power-on reason: //p' | head -n 1)
+BL=$LOGDIR/boot-modes.log
+{
+    [ -f "$BL" ] && tail -n 49 "$BL"
+    echo "uptime=$(cut -d' ' -f1 /proc/uptime) mode=${BOOT_MODE:-none} force_normal_boot=${NORMAL_BOOT:-n} slot=${SLOT:-none} pon=${PON:-unknown}"
+} > "$BL.new" && mv "$BL.new" "$BL"
+log "boot mode ${BOOT_MODE:-none}, power-on reason: ${PON:-unknown}"
+
+mount --move /proc /newroot/proc || fail "could not move /proc"
+mount --move /sys /newroot/sys || fail "could not move /sys"
+mount --move /dev /newroot/dev || fail "could not move /dev"
+P=/newroot
+
+# From here on the root filesystem's own tools do the work (util-linux mount,
+# dmsetup, e2fsprogs, python3), with the same paths Droidian uses.
+R() { chroot /newroot "$@"; }
+
+# Grow the filesystem to the whole partition. The image is written about
+# 1 GiB larger than its contents; the partition is much larger. Droidian's
+# initramfs does the same (resize_userdata_if_needed). Online, ext4.
+PSECT=$(cat "/newroot/sys/class/block/${USERDATA#/dev/}/size" 2>/dev/null)
+FSINFO=$(R /usr/sbin/dumpe2fs -h "$USERDATA" 2>/dev/null)
+FSBLK=$(echo "$FSINFO" | sed -n 's/^Block count: *//p')
+BSIZE=$(echo "$FSINFO" | sed -n 's/^Block size: *//p')
+if [ -n "$PSECT" ] && [ -n "$FSBLK" ] && [ -n "$BSIZE" ]; then
+    PBYTES=$((PSECT * 512))
+    FSBYTES=$((FSBLK * BSIZE))
+    if [ $((PBYTES - FSBYTES)) -gt $((64 * 1024 * 1024)) ]; then
+        log "growing the filesystem: $FSBYTES -> $PBYTES bytes"
+        if R /usr/sbin/resize2fs "$USERDATA" > "$LOGDIR/resize2fs.txt" 2>&1; then
+            log "resize2fs done"
+        else
+            log "resize2fs failed, see /var/log/stone/resize2fs.txt"
+        fi
+    fi
+else
+    log "filesystem size not checked (partition '$PSECT' sectors, fs '$FSBLK' x '$BSIZE')"
+fi
+
+# The Halium image on the container root, read-only, and /android as a bind
+# of it, as Droidian's initramfs does for an android-rootfs.img.
+if [ -f "/newroot$ANDROID_IMG" ]; then
+    R /usr/bin/mount -o loop,ro "$ANDROID_IMG" /var/lib/lxc/android/rootfs \
+        || log "could not mount $ANDROID_IMG"
+fi
+if [ -d /newroot/var/lib/lxc/android/rootfs/system ]; then
+    R /usr/bin/mount -o bind /var/lib/lxc/android/rootfs /android
+    # Android's /data, shared by the root filesystem and the container. On
+    # Droidian /userdata is the userdata partition; here userdata is the root
+    # filesystem, so /userdata is a plain directory on it, still persistent.
+    mkdir -p /newroot/userdata/android-data
+    R /usr/bin/mount -o bind /userdata/android-data /android/data
+    R /usr/bin/mount -o bind /var/lib/lxc/android/rootfs/system /android/system
+    log "Halium image mounted, /android and /android/data bound"
+else
+    log "no Halium image mounted; /android left as it is"
+fi
+
+# super: the booted slot's logical partitions as /dev/mapper/dynpart-<name>,
+# the names mount-android.sh and Droidian's initramfs use. The table comes
+# from parse-android-dynparts, stone's version (rootfs/rootfs-fixes.sh), which
+# reads the slot from the command line. No udev yet: dmsetup makes the nodes.
+# The vendor fstab's logical odm is found by mount-android.sh's
+# find_partition_path only under /dev/disk/by-*, so each mapped partition
+# also gets /dev/disk/by-name/<name> (devtmpfs survives switch_root).
+if [ -n "$SUPER" ]; then
+    TABLE=$(R /usr/sbin/parse-android-dynparts "$SUPER" 2> "$LOGDIR/dynparts.txt")
+    if [ -n "$TABLE" ]; then
+        R /usr/bin/env DM_DISABLE_UDEV=1 /usr/sbin/dmsetup create --concise "$TABLE" \
+            >> "$LOGDIR/dynparts.txt" 2>&1 || log "dmsetup create failed"
+        R /usr/bin/env DM_DISABLE_UDEV=1 /usr/sbin/dmsetup mknodes >> "$LOGDIR/dynparts.txt" 2>&1
+    fi
+    mkdir -p /newroot/dev/disk/by-name
+    for m in /newroot/dev/mapper/dynpart-*; do
+        [ -e "$m" ] || continue
+        n=${m##*/dynpart-}
+        ln -sfn "../../mapper/dynpart-$n" "/newroot/dev/disk/by-name/$n"
+    done
+    log "dynparts: $(ls /newroot/dev/mapper | grep '^dynpart-' | tr '\n' ' ')"
+fi
+
+# vendor and vendor_dlkm under /android, as Droidian's initramfs does
+# (mount_vendor_partitions, then moved to /android/vendor).
+for img in "dynpart-vendor$SLOT" dynpart-vendor; do
+    [ -e "/newroot/dev/mapper/$img" ] || continue
+    if R /usr/bin/mount -o ro "/dev/mapper/$img" /android/vendor; then
+        if [ -e /newroot/android/vendor/build.prop ]; then
+            log "vendor from $img"
+            break
+        fi
+        R /usr/bin/umount /android/vendor
+    fi
+done
+for img in "dynpart-vendor_dlkm$SLOT" dynpart-vendor_dlkm; do
+    [ -e "/newroot/dev/mapper/$img" ] || continue
+    if R /usr/bin/mount -o ro "/dev/mapper/$img" /android/vendor_dlkm; then
+        if [ -e /newroot/android/vendor_dlkm/etc/build.prop ]; then
+            log "vendor_dlkm from $img"
+            break
+        fi
+        R /usr/bin/umount /android/vendor_dlkm
+    fi
+done
+
+# Vendor fixups (boot/vendor-fixups.py) into /usr/lib/droid-vendor-overlay,
+# which mount-android.sh lays over the container's /vendor. Run every boot:
+# each patch is pinned to the vendor file's SHA256, so a vendor update
+# removes it instead of leaving a stale copy.
+if [ -e /newroot/android/vendor/build.prop ]; then
+    R /usr/bin/python3 -I - /android/vendor < /stone-vendor-fixups.py \
+        > "$LOGDIR/vendor-fixups.txt" 2>&1 || log "vendor fixups failed"
+else
+    log "vendor not mounted"
+fi
+
+# Out-of-tree modules built with this kernel (hci_vhci for bluebinder, ntsync).
+# The carry-over units load them from /lib/modules/stone.
+if [ -d /stone-modules ]; then
+    mkdir -p /newroot/usr/lib/modules/stone
+    for ko in /stone-modules/*.ko; do
+        t=/newroot/usr/lib/modules/stone/${ko##*/}
+        cmp -s "$ko" "$t" || cp "$ko" "$t"
+    done
+fi
+
+NEXT_INIT=/sbin/init
+rm -rf /newroot/stone
+if [ -f /stone-init-trace ]; then
+    rm -rf "$LOGDIR/live"
+    mkdir -p /newroot/stone
+    cp /bin/busybox /newroot/stone/busybox
+    cp /stone-init-trace /newroot/stone/init-trace
+    cp /reboot-bootloader /newroot/stone/reboot-bootloader
+    chmod 755 /newroot/stone/busybox /newroot/stone/init-trace \
+        /newroot/stone/reboot-bootloader
+    NEXT_INIT=/stone/init-trace
+fi
+
+# Wall clock. The Qualcomm RTC cannot be set and counts from 1970. UBports'
+# timekeeper (also in Droidian, timekeeper.service) keeps the offset to real
+# time in Android's /data/time/timekeep, stored at shutdown, but restores it
+# only once systemd runs it. Until then journald stamps everything with 1970.
+# Set RTC + offset now.
+RTC=$(cat /newroot/sys/class/rtc/rtc0/since_epoch 2>/dev/null)
+OFF=$(cat /newroot/userdata/android-data/time/timekeep 2>/dev/null)
+case "$RTC:$OFF" in
+[0-9]*:[0-9]*)
+    case "$RTC$OFF" in
+    *[!0-9]*) log "clock not set: unexpected RTC '$RTC' or offset '$OFF'" ;;
+    *)
+        T=$((RTC + OFF))
+        # Only a plausible result (after 2020-01-01).
+        if [ "$T" -gt 1577836800 ] && R /usr/bin/date -u -s "@$T" > /dev/null; then
+            log "clock set to $T (RTC $RTC + timekeep offset $OFF)"
+        else
+            log "clock not set (RTC $RTC + offset $OFF)"
+        fi
+        ;;
+    esac
+    ;;
+*) log "clock not set: no RTC or no timekeep offset" ;;
+esac
+
+dmesg > "$LOGDIR/initramfs-dmesg.txt" 2>/dev/null
+cp /tmp/report.txt "$LOGDIR/initramfs-report.txt" 2>/dev/null
+sync
+
+log "switch_root to $NEXT_INIT"
+exec switch_root /newroot "$NEXT_INIT"

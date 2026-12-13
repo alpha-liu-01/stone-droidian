@@ -51,7 +51,14 @@ install -m 600 -o "$user" -g "$user" /root/.ssh/authorized_keys "$home/.ssh/auth
 systemctl enable ssh.service
 systemctl enable stone-usbnet.service
 
-# 3. Build record. (The root filesystem fixes are rootfs-fixes.sh, a
+# 3. e2fsprogs. Droidian keeps fsck and resize2fs in its initramfs, so the root
+#    filesystem has none. stone's boot/init grows the filesystem with the root
+#    filesystem's resize2fs instead (docs/roadmap-02-boot.md item 4).
+if ! dpkg -s e2fsprogs >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends e2fsprogs
+fi
+
+# 4. Build record. (The root filesystem fixes are rootfs-fixes.sh, a
 #    separate action.)
 mkdir -p /usr/share/stone
 {
@@ -62,7 +69,7 @@ mkdir -p /usr/share/stone
         'droidian-quirks-api*' droidian-quirks-device lxc-android \
         droidian-apex-manager libhybris libgbinder libgbinder-radio ofono \
         ofono-binder-plugin ofono-binder-plugin-ext-qti python3-gbinder \
-        bluebinder phosh phoc libwlroots12a sensorfw-qt6 openssh-server \
+        bluebinder phosh phoc libwlroots12a sensorfw-qt6 openssh-server e2fsprogs \
         2>/dev/null
 } > /usr/share/stone/build-info.txt
 cat /usr/share/stone/build-info.txt

@@ -69,11 +69,22 @@ else
     RECIPE=generated/droidian.yaml
 fi
 
+# Package cache (rootfs/apt-cache.sh): debos passes http_proxy on to
+# fakemachine, debootstrap and apt; it is not written into the image.
+# STONE_APT_CACHE=0 downloads directly. Stopped again if started here.
+PROXY_ENV=
+if [ "${STONE_APT_CACHE:-1}" != 0 ]; then
+    if [ -z "$(docker ps -q -f name='^stone-apt-cache$')" ]; then
+        trap 'sh "$HERE/apt-cache.sh" stop' EXIT
+    fi
+    PROXY_ENV="-e http_proxy=$(sh "$HERE/apt-cache.sh" start)"
+fi
+
 LOG=$W/logs/$MODE-api$API-$(date +%Y%m%d-%H%M).log
-echo "building $RECIPE, log $LOG"
+echo "building $RECIPE, log $LOG${PROXY_ENV:+, ${PROXY_ENV#-e }}"
 docker run --rm --name "stone-debos-$MODE" \
     --user "$(id -u):$(id -g)" --group-add "$(getent group kvm | cut -d: -f3)" \
-    --device /dev/kvm \
+    --device /dev/kvm $PROXY_ENV \
     -e TMPDIR=/scratch -v "$W/tmp:/scratch" \
     -v "$SRC:/recipes" -w /recipes \
     godebos/debos:latest --cpus=16 --memory=16G --scratchsize=60G "$RECIPE" \
@@ -81,6 +92,13 @@ docker run --rm --name "stone-debos-$MODE" \
 if [ "$MODE" = stone ]; then
     mkdir -p "$W/out"
     mv "$SRC/out/stone-droidian-rootfs.img" "$W/out/"
+    # Droidian's build-configuration.sh writes 01proxy and polish.yaml
+    # removes it; make sure the cache address never ships.
+    if /usr/sbin/debugfs -R 'ls /etc/apt/apt.conf.d' "$W/out/stone-droidian-rootfs.img" 2>/dev/null \
+            | grep -q 01proxy; then
+        echo "error: /etc/apt/apt.conf.d/01proxy left in the image" >&2
+        exit 1
+    fi
     (cd "$W/out" && sha256sum stone-droidian-rootfs.img > stone-droidian-rootfs.img.sha256)
     # The phone's host key, for tools/phone (ssh before the first boot).
     echo "10.15.19.82 $(cut -d' ' -f1,2 "$S/etc/ssh/ssh_host_ed25519_key.pub")" > "$W/secrets/known_hosts"

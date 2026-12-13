@@ -35,6 +35,12 @@ Goal: debos can run an arm64 recipe on this x86_64 host without root.
 - Cloned the two Droidian repositories to `/run/media/alpha/YMTC/stone-droidian-build/src/`, pulled `godebos/debos`.
 - debootstrap of the `rolling` suite ran inside fakemachine without any host change.
 
+**Update (stage 2): package cache.** Each build downloaded about 750 MB from `releases.droidian.org`, and the download is most of a build's time. On 2026-12-13 the server gave 600–700 kB/s at 02:23 and 120–240 kB/s at 07:52, so the same build took 43 min and then 93 min, with the CPU mostly idle. `rootfs/apt-cache.sh` now runs apt-cacher-ng (Ubuntu 24.04's 3.7.4, `rootfs/apt-cache/Dockerfile`) as container `stone-apt-cache`:
+- it runs as the user, with its cache in `apt-cache/` on the build drive;
+- it is published only on the docker bridge address, `172.17.0.1:3142`, not on the LAN.
+
+`build.sh` starts the cache, passes `http_proxy` to debos, and stops the cache afterwards if it started it. debos hands `http_proxy` to fakemachine, debootstrap and apt. Droidian's `build-configuration.sh` writes `/etc/apt/apt.conf.d/01proxy` in `droidian_base.yaml`, and `polish.yaml` removes it after the stone layer. `build.sh` fails if `01proxy` is still in the image. Every source is plain HTTP, so all of it can be cached. A fetch from inside fakemachine through the cache was checked; a full build through it has not run yet. `STONE_APT_CACHE=0` downloads directly. `sh rootfs/apt-cache.sh status` shows the cache size and traffic.
+
 ## 2. Upstream api34 phone root filesystem, unmodified
 
 Goal: find out whether Droidian `next` at api34 installs at all. A community report from December 2026 says `next` was not cleanly installable because of Debian sid package renames.
@@ -115,6 +121,8 @@ The first attempt's eight problems, against these packages:
 | 7 | phosh only pulled in by the hwcomposer unit | unchanged | Not changed: it matters only with hwcomposer masked |
 | 8 | Root filesystem full | — | image written 1 GiB larger than its contents; grown at stage 3 |
 
+**Update (stage 2).** Fixes 2 and 4 matter less than they seemed. The stage 2 init binds the Halium image over `/android`, as Droidian's initramfs does, so the `/android/*` directories made here are hidden under it. Android's `/data` is `/userdata/android-data`, bound by the init. Fix 8: the init itself grows the filesystem on boot with `resize2fs`, so stage 3 doesn't need to. See `roadmap-02-boot.md` item 1.
+
 ### Events
 
 - Unpacked `lxc-android`, `droidian-quirks-api34` and `droidian-quirks-device` from `next` and read them.
@@ -157,6 +165,7 @@ Files: `rootfs/stone.yaml` (recipe), `rootfs/setup-stone.sh`, `rootfs/rootfs-fix
    - The vendor's `init.qcom.usb.rc` is emptied through `/usr/lib/droid-vendor-overlay`, as UT does, so Android's init does not build its own `g1` gadget and take the controller.
    - Droidian's `mtp-configfs@rndis.service` is enabled in `graphical.target`, but it exits at once on this image: `/usr/lib/droidian/device/mtp-supported` does not exist. So it does not touch the gadget. It would use the same 10.15.19.82 if it ever ran.
 6. **No `carryover/` files.** That is stage 5.
+7. **Update (stage 2): no automatic boot flashing.** `/etc/flash-bootimage/99-stone-no-flash` sets `FLASH_BOOTIMAGE=no`. Droidian's own guard (`01prevent-flashing`) is removed by `polish.yaml`; see `roadmap-02-boot.md` item 5. It is in the overlay, so it reaches the image at the next build, not in `27ecd3b7…`.
 
 ### Events
 
@@ -198,3 +207,10 @@ Not checked here, because it needs the phone: whether any of this boots. That is
 ### Events
 
 - Image written, checked with `debugfs`, `dumpe2fs` and the host's `apt-cache policy`, moved to `out/` and checksummed. The phone was not touched.
+
+**Update (stage 2): rebuilt with e2fsprogs.** Droidian keeps e2fsprogs in its initramfs, not in the root filesystem, and the stage 2 init needs `dumpe2fs` and `resize2fs` from the root filesystem. `setup-stone.sh` now installs `e2fsprogs` (1.47.2-3+b3) and lists it in the build record. Rebuilt 2026-12-13 07:52–09:24 (log `logs/stone-api34-20261213-0752.log`, no new errors):
+- `out/stone-droidian-rootfs.img`, 5073010688 bytes (4838 MiB), SHA256 `27ecd3b7b5dfd40c27843a9a21081fcac3d2a65efad078252e7b1b3847df05ec`;
+- 1238528 blocks, 223964 free; 310080 inodes, 228032 free; `e2fsck -fn` clean;
+- `/usr/sbin/resize2fs`, `dumpe2fs` and `e2fsck` present.
+
+The same ssh host keys were used. The earlier image is kept as `out/stone-droidian-rootfs-a9079d4d.img`. Not flashed.
