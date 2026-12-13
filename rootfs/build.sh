@@ -1,0 +1,90 @@
+#!/bin/sh
+# Build the stone-droidian root filesystem image (docs/roadmap-01-rootfs.md).
+#
+#   sh rootfs/build.sh            upstream recipe + stone layer -> out/stone-droidian-rootfs.img
+#   sh rootfs/build.sh upstream   upstream's own api34 rootfs zip, unmodified
+#
+# Needs docker (the user in the docker group) and /dev/kvm. No root: debos runs
+# in godebos/debos as the calling user, with fakemachine's VM doing the arm64
+# emulation, so the host's binfmt settings are not touched.
+#
+# STONE_BUILD   work directory (default /run/media/alpha/YMTC/stone-droidian-build)
+# STONE_GSI     Halium 14 android-rootfs.img (default: stone-ut's third_party copy)
+# SSH_PUBKEY    key authorised for root and droidian (default ~/.ssh/id_ed25519.pub)
+set -eu
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
+GSI=${STONE_GSI:-$HERE/../../stone-ut/third_party/halium14/system/var/lib/lxc/android/android-rootfs.img}
+PUBKEY=${SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}
+DROIDIAN_IMAGES_COMMIT=b1fe26b4da12227094a19b7665b63cfa5e7dd2c0
+API=34
+SRC=$W/src/droidian
+MODE=${1:-stone}
+
+mkdir -p "$W/src" "$W/tmp" "$W/logs" "$W/secrets"
+
+if [ ! -d "$SRC/.git" ]; then
+    git clone https://github.com/droidian-images/droidian.git "$SRC"
+fi
+git -C "$SRC" fetch -q --depth 1 origin "$DROIDIAN_IMAGES_COMMIT" 2>/dev/null || true
+git -C "$SRC" checkout -q "$DROIDIAN_IMAGES_COMMIT"
+git -C "$SRC" submodule update -q --init --depth 1
+
+(cd "$SRC" && DROIDIAN_VERSION=next python3 -W ignore generate_device_recipe.py rootfs arm64 phosh phone $API)
+
+if [ "$MODE" = stone ]; then
+    # ssh keys: host keys made here once, so the phone's host key is known
+    # before its first boot. Kept on the build drive, never in git.
+    S=$W/secrets/overlay
+    mkdir -p "$S/etc/ssh" "$S/root/.ssh"
+    for t in ed25519 rsa; do
+        [ -f "$S/etc/ssh/ssh_host_${t}_key" ] || \
+            ssh-keygen -q -t $t -N '' -C "root@stone-droidian" -f "$S/etc/ssh/ssh_host_${t}_key"
+    done
+    cp "$PUBKEY" "$S/root/.ssh/authorized_keys"
+
+    rm -rf "$SRC/stone"
+    mkdir -p "$SRC/stone/gsi" "$SRC/stone/debs"
+    cp -r "$HERE/overlay" "$HERE/stone.yaml" "$HERE/setup-stone.sh" \
+          "$HERE/rootfs-fixes.sh" "$HERE/mkimage.sh" "$SRC/stone/"
+    cp -r "$S" "$SRC/stone/secrets"
+    cp "$GSI" "$SRC/stone/gsi/android-rootfs.img"
+    # api34 adaptation, lxc-android 1:40 and the gbinder group from `next`
+    python3 -I "$HERE/fetch-debs.py" "$W/debs-next" "$HERE/next-debs.lock"
+    for f in $(awk '!/^#/ {print $4}' "$HERE/next-debs.lock"); do
+        cp "$W/debs-next/$f" "$SRC/stone/debs/"
+    done
+    # Droidian pins o=Droidian at 1002 (above 1000, so apt downgrades to the
+    # 101 archive's versions). Pin exactly these versions higher.
+    P=$SRC/stone/apt-prefs/etc/apt/preferences.d
+    mkdir -p "$P"
+    {
+        echo "# stone: packages from Droidian's next snapshot (rootfs/next-debs.lock)."
+        echo "# Droidian's 10-droidian pins o=Droidian at 1002; this keeps these versions."
+        awk '!/^#/ {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1003\n", $1, $2}' "$HERE/next-debs.lock"
+    } > "$P/50-stone-next"
+    RECIPE=stone/stone.yaml
+else
+    RECIPE=generated/droidian.yaml
+fi
+
+LOG=$W/logs/$MODE-api$API-$(date +%Y%m%d-%H%M).log
+echo "building $RECIPE, log $LOG"
+docker run --rm --name "stone-debos-$MODE" \
+    --user "$(id -u):$(id -g)" --group-add "$(getent group kvm | cut -d: -f3)" \
+    --device /dev/kvm \
+    -e TMPDIR=/scratch -v "$W/tmp:/scratch" \
+    -v "$SRC:/recipes" -w /recipes \
+    godebos/debos:latest --cpus=16 --memory=16G --scratchsize=60G "$RECIPE" \
+    > "$LOG" 2>&1
+if [ "$MODE" = stone ]; then
+    mkdir -p "$W/out"
+    mv "$SRC/out/stone-droidian-rootfs.img" "$W/out/"
+    (cd "$W/out" && sha256sum stone-droidian-rootfs.img > stone-droidian-rootfs.img.sha256)
+    # The phone's host key, for tools/phone (ssh before the first boot).
+    echo "10.15.19.82 $(cut -d' ' -f1,2 "$S/etc/ssh/ssh_host_ed25519_key.pub")" > "$W/secrets/known_hosts"
+    cat "$W/out/stone-droidian-rootfs.img.sha256"
+else
+    ls -1 "$SRC/out"
+fi

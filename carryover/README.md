@@ -7,7 +7,7 @@ Only files that act below the root filesystem (kernel, vendor, Android container
 ## Changes every file needs before it is installed
 
 - Units order themselves on `lxc-android-config.service` (UT). On Droidian the equivalents are `android-mount.service` (vendor and the system image mounted) and `lxc@android.service` (the container). Replace them.
-- The Python services `import gbinder` (python3-gbinder). The Droidian 101 root filesystem does not ship python3-gbinder. Package it, or rewrite the service against libgbinder in C.
+- The Python services `import gbinder` (python3-gbinder). It is in Droidian's archive (the 101 image does not install it); the stone image (`rootfs/`) installs the `next` build.
 - `usr/share/halium-overlay/android/vendor/...` is UT's bind-mount overlay (`mount-halium-overlay.service`). Droidian's `mount-android` lays `/usr/lib/droid-vendor-overlay` and `/usr/lib/droid-system-overlay` over `/vendor` and `/system` instead. Move the files there.
 - `/usr/lib/stone/` and `/usr/share/stone/` can stay as the port's own directories.
 
@@ -31,7 +31,7 @@ Only files that act below the root filesystem (kernel, vendor, Android container
 | `etc/systemd/system/stone-bt-address.service`, `usr/lib/stone/bt-address.sh` | Gives the Bluetooth HAL a stable address before bluebinder starts | hardware-2 item 13 | As is |
 | `etc/systemd/system/stone-bt-autoconnect.service`, `usr/lib/stone/bt-autoconnect.py` | Reconnects paired devices | release item 13 | Phosh and gnome-bluetooth may already do this |
 | `etc/systemd/system/stone-ntsync.service` | Loads `ntsync.ko` | release item 19 | Optional |
-| `etc/systemd/system/sensorfwd.service.d/zz-stone-gbinder.conf`, `usr/share/stone/gbinder-api34.conf` | libgbinder `ApiLevel = 34` for sensorfwd only | hardware-2 item 1 | Needs a sensorfw that speaks AIDL sensors (0.15). Droidian's 0.14.8 does not. Droidian's libgbinder 1.1.33 has no API 33/34 preset, so `ApiLevel = 34` will not give `aidl3` there: set `[Protocol]` and `[ServiceManager]` for `/dev/binder` to `aidl3` instead. |
+| `etc/systemd/system/sensorfwd.service.d/zz-stone-gbinder.conf`, `usr/share/stone/gbinder-api34.conf` | libgbinder `ApiLevel = 34` for sensorfwd only | hardware-2 item 1 | Needs a sensorfw that speaks AIDL sensors (0.15). Droidian's 0.14.8 does not. The stone image already sets `aidl3` globally (`rootfs/overlay/etc/gbinder.d/90-stone-aidl3.conf`), so this per-service drop-in is not needed there. |
 | `etc/systemd/system/stone-gnss-netstate.service`, `usr/lib/stone/gnss-netstate.py` | Turns on XTRA and tells the GNSS HAL the network state | hardware-2 item 7 | Check whether Droidian's geoclue already calls `IAGnssRil::updateNetworkState` |
 | `etc/systemd/system/stone-gnss-cacert.service`, `usr/lib/stone/gnss-cacert.py` | Certificates for the GNSS assistance download | release item 21 | As is |
 | `etc/systemd/system/stone-torch.service`, `usr/lib/stone/torch.py` | Torch through the camera HAL, bridged from a file | hardware-2 item 5 | flashlightd falls back to `droidcamsrc video-torch=true`, so this may not be needed |

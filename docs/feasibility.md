@@ -27,11 +27,11 @@ What Droidian does not get for free:
 
 | Gap | Why | Size of the work |
 |---|---|---|
-| Sensors (rotation, proximity, light) | Droidian's sensorfw 0.14.8 speaks only HIDL sensors 1.0–2.1. This vendor has only the AIDL multihal. UT needed sensorfw 0.15.1 for that, plus libgbinder speaking `aidl3` to Android 14's servicemanager. | Package sensorfw 0.15 for Debian. Configure `aidl3` per device in `gbinder.conf`, because libgbinder 1.1.33 has no API 33/34 preset. |
-| VoLTE | Droidian has `ofono-binder-plugin-ext-qti`, but only on a branch: it is not in the apt index. The published ofono-binder-plugin is 1.1.15, against UT's 1.1.33. Newer libgbinder (1.1.45), libgbinder-radio and ofono-binder-plugin (1.1.25) sit on the unmerged branch `group/next/upgrade-gbinder`. | Build ext-qti, or that branch |
+| Sensors (rotation, proximity, light) | Droidian's sensorfw 0.14.8 speaks only HIDL sensors 1.0–2.1. This vendor has only the AIDL multihal. UT needed sensorfw 0.15.1 for that, plus libgbinder speaking `aidl3` to Android 14's servicemanager. | Package sensorfw 0.15 for Debian. Configure `aidl3` per device in `gbinder.conf` (libgbinder 1.1.33 in 101 has no API 33/34 preset; the stone image uses 1.1.45 from `next` and sets `aidl3` explicitly anyway). |
+| VoLTE | The published 101 archive has no `ofono-binder-plugin-ext-qti` and an old ofono-binder-plugin (1.1.15; UT has 1.1.33). **Update (stage 1):** Droidian's `next` snapshot (102-devel) now has ext-qti with libgbinder 1.1.45, libgbinder-radio 1.6.1 and ofono-binder-plugin 1.1.25; the stone image installs them (`docs/roadmap-01-rootfs.md` item 2). | Configure and test ext-qti |
 | Live 60/120 Hz switch | Droidian's wlroots hwcomposer backend and libhybris `libhwc2` can read the active config but not set one. | The panel can be switched from outside (`display-mode.py`), but phoc must restart to follow. The OnePlus 9 Droidian port does the same with its `fpsctl`. A live switch means patching libhybris and wlroots. |
 | Call audio wiring | UT dropped the Android audio HAL path (the `module-droid-card` segfaults on this vendor) and drives the DSP from ALSA UCM. Droidian's default is `pulseaudio-modules-droid`, with callaudiod switching profiles for GNOME Calls. | Install the UCM card, then make callaudiod and the call-audio router agree |
-| Python helpers | The netd stub, GNSS, torch and display-mode helpers use python3-gbinder, which Droidian 101 does not ship. The netd stub is needed for any call or data connection. | Package python3-gbinder, or rewrite the netd stub in C |
+| Python helpers | The netd stub, GNSS, torch and display-mode helpers use python3-gbinder. The netd stub is needed for any call or data connection. **Correction (stage 1):** python3-gbinder is in Droidian's archive; the 101 image just does not install it. The stone image does. | None beyond porting the helpers |
 | Suspend | Droidian turns off systemd sleep (`AllowSuspend=no`). The image ships `mobile-power-saver`; batman is packaged but not the default. UT found this kernel suspends only through `/sys/power/autosleep` (`PM_AUTOSLEEP`, kernel `#21`). | Find out what puts a Droidian Phosh phone to sleep, point it at autosleep, then measure |
 | USB (adb, MTP, networking), offline charging | UT used usb-moded and lxc-android-config's charger target. The Droidian image has neither. | Small: a configfs gadget script. MTP can use FunctionFS (`umtp-responder`). |
 
@@ -192,7 +192,7 @@ The stages are written so that each one is recoverable with the debug images sto
 3. **Flash.** `userdata` and `boot_b` only. Grow the filesystem. Nothing in `super`, `vendor_boot`, `dtbo` or `vbmeta` changes. The way back to UT is `userdata-ut.img` plus `boot-ut.img`. This wipes the current UT userdata, so copy off anything wanted first.
 4. **Container and display.** Get `lxc@android` running and the composer registered. Check `vndservicemanager`, the netd stub, `70-sunstone.rules` and static TLS for hybris. Then phoc on hwcomposer. If phoc is black, read the composer and phoc logs before anything else. The fallback is phoc on DRM.
 5. **Carry-over.** Install the `carryover/` files: Wi-Fi, Bluetooth, ofono, the UCM audio card, the call router, GNSS. Adjust each unit's ordering to Droidian's names.
-6. **Droidian-specific work.** In order of value: python3-gbinder (needed by the netd stub, so it is really part of stage 4), call audio with callaudiod, sensorfw 0.15, suspend, VoLTE (ext-qti), USB, refresh-rate switching.
+6. **Droidian-specific work.** In order of value: call audio with callaudiod, sensorfw 0.15, suspend, VoLTE (ext-qti), USB, refresh-rate switching.
 
 ## Risks
 

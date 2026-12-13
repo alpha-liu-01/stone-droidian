@@ -1,0 +1,68 @@
+#!/bin/sh
+# stone layer, run in the arm64 chroot after upstream's recipes.
+# docs/roadmap-01-rootfs.md item 4.
+set -e
+log() { echo "stone: $*"; }
+
+GSI_SHA=12d1606e96f161005d4c3df66a8870080639704eaf61221f7b4f2767b0681678
+LXC=/var/lib/lxc/android
+
+# Files from the overlays arrive with the build user's ids.
+for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
+         /etc/ssh /etc/NetworkManager/system-connections \
+         /etc/systemd/system/stone-usbnet.service /usr/lib/stone \
+         /usr/lib/droid-vendor-overlay /root/.ssh \
+         /etc/udev/rules.d/61-stone-dynparts.rules \
+         /etc/apt/preferences.d/50-stone-next; do
+    if [ -e "$p" ]; then chown -R root:root "$p"; fi
+done
+chmod 600 /etc/NetworkManager/system-connections/stone-usb.nmconnection
+chmod 600 /etc/ssh/ssh_host_*_key
+chmod 644 /etc/ssh/ssh_host_*_key.pub
+chmod 700 /root/.ssh
+chmod 600 /root/.ssh/authorized_keys
+
+# 1. The Halium 14 image the phone runs under Ubuntu Touch (UBports CI
+#    halium-14.0 build 594; ro.build.display.id ends in "586 test-keys").
+#    android-system-gsi-34 is not installed, so no package owns this path;
+#    if one ever does, divert it so apt cannot swap the image.
+echo "$GSI_SHA  /var/tmp/stone-gsi/android-rootfs.img" | sha256sum -c -
+if dpkg -S "$LXC/android-rootfs.img" >/dev/null 2>&1 && \
+   ! dpkg-divert --list "$LXC/android-rootfs.img" | grep -q .; then
+    dpkg-divert --local --rename --divert "$LXC/android-rootfs.img.droidian" \
+        --add "$LXC/android-rootfs.img"
+    rm -f "$LXC/android-rootfs.img.droidian"
+fi
+mkdir -p "$LXC"
+mv /var/tmp/stone-gsi/android-rootfs.img "$LXC/android-rootfs.img"
+chmod 644 "$LXC/android-rootfs.img"
+rmdir /var/tmp/stone-gsi
+log "Halium image in place"
+
+# 2. ssh: key login over the USB gadget, for root and the default user.
+if ! dpkg -s openssh-server >/dev/null 2>&1; then
+    apt-get install -y --no-install-recommends openssh-server
+fi
+user=$(getent passwd 32011 | cut -d: -f1)
+[ -n "$user" ] || user=droidian
+home=$(getent passwd "$user" | cut -d: -f6)
+install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
+install -m 600 -o "$user" -g "$user" /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"
+systemctl enable ssh.service
+systemctl enable stone-usbnet.service
+
+# 3. Build record. (The root filesystem fixes are rootfs-fixes.sh, a
+#    separate action.)
+mkdir -p /usr/share/stone
+{
+    echo "built $(date -u +%Y-%m-%dT%H:%MZ)"
+    cat /etc/os-release 2>/dev/null | grep -E '^(PRETTY_NAME|VERSION)='
+    echo "Halium image sha256 $GSI_SHA"
+    dpkg-query -W -f '${Package} ${Version}\n' 'adaptation-hybris-*' \
+        'droidian-quirks-api*' droidian-quirks-device lxc-android \
+        droidian-apex-manager libhybris libgbinder libgbinder-radio ofono \
+        ofono-binder-plugin ofono-binder-plugin-ext-qti python3-gbinder \
+        bluebinder phosh phoc libwlroots12a sensorfw-qt6 openssh-server \
+        2>/dev/null
+} > /usr/share/stone/build-info.txt
+cat /usr/share/stone/build-info.txt

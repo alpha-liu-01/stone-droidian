@@ -1,0 +1,3 @@
+# stone: emptied. The vendor file builds its own configfs gadget (g1) and
+# binds the UDC, which takes the controller away from stone-usbnet.service.
+# Ubuntu Touch on this phone replaces it the same way (usb-moded, EBUSY).

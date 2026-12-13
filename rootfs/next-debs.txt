@@ -1,0 +1,24 @@
+# Packages taken from Droidian's `next` snapshot (102-devel) and installed as
+# local .debs on the stable 101 base. docs/roadmap-01-rootfs.md item 2.
+# The api34 adaptation set (none of it is in 101):
+adaptation-hybris-common
+adaptation-hybris-phone
+adaptation-hybris-phosh
+adaptation-hybris-api34
+adaptation-hybris-api34-phone
+adaptation-hybris-api34-phone-dual-sim
+droidian-quirks-api34
+droidian-quirks-device
+# Android 14 container: non-flattened APEXs (lxc-android PR #15):
+lxc-android
+droidian-apex-manager
+# The gbinder upgrade group: aidl3-era libgbinder, AIDL radio and IMS,
+# the QTI IMS (VoLTE) plugin, python bindings for the stone helpers:
+libgbinder
+libgbinder-tools
+libgbinder-radio
+ofono
+ofono-binder-plugin
+libofonobinderpluginext
+ofono-binder-plugin-ext-qti
+python3-gbinder

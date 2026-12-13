@@ -1,0 +1,5 @@
+# stone: /dev/disk/by-name/<partition> for logical partitions that
+# parse-android-dynparts mapped as dynpart-<partition>. mount-android.sh's
+# find_partition_path looks only under /dev/disk/by-*, so without this the
+# vendor fstab's logical entries (odm on this phone) are skipped.
+ACTION=="add|change", SUBSYSTEM=="block", KERNEL=="dm-*", ENV{DM_NAME}=="dynpart-?*", PROGRAM="/bin/sh -c 'n=%E{DM_NAME}; echo $${n#dynpart-}'", SYMLINK+="disk/by-name/%c"

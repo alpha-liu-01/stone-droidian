@@ -1,0 +1,115 @@
+#!/usr/bin/python3 -I
+"""stone: parse-android-dynparts for the booted slot.
+
+Installed over /usr/sbin/parse-android-dynparts (dpkg-divert, see
+rootfs/rootfs-fixes.sh). Same interface as Droidian's tool, which
+mount-android.sh calls as
+
+    dmsetup create --concise "$(parse-android-dynparts /dev/disk/by-partlabel/super)"
+
+Droidian's tool reads liblp metadata slot 0 only. On this phone the system
+runs from slot _b, and metadata slot 0 can describe the other slot's or a
+stale layout, so the first Droidian attempt mapped the wrong vendor. This one
+reads the metadata slot of androidboot.slot_suffix (bootconfig or the kernel
+command line), maps only that slot's partitions (and unsuffixed ones), skips
+the virtual A/B *-cow snapshots, and names them dynpart-<name> read-only, as
+mount-android.sh expects. Devices that already exist are left out, so an
+initramfs may map them first. The liblp parsing is stone-ut's
+boot/ut-init/stone-dynparts.py.
+"""
+import struct
+import sys
+
+LP_PARTITION_RESERVED_BYTES = 4096
+LP_METADATA_GEOMETRY_SIZE = 4096
+GEOMETRY_MAGIC = 0x616C4467
+HEADER_MAGIC = 0x414C5030
+TARGET_LINEAR = 0
+TARGET_ZERO = 1
+
+
+def slot_suffix():
+    try:
+        for line in open("/proc/bootconfig"):
+            if line.startswith("androidboot.slot_suffix"):
+                return line.split("=", 1)[1].strip().strip('"')
+    except OSError:
+        pass
+    for arg in open("/proc/cmdline").read().split():
+        if arg.startswith("androidboot.slot_suffix="):
+            return arg.split("=", 1)[1]
+    return ""
+
+
+def err(msg):
+    print("stone parse-android-dynparts: " + msg, file=sys.stderr)
+
+
+def main():
+    if len(sys.argv) < 2:
+        err("usage: parse-android-dynparts SUPER_DEVICE")
+        return 1
+    super_dev = sys.argv[1]
+    suffix = slot_suffix()
+    with open(super_dev, "rb") as f:
+        f.seek(LP_PARTITION_RESERVED_BYTES)
+        magic, _, _, max_size, slot_count, _ = struct.unpack("<II32sIII", f.read(52))
+        if magic != GEOMETRY_MAGIC:
+            err(f"bad geometry magic {magic:#x}")
+            return 1
+        slot = min({"_a": 0, "_b": 1}.get(suffix, 0), slot_count - 1)
+        f.seek(LP_PARTITION_RESERVED_BYTES + 2 * LP_METADATA_GEOMETRY_SIZE + slot * max_size)
+        meta = f.read(max_size)
+
+    magic, _, _, header_size = struct.unpack_from("<IHHI", meta, 0)
+    if magic != HEADER_MAGIC:
+        err(f"bad header magic {magic:#x}")
+        return 1
+    descs = struct.unpack_from("<12I", meta, 80)
+    tables = meta[header_size:]
+
+    def table(i):
+        off, num, size = descs[i * 3: i * 3 + 3]
+        return [tables[off + n * size: off + (n + 1) * size] for n in range(num)]
+
+    extents = [struct.unpack("<QIQI", e[:24]) for e in table(1)]
+    if len(table(3)) != 1:
+        err("more than one block device in super; not handled")
+        return 1
+
+    out = []
+    for p in table(0):
+        name = p[:36].split(b"\0", 1)[0].decode()
+        _, first, count, _ = struct.unpack_from("<IIII", p, 36)
+        if count == 0 or name.endswith("-cow"):
+            continue
+        if suffix and name[-2:] in ("_a", "_b") and not name.endswith(suffix):
+            continue
+        dm = "dynpart-" + name
+        try:
+            open("/dev/mapper/" + dm).close()
+            continue                      # already mapped
+        except OSError:
+            pass
+        lines, start = [], 0
+        for num, ttype, data, source in extents[first: first + count]:
+            if ttype == TARGET_LINEAR and source == 0:
+                lines.append(f"{start} {num} linear {super_dev} {data}")
+            elif ttype == TARGET_ZERO:
+                lines.append(f"{start} {num} zero")
+            else:
+                lines = None
+                break
+            start += num
+        if lines:
+            out.append(f"{dm},,,ro," + ",".join(lines))
+        else:
+            err(f"{name}: unsupported extent type, skipped")
+    print(";".join(out))
+    err(f"slot {suffix or '(none)'} -> metadata slot {slot}: "
+        + " ".join(o.split(",", 1)[0] for o in out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,136 @@
+{{- $image := or .image "stone-droidian-rootfs.img" -}}
+# stone-droidian root filesystem (docs/roadmap-01-rootfs.md).
+#
+# Droidian's own Phosh phone recipe (rootfs-templates droidian_phosh.yaml and
+# droidian_gsi_base.yaml), in the same order, with three changes:
+#  - the base is the stable 101 snapshot ("current"): `next` (102-devel)
+#    cannot install droidian-phosh-full (gnome-control-center needs
+#    libaccountsservice0, which sid renamed to libaccountsservice1);
+#  - the api34 adaptation, lxc-android 1:40 and the gbinder upgrade group come
+#    from `next` as local .debs (next-debs.txt, fetched by fetch-debs.py);
+#  - no android-system-gsi-34: the stone layer puts in the Halium 14 image the
+#    phone already runs.
+# Lives in the droidian-images/droidian checkout as stone/ (build.sh puts it
+# there), so upstream's recipes and scripts resolve as ../rootfs-templates.
+
+architecture: arm64
+actions:
+
+  - action: recipe
+    description: Droidian base (upstream), stable 101 snapshot
+    recipe: ../rootfs-templates/recipes/droidian_base.yaml
+    variables:
+      architecture: arm64
+      use_internal_repository: "no"
+      droidian_version: current
+      droidian_variant: ""
+
+  - action: overlay
+    description: apt pins that keep the next packages (above Droidian's 1002)
+    source: apt-prefs
+    destination: /
+
+  - action: overlay
+    description: api34 and gbinder packages from the next snapshot
+    source: debs
+    destination: /var/tmp/stone-debs
+
+  - action: run
+    description: install the next packages (adaptation-hybris-api34 and the rest)
+    chroot: true
+    command: >-
+      export DEBIAN_FRONTEND=noninteractive &&
+      apt-get update &&
+      apt-get install -y /var/tmp/stone-debs/*.deb &&
+      rm -rf /var/tmp/stone-debs
+
+  - action: run
+    description: Set up android base (upstream)
+    chroot: true
+    script: ../rootfs-templates/scripts/setup-gsi.sh
+
+  - action: run
+    description: Set up default user (upstream)
+    chroot: true
+    script: ../rootfs-templates/scripts/setup-user.sh droidian 1234
+
+  - action: run
+    description: Set up system (upstream)
+    chroot: true
+    script: ../rootfs-templates/scripts/setup-system.sh droidian
+
+  - action: apt
+    chroot: true
+    description: install package sideload-tools
+    packages:
+      - package-sideload-tools
+
+  - action: apt
+    chroot: true
+    description: install droidian-phosh
+    packages:
+      - droidian-phosh-full
+
+  - action: apt
+    chroot: true
+    description: install packages for the phone variant
+    packages:
+      - adaptation-hybris-api34-phone
+      - adaptation-hybris-api34-phone-dual-sim
+      - droidian-phosh-phone
+
+  - action: apt
+    chroot: true
+    description: install droidian-extras
+    packages:
+      - droidian-extras
+
+  - action: run
+    description: clean droidian-phosh (upstream)
+    chroot: true
+    script: ../rootfs-templates/scripts/clean.sh
+
+  - action: recipe
+    description: Generic device adaptation (upstream)
+    recipe: ../rootfs-templates/recipes/adaptation.yaml
+    variables:
+      architecture: arm64
+      packages: adaptation-android-generic
+
+  - action: overlay
+    description: stone layer files
+    source: overlay
+    destination: /
+
+  - action: overlay
+    description: ssh keys made on the host (not in git)
+    source: secrets
+    destination: /
+
+  - action: overlay
+    description: the Halium 14 image the phone already runs
+    source: gsi
+    destination: /var/tmp/stone-gsi
+
+  - action: run
+    description: stone layer setup
+    chroot: true
+    script: setup-stone.sh
+
+  - action: run
+    description: Root filesystem fixes still needed at api34
+    chroot: true
+    script: rootfs-fixes.sh
+
+  - action: recipe
+    description: Polish (upstream)
+    recipe: ../rootfs-templates/recipes/polish.yaml
+    variables:
+      architecture: arm64
+      image: {{ $image }}
+      output_type: rootfs
+
+  - action: run
+    description: Write the ext4 image
+    chroot: false
+    script: mkimage.sh {{ $image }}

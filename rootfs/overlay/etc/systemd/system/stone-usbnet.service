@@ -1,0 +1,14 @@
+[Unit]
+Description=stone: USB network gadget for ssh
+After=sys-kernel-config.mount
+Before=NetworkManager.service ssh.service
+DefaultDependencies=no
+Wants=sys-kernel-config.mount
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/stone/usbnet.sh
+
+[Install]
+WantedBy=multi-user.target

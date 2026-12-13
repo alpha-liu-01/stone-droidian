@@ -1,0 +1,9 @@
+#!/bin/sh
+# ssh to the phone over the USB gadget (stone-usbnet, 10.15.19.82), checking
+# the host key made at image build time (rootfs/build.sh).
+#   tools/phone                       root shell
+#   PHONE_USER=droidian tools/phone   the default user
+#   tools/phone journalctl -b         a command
+W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
+exec ssh -o UserKnownHostsFile="$W/secrets/known_hosts" -o StrictHostKeyChecking=yes \
+    -o ConnectTimeout=5 "${PHONE_USER:-root}@10.15.19.82" "$@"

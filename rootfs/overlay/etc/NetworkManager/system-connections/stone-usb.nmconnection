@@ -1,0 +1,18 @@
+# stone: the USB NCM gadget made by stone-usbnet.service. The computer side is
+# 10.15.19.100 (its NetworkManager profile "stone-usb" matches the gadget's
+# host MAC 02:00:5e:10:15:19). No default route through the computer.
+[connection]
+id=stone-usb
+type=ethernet
+interface-name=usb0
+autoconnect=true
+
+[ethernet]
+
+[ipv4]
+method=manual
+address1=10.15.19.82/24
+never-default=true
+
+[ipv6]
+method=disabled
