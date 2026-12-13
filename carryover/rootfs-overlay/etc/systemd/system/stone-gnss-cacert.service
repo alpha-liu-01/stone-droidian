@@ -1,0 +1,18 @@
+[Unit]
+Description=CA certificates for Qualcomm's GNSS assistance downloads (XTRA)
+# See /usr/lib/stone/gnss-cacert.py (docs/roadmap-release.md, item 21): stands in for the vendor's
+# CACertService.apk, which needs Android's framework. hwservicemanager runs in the Android
+# container.
+After=lxc-android-config.service
+Wants=lxc-android-config.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/lib/stone/gnss-cacert.py
+User=radio
+Group=radio
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

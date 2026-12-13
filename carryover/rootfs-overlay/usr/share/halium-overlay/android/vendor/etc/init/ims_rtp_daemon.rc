@@ -1,0 +1,13 @@
+# stone: replaces the vendor's ims_rtp_daemon.rc through the Halium overlay, with the service
+# disabled (docs/roadmap-release.md, item 21; from giuliac-ut). ims_rtp_daemon is Qualcomm's IMS
+# media on the application processor (Wi-Fi calling, video calls); VoLTE voice runs in the modem.
+# Here it exits at start ("SingoConfig::Init() ... Unable to get DPLConfig", "DPL Initialize
+# Failed"): its configuration comes from Android's IMS framework service, which does not run on
+# Halium. init restarted it all boot long (308 restarts in 25 minutes). The same service
+# definition, disabled, and without the vendor's restart trigger on
+# vendor.ims.DATA_DAEMON_STATUS=1 (a restart starts even a disabled service).
+service vendor.ims_rtp_daemon /vendor/bin/ims_rtp_daemon
+    class main
+    user radio
+    group radio vendor_qti_diag inet log
+    disabled

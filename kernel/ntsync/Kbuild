@@ -1,0 +1,4 @@
+# NTSync (upstream v6.18 drivers/misc/ntsync.c), as an external module of
+# the stone kernel: docs/roadmap-release.md item 19.
+obj-m := ntsync.o
+ccflags-y := -I$(src)/include

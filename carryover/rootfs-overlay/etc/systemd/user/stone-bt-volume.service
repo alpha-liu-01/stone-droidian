@@ -1,0 +1,15 @@
+[Unit]
+# A Bluetooth A2DP device's own (AVRCP absolute) volume set to its maximum
+# when it connects, so the volume slider is the only volume
+# (/usr/lib/stone/bt-volume.py; docs/roadmap-hardware-2.md, item 13).
+Description=Bluetooth audio devices at full device volume
+After=pulseaudio.service
+PartOf=pulseaudio.service
+
+[Service]
+ExecStart=/usr/lib/stone/bt-volume.py
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=pulseaudio.service

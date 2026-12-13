@@ -1,0 +1,13 @@
+[Unit]
+# NTSync (/dev/ntsync): Windows synchronization objects in the kernel, which
+# Wine uses by itself when the device exists (docs/roadmap-release.md item 19).
+Description=Load the NTSync driver for Wine
+ConditionPathExists=/lib/modules/stone/ntsync.ko
+# Already loaded (by hand): nothing to do.
+ConditionPathExists=!/dev/ntsync
+[Service]
+Type=oneshot
+ExecStart=/sbin/insmod /lib/modules/stone/ntsync.ko
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
