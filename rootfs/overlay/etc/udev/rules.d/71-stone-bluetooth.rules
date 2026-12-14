@@ -1,0 +1,6 @@
+# stone: the Bluetooth chip's UART, owned as the vendor's init.qcom.rc sets it
+# (chown bluetooth net_bt, 0660). Without this, Debian's default rule leaves
+# it root:dialout: the HAL (uid 1002) failed to open it when bluebinder turned
+# Bluetooth on before init.qcom.rc ran, and udev reset the owner afterwards.
+# docs/roadmap-05-hardware.md item 7. Numeric: AID_BLUETOOTH, AID_NET_BT.
+ACTION!="remove", KERNEL=="ttyHS0", OWNER="1002", GROUP="3002", MODE="0660"

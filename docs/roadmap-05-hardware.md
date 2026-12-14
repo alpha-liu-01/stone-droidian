@@ -283,3 +283,56 @@ Quirks found on the way:
 - python3-gbinder aborts at interpreter exit ("unaligned tcache chunk detected"), so the script exits with `os._exit()`.
 - Registering a callback on `IQtiRadio/slot2` gets qcril's second instance killed by seccomp (init: `vendor.qcrild2` "received signal 31", SIGSYS), and init restarts it. That is also what made a second slot in the same process crash or hang. So the service handles slot 1 only. Slot 2 is on NSA too: it was set on the first test run.
 
+
+## 7. Bluetooth
+
+**Not starting at all:** `bluebinder` failed with "No such device": no `/dev/vhci`, because nothing loaded `hci_vhci.ko` (built with kernel `#21`, in `/lib/modules/stone/`). `stone-vhci.service` (from the carryover, ordered before bluebinder) loads it. Then bluebinder came up, BlueZ saw the controller, and PulseAudio's Bluetooth modules registered A2DP source and sink. BlueZ also lists the hands-free gateway.
+
+**Fixed address:** `stone-bt-address.service` and `/usr/lib/stone/bt-address.sh`, adapted from stone-ut. stone-ut saw the HAL sometimes take the byte-reversed address, which made pairings look forgotten. Instead of stone-ut's `setprop` loop through `lxc-attach`, the vendor init overlay (`droid-vendor-overlay/etc/init/stone-bt-bdaddr.rc`) sets `ro.vendor.bt.bdaddr_path` at `post-fs-data`. The script writes `/android/data/vendor/bluetooth/bdaddr` before bluebinder starts. The canonical address is A8:6A:86:DC:37:56, the one the HAL used and BlueZ stores its pairings under. After a reboot, the controller showed it.
+
+**First start failing at boot:** the HAL logged `InitTransport: unable to open /dev/ttyHS0: Permission denied(13)`, died, and bluebinder spun ("Remote has died, trying to reconnect", 54 s of CPU) until systemd's start timeout. The restart worked. Cause: Android's ueventd resets ttyHS0 when the container starts, and the vendor's `init.qcom.rc` gives it back (`chown bluetooth net_bt`) only in its boot actions, after the HAL is started. bluebinder turned Bluetooth on in between. Afterwards host udev also reset the node to Debian's root:dialout. Fixes:
+- `/usr/lib/stone/wait-bt-uart.sh`, run from `bluebinder.service.d/zz-stone.conf` after Droidian's `waitforservice`, waits until ttyHS0 belongs to uid 1002. It must not redirect to `/dev/null`: the unit's `DevicePolicy=strict` refuses to open it.
+- `71-stone-bluetooth.rules` keeps ttyHS0 at 1002:3002 0660 on the host side.
+- `TimeoutStopSec=10`: bluebinder ignores SIGTERM while it retries a dead HAL.
+
+Boot at 22:02: bluebinder started in 5 s, the adapter powered, no permission error.
+
+**The Bluetooth switch (open).** `rfkill block bluetooth` blocks both Bluetooth rfkill switches, `hci0` and `bt_power`, and the latter cuts the chip's power. Phosh's switch does the same through gsd-rfkill (`BluetoothAirplaneMode`). In one test (21:49), the HAL's orderly close then sent an HCI Reset to the unpowered chip ("HCI Reset Cmd CC Not Rcvd", SSR), and the HAL died and was restarted by init. After the unblock, bluebinder did not recover by itself and needed a restart. stone-ut saw the HAL survive two toggles on UT. giuliac-ut's fix makes `/dev/rfkill` root-only, which would break Phosh's switch. Its `bt-power-watch.py`, which restarts bluebinder after a `bt_power` unblock, would fit. Also: systemd-rfkill restores a blocked `bt_power` at boot. Needs a test of Phosh's switch with the screen on: with the screen off, mobile-power-saver freezes gsd-rfkill.
+
+**User test (2026-12-13), Moondrop earbuds.** Music plays. Three problems:
+1. Music quiet: about 75% of the slider for the loudness Android and UT gave at 25%.
+2. Calls ignore the headset: only earpiece and speaker. After the call, the default output stayed on the speaker.
+3. The headset's volume jumps to maximum whenever it connects. Reconnecting after the earbuds come out of the case works. After Bluetooth is switched off and on in Phosh it doesn't, though a manual connect is quick. So Phosh's switch did not break Bluetooth in this test.
+
+Causes and changes (deployed; not yet tested with the earbuds):
+- **Volume (1, 3).** Droidian's PulseAudio is 14.2, without AVRCP absolute volume (added in 15). Phosh's slider attenuates the A2DP sink in software, on top of the earbuds' own stored volume. `stone.pa` loaded no `module-device-restore`, so each connect started the sink at 100%. Changes:
+  - `stone.pa` loads `module-device-restore restore_port=false`.
+  - `bt-volume.py` (user unit `stone-bt-volume.service`) sets BlueZ's `MediaTransport1.Volume` to 127 when an A2DP transport appears. BlueZ sends that to the earbuds as AVRCP SetAbsoluteVolume, so the slider becomes the only volume. stone-ut's commit 8d87991 did the same through PulseAudio's absolute-volume sink.
+- **Calls (2).** callaudiod knows only earpiece and speaker. On Ubuntu Touch, telephony-service selected the UCM `Bluetooth` port (voice over SLIMBUS_7), and PulseAudio's "SCO over PCM" patch opened SCO while `source.fake.sco` was in use. Droidian's PulseAudio has no such patch. `call-audio-router.py` now:
+  - during a call, turns the earpiece route into the headset when a Bluetooth card offers `headset_head_unit`: it sets that profile (served by ofono's `hfp_ag_bluez5`) and the `[Out] Bluetooth` / `[In] BluetoothMic` ports;
+  - keeps SCO up by recording from the headset's hands-free source, so PulseAudio acquires the transport and ofono connects SCO;
+  - after the call, puts the card back on its previous profile, and gives the default sink back to the Bluetooth sink that had it before the call, moving streams along.
+  
+  Calls are narrowband (CVSD): PulseAudio 14's ofono agent offers no mSBC. Droidian's ofono has no `org.nemomobile.ofono.bluetooth.CallVolume`, so `call_volume.py` can't set the headset's call volume.
+- **Reconnect (3, case 2).** `stone-bt-autoconnect.service` and `bt-autoconnect.py` from the carryover. On power-on, they connect the devices that were connected at power-off, or else the last one used: paired, trusted devices with an audio profile.
+
+**Second user test (2026-12-13).**
+1. Music still needed about 70% on the slider. `bt-volume.py` had done nothing: it matched the transport's UUID against A2DP Sink (110b), but a transport carries the local endpoint's UUID, A2DP Source (110a). The earbuds' own volume was 40/127. Fixed. After a restart it logged "A2DP headset volume: 40 -> 127". Volume restore on reconnect works.
+2. The call went to the headset at first. Speaker and back worked once; the second time the call stayed on the earpiece, and the next call never used the headset.
+3. Reconnect works in both cases, with the volume remembered.
+
+**Calls losing the headset.** After that, PulseAudio refused the hands-free profile ("Refused to switch profile to headset_head_unit: Not connected", `available: no`), though ofono still had the card. With PulseAudio's debug log: "HF card removed" came from PulseAudio, right after "Device /org/bluez/hci0/dev_… removed" for another device. Those are temporary devices found by discovery, expiring. Discovery ran the whole time because gnome-control-center was open on its Bluetooth panel.
+
+btmon showed the hands-free RFCOMM channel to the earbuds staying up. bluetoothd meanwhile logged "Unable to create object for found device" for the earbuds' own address.
+
+Cause: PulseAudio 14.2's `backend-ofono.c` `device_unlink_cb()` drops a hands-free card whenever any device is unlinked. Upstream fixed it in 16: b1057f1a, "bluetooth: Only remove cards belonging to the device." (Jolla; Ubuntu Touch's Sailfish-derived PulseAudio likely had it). Backported as pulseaudio +stone1 (`rootfs/patches/pulseaudio/`). Droidian's tree doesn't apply `debian/patches` at build time, so the change is in the source itself. The first build lacked it for that reason.
+
+After installing the patched module (23:53), the hands-free profile stayed available for 90 s after a reconnect, with discovery running. A deterministic test (removing a discovered stranger device) wasn't possible at the time, since no other devices were in range. The user's next call test is the real check.
+
+**Third user test (2026-12-14):** music volume normal; calls stay on the earbuds across speaker on/off and mute on/off. Bluetooth audio (A2DP, HFP calls over SLIMbus, volume, reconnect) works.
+
+Open for Bluetooth:
+- Calls are narrowband (CVSD): PulseAudio 14's ofono agent offers no mSBC.
+- The call volume slider doesn't reach the headset (no `org.nemomobile.ofono.bluetooth.CallVolume` in Droidian's ofono); the earbuds' buttons do.
+- The first-ever connection of a new headset starts at 100% (`module-device-restore` has nothing stored yet).
+- Not yet in the image: the +stone1 packages (`rootfs/build.sh` still installs Droidian's builds).

@@ -1,0 +1,16 @@
+[Unit]
+Description=Load the virtual HCI driver for bluebinder
+# hci_vhci.ko is built with kernel #21 and installed by the boot image build
+# (docs/roadmap-02-boot.md). bluebinder fails with "No such device" without
+# /dev/vhci.
+ConditionPathExists=/lib/modules/stone/hci_vhci.ko
+ConditionPathExists=!/dev/vhci
+Before=bluebinder.service
+
+[Service]
+Type=oneshot
+ExecStart=/sbin/insmod /lib/modules/stone/hci_vhci.ko
+RemainAfterExit=yes
+
+[Install]
+WantedBy=bluebinder.service

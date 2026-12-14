@@ -12,12 +12,15 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/ssh /etc/flash-bootimage \
          /etc/systemd/system.conf.d/60-stone-hybris.conf /etc/environment.d/60-stone-hybris.conf \
          /etc/systemd/system/stone-usbnet.service /etc/systemd/system/stone-netd-stub.service \
-         /etc/systemd/system/stone-nr-mode.service \
+         /etc/systemd/system/stone-nr-mode.service /etc/systemd/system/stone-vhci.service \
+         /etc/systemd/system/stone-bt-address.service /etc/systemd/system/bluebinder.service.d \
+         /etc/systemd/system/stone-bt-autoconnect.service \
          /usr/lib/stone /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
          /usr/share/stone /etc/systemd/user/pulseaudio.service.d /etc/udev/rules.d/71-stone-pulseaudio.rules \
+         /etc/udev/rules.d/71-stone-bluetooth.rules \
          /usr/share/glib-2.0/schemas/20_stone_mobile_power_saver.gschema.override \
          /etc/systemd/system/ModemManager.service.d \
-         /etc/systemd/user/stone-call-audio.service \
+         /etc/systemd/user/stone-call-audio.service /etc/systemd/user/stone-bt-volume.service \
          /usr/lib/droid-vendor-overlay /root/.ssh \
          /etc/udev/rules.d/61-stone-dynparts.rules \
          /etc/apt/preferences.d/50-stone-next; do
@@ -58,7 +61,8 @@ systemctl enable ssh.service
 systemctl enable stone-usbnet.service
 systemctl enable stone-netd-stub.service
 systemctl enable stone-nr-mode.service
-systemctl --global enable stone-call-audio.service
+systemctl enable stone-vhci.service stone-bt-address.service stone-bt-autoconnect.service
+systemctl --global enable stone-call-audio.service stone-bt-volume.service
 # lxc-net builds the lxcbr0 bridge, which the Android container never uses
 # (lxc.net.0.type = none). On the way it turns on IPv6 forwarding for every
 # interface, then fails on ip6tables nat. Forwarding on means the kernel

@@ -1,0 +1,14 @@
+[Unit]
+Description=Bluetooth headsets at their full own volume (Phosh's slider is the volume)
+# /usr/lib/stone/bt-volume.py
+After=pulseaudio.service
+ConditionUser=!root
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/stone/bt-volume.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=pulseaudio.service

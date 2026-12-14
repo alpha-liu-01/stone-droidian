@@ -5,6 +5,7 @@
 ### hw module functions, is module-droid-card loaded?"). The built-in card
 ### comes in through Droidian's own hook, /etc/pulse/arm_droid_card_custom.pa.
 ### Used through PULSE_SCRIPT (pulseaudio.service.d/zz-stone-audio.conf).
+### Also adds module-device-restore (see below).
 ### Keep in step with pulseaudio-config-droid's file.
 
 #
@@ -34,6 +35,12 @@
 
 ### Automatically restore the volume of streams
 load-module module-stream-restore restore_device=false restore_muted=false fallback_table=/etc/pulse/touch-stream-restore.table
+
+### stone: restore each device's volume (not in Droidian's file). Phosh's
+### slider sets the sink volume, and without this a Bluetooth headset's sink
+### came up at 100% every time it connected (docs/roadmap-05-hardware.md
+### item 7). No port restore: call-audio-router.py and callaudiod pick ports.
+load-module module-device-restore restore_port=false
 
 ### Automatically augment property information from .desktop files
 ### stored in /usr/share/application

@@ -1,0 +1,14 @@
+[Unit]
+Description=Fixed Bluetooth address for the vendor HAL
+# See /usr/lib/stone/bt-address.sh. The HAL reads the file when bluebinder
+# turns Bluetooth on, so write it before bluebinder starts.
+After=lxc@android.service
+Before=bluebinder.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/lib/stone/bt-address.sh
+
+[Install]
+WantedBy=bluebinder.service

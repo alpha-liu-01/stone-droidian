@@ -1,0 +1,4 @@
+# stone: the Bluetooth HAL reads its address from this file
+# (/usr/lib/stone/bt-address.sh writes it). Unset in the vendor's build.prop.
+on post-fs-data
+    setprop ro.vendor.bt.bdaddr_path /data/vendor/bluetooth/bdaddr

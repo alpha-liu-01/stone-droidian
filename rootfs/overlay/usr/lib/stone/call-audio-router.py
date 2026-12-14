@@ -51,6 +51,12 @@ USB_PORT = "[Out] USB"
 USB_MIC_PORT = "[In] USBMic"
 # PulseAudio's own sinks/sources on USB audio cards (module-udev-detect).
 USB_SINK_PREFIX = "alsa_output.usb-"
+BT_SINK_PREFIX = "bluez_sink."
+BT_CARD_PREFIX = "bluez_card."
+# PulseAudio 14's name for a headset's hands-free profile (named after the
+# remote's role; served through ofono's hfp_ag_bluez5).
+BT_HFP_PROFILE = "headset_head_unit"
+EARPIECE_PORT = "[Out] Earpiece"
 USB_SOURCE_PREFIX = "alsa_input.usb-"
 FAKE_SCO_SOURCE = "source.fake.sco"
 MODEMS = ("/ril_0", "/ril_1")
@@ -94,6 +100,32 @@ def pactl_json(*args):
     out = subprocess.run(["pactl", *args], capture_output=True, timeout=5,
                          env=dict(os.environ, LC_ALL="C")).stdout
     return parse_pactl_list(out.decode("utf-8", "replace"))
+
+
+def bt_cards():
+    """PulseAudio's Bluetooth cards from `pactl list cards`:
+    [{"name", "active", "hfp" (the hands-free profile is available)}]."""
+    out = subprocess.run(["pactl", "list", "cards"], capture_output=True,
+                         timeout=5, env=dict(os.environ, LC_ALL="C")).stdout
+    cards, cur, in_profiles = [], None, False
+    for line in out.decode("utf-8", "replace").splitlines():
+        if line and not line[0].isspace():          # "Card #3"
+            cur, in_profiles = None, False
+            continue
+        depth = len(line) - len(line.lstrip("\t"))
+        body = line.strip()
+        if depth == 1:
+            in_profiles = body == "Profiles:"
+            key, _, val = body.partition(": ")
+            if key == "Name" and val.startswith(BT_CARD_PREFIX):
+                cur = {"name": val, "active": None, "hfp": False}
+                cards.append(cur)
+            elif key == "Active Profile" and cur is not None:
+                cur["active"] = val
+        elif depth == 2 and in_profiles and cur is not None and \
+                body.startswith(BT_HFP_PROFILE + ":"):
+            cur["hfp"] = "available: no" not in body
+    return cards
 
 
 def parse_pactl_list(text):
@@ -154,6 +186,9 @@ class Router:
         self.defaults_checked = False
         self.had_calls = False
         self.post_call_until = 0.0  # see prefer_usb_defaults()
+        self.bt_sinks = set()     # PulseAudio's Bluetooth sinks
+        self.bt_hfp = None        # (card, profile before the call) we switched
+        self.pre_call_sink = None  # default sink when the call began
         # In-call volume: phone role stream -> codec gain (call_volume.py).
         try:
             self.call_volume = call_volume.CallVolume(log, self.set_hfp_gain)
@@ -247,6 +282,8 @@ class Router:
         try:
             sinks = pactl_json("list", "sinks")
             sources = pactl_json("list", "sources")
+            self.bt_sinks = {s.get("name") for s in sinks
+                             if s.get("name", "").startswith(BT_SINK_PREFIX)}
             self.usb_devs = \
                 {("sink", s.get("name")) for s in sinks
                  if s.get("name", "").startswith(USB_SINK_PREFIX)} | \
@@ -281,6 +318,7 @@ class Router:
             self.prefer_usb_defaults("present at startup")
         elif not self.calls and time.monotonic() < self.post_call_until:
             self.prefer_usb_defaults("after the call")
+            self.restore_bt_default()
         self.evaluate()
         return False
 
@@ -307,6 +345,72 @@ class Router:
             if cur == ours:
                 log("default %s: %s -> %s (%s)" % (kind, cur, usb[0], why))
                 subprocess.run(["pactl", "set-default-" + kind, usb[0]])
+
+    def route_bt_call(self):
+        """In a call, prefer a Bluetooth headset over the earpiece.
+
+        callaudiod (Phosh's Calls) knows only earpiece and speaker: it picks
+        the earpiece when a call starts and when the speaker is switched off,
+        so calls bypassed a connected headset. When the route is the earpiece
+        and a headset offers its hands-free profile, switch the headset to
+        that profile and the route to the Bluetooth port (UCM: voice over
+        SLIMBUS_7). The speaker stays selectable. Returns True if a switch was
+        requested; its port event brings us back."""
+        if self.port != EARPIECE_PORT:
+            return False
+        try:
+            cards = [c for c in bt_cards() if c["hfp"]]
+        except (OSError, subprocess.SubprocessError) as e:
+            log("bluetooth: cards not readable: %s" % e)
+            return False
+        if not cards:
+            return False
+        card = cards[0]
+        if card["active"] != BT_HFP_PROFILE:
+            if not self.bt_hfp or self.bt_hfp[0] != card["name"]:
+                self.bt_hfp = (card["name"], card["active"])
+            subprocess.run(["pactl", "set-card-profile", card["name"],
+                            BT_HFP_PROFILE])
+        elif not self.bt_hfp:
+            self.bt_hfp = (card["name"], None)
+        log("route: call on the Bluetooth headset")
+        subprocess.run(["pactl", "set-sink-port", SINK, BT_PORT])
+        subprocess.run(["pactl", "set-source-port", SOURCE, "[In] BluetoothMic"])
+        return True
+
+    def release_bt_hfp(self):
+        """After the call, put the headset back on the profile it had (A2DP)."""
+        card, profile = self.bt_hfp
+        self.bt_hfp = None
+        if profile and profile != BT_HFP_PROFILE:
+            log("bluetooth: headset back to %s" % profile)
+            subprocess.run(["pactl", "set-card-profile", card, profile],
+                           capture_output=True)
+
+    def restore_bt_default(self):
+        """After a call, give the default back to the Bluetooth sink that had
+        it before. callaudiod leaves the default on sink.primary (speaker)
+        when the call ends, so music that was on the headset came out of the
+        speaker until the user picked the headset again. During the call the
+        headset's A2DP sink may be gone (hands-free profile); it comes back
+        within the post-call window, and its PulseAudio event brings us here.
+        Streams on other sinks move along, as when the user picks an output."""
+        want = self.pre_call_sink
+        if self.calls or not want or want not in self.bt_sinks:
+            return
+        cur = subprocess.run(["pactl", "get-default-sink"], capture_output=True,
+                             text=True).stdout.strip()
+        if cur == want:
+            return
+        log("default sink: back to the Bluetooth headset after the call")
+        subprocess.run(["pactl", "set-default-sink", want])
+        out = subprocess.run(["pactl", "list", "short", "sink-inputs"],
+                             capture_output=True, text=True).stdout
+        for line in out.splitlines():
+            stream = line.split("\t", 1)[0]
+            if stream.isdigit():
+                subprocess.run(["pactl", "move-sink-input", stream, want],
+                               capture_output=True)
 
     def leave_usb_port(self):
         """Move sink.primary/source.primary off the USB ports outside calls.
@@ -384,14 +488,25 @@ class Router:
 
     # --- actions ----------------------------------------------------------
     def hold_sco(self, want):
+        """Keep the headset's SCO link up while the Bluetooth port is active.
+        The call audio runs from the DSP to the chip over SLIMbus (offload);
+        SCO only has to exist. Droidian's PulseAudio 14 has no "SCO over PCM"
+        fake sink/source (Ubuntu Touch's patch): its bluez module acquires the
+        hands-free transport, and ofono connects SCO, while the headset's
+        hands-free source is in use. source.fake.sco stays the fallback."""
         running = self.sco is not None and self.sco.poll() is None
         if want and not running:
-            log("bluetooth: opening %s for the SCO link" % FAKE_SCO_SOURCE)
+            src = FAKE_SCO_SOURCE
+            if self.bt_hfp:
+                src = "bluez_source.%s.%s" % (
+                    self.bt_hfp[0][len(BT_CARD_PREFIX):], BT_HFP_PROFILE)
+            log("bluetooth: opening %s for the SCO link" %
+                ("the headset's hands-free source" if self.bt_hfp else src))
             self.sco = subprocess.Popen(
-                ["parec", "--raw", "-d", FAKE_SCO_SOURCE],
+                ["parec", "--raw", "-d", src],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         elif not want and running:
-            log("bluetooth: closing %s" % FAKE_SCO_SOURCE)
+            log("bluetooth: releasing the SCO link")
             self.sco.terminate()
             self.sco.wait()
             self.sco = None
@@ -512,6 +627,10 @@ class Router:
         now = time.monotonic()
         states = sorted(self.calls.values())
         want = any(s in VOICE_STATES for s in states)
+        if self.calls and not self.had_calls:
+            self.pre_call_sink = subprocess.run(
+                ["pactl", "get-default-sink"], capture_output=True,
+                text=True).stdout.strip() or None
         if self.calls:
             self.had_calls = True
         elif self.had_calls:
@@ -519,6 +638,11 @@ class Router:
             # the call; that change comes back here through read_pa().
             self.had_calls = False
             self.post_call_until = now + 15
+        if want and self.route_bt_call():
+            return False  # its port event brings us back
+        if not self.calls and self.bt_hfp:
+            self.hold_sco(False)
+            self.release_bt_hfp()
         self.hold_sco(self.port == BT_PORT)
         # Whenever sink.primary is on the USB port, not only in calls:
         # PulseAudio applies the route the moment telephony-service selects
