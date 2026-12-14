@@ -238,7 +238,7 @@ With `TechnologyPreference = lte` (19:57) the rejections stopped, but IMS PDN ac
 
 **Open:**
 - ~~Remove the temporary ofono debug drop-in~~: removed from the phone 2026-12-13 (it was never in the image).
-- At ofono start, `vendor.qti.hardware.radio.qcrilhook.IQtiOemHook/oemhook0` is "not available", even though qcril registers it shortly after. So the ext-qti oem-hook patch from item 3 probably never tells qcril the UI is ready. IMS registers without it.
+- ~~ext-qti oem-hook "not available"~~: item 9.
 - With the screen off, mps froze polkit and other services, and `systemctl daemon-reload` hung (16:20). `systemctl reboot` still worked.
 
 ## 5. Boot stuck at a black screen (APEX loop race)
@@ -359,3 +359,40 @@ Both run as `radio`, ordered after `lxc@android.service` instead of UT's `lxc-an
 Location Services (`org.gnome.system.location enabled`) was off for the user.
 
 Open: an outdoor fix (the user, in GNOME Maps, with Location Services on).
+
+## 9. The ext-qti UI-ready message (qcrilhook)
+
+Item 3's ext-qti patch (UBports `ba005f3d`) sends qcril `QCRIL_EVT_HOOK_SET_ATEL_UI_STATUS`. Until it arrives, qcril holds USSD replies and incoming SMS in its "power opt" buffers. At ofono start the patch logged "`vendor.qti.hardware.radio.qcrilhook.IQtiOemHook/oemhook0` not available", and it never sent the message.
+
+It was not timing. The patch looks only for the AIDL `IQtiOemHook` on `/dev/binder`, and this vendor registers only the HIDL `vendor.qti.hardware.radio.qcrilhook@1.0::IQtiOemHook/oemhook0` (and `oemhook1`) on `/dev/hwbinder`; `binder-list` on `/dev/binder` has no qcrilhook at all. The HIDL entry in the listing had looked like the service registering later.
+
+The vendor's proxy (`vendor.qti.hardware.radio.qcrilhook@1.0.so`) gives the same layout as the AIDL interface:
+- `setCallback(response, indication)` = 1;
+- `oemHookRawRequest(int32 serial, vec<uint8>)` = 2, oneway (flags 1);
+- response and indication callbacks = 1.
+
+Fix: `rootfs/patches/ofono-binder-plugin-ext-qti/0002-…`, ext-qti +stone2. It watches both variants, each with its registration and death handlers, and sends `setCallback` plus the UI status to whichever is registered, again when it reappears.
+
+Result (2026-12-14):
+- ofono: "Connected to vendor.qti.hardware.radio.qcrilhook@1.0::IQtiOemHook/oemhook0", `setCallback` status 0, "ATeL UI status 1, status 0", at boot and after an ofono restart.
+- qcril (logcat radio buffer, `persist.vendor.radio.adb_log_on=1`, back to 0 now): `OemHookImpl::oemHookRawRequest serial=1 length=17`, then `qcril_qmi_nas_oem_hook_set_atel_ui_status_to_modem`, "updated ATEL UI READY REQ to cache 1".
+- After the ofono restart, qcril first logged "Client died. Cleaning up callbacks" for the old instance, then took the new `setCallback`.
+
+Untested: a USSD code and an incoming SMS while the phone is idle.
+
+
+## 10. MMS
+
+Chatty uses mmsd-tng 2.6.3 (user service), which talks to ModemManager, here ofono2mm. The user: SMS fine, MMS neither received nor sent.
+
+**Settings.** mmsd-tng found no entry for operator 302500 with APN `mobile.bm` in mobile-broadband-provider-info, so it kept placeholders (`http://mms.invalid`, `apn.invalid`). Fizz's values, from stone-ut: APN `mobile.bm` (the internet APN), MMSC `http://mms.mobile.bm`, proxy `mmsproxy.mobile.bm:80`. They're written to `~/.mms/modemmanager/mms`. They are per user; Chatty's SMS and MMS settings set the same three values. ofono's own `mms` context (`media.videotron`, from apndb) is not used by mmsd-tng.
+
+**Receiving.** ofono hands WAP push (port 2948) only to a registered `org.ofono.PushNotificationAgent`, never to `MessageManager.IncomingMessage`. mmsd-tng expects ModemManager to expose the push as a received SMS whose `Data` holds it, with no `Text`. ofono2mm registered no agent, and its SMS objects had no `Data` property. Fix: `rootfs/patches/ofono2mm/0002-…`, ofono2mm +stone2. It logs "Registered as ofono PushNotification agent", and each push becomes such an SMS; mmsd-tng processes and deletes it.
+
+**Wi-Fi up.** mmsd-tng logged "Binding resolver queries to interface rmnet_dataN", then "Timeout while contacting DNS servers", "Failed to resolve proxy". As a user it can't bind to an interface (CAP_NET_RAW), so its queries to the carrier's private DNS servers followed the default route over `wlan0`. Fix: `stone-mms-route.service` with `mms-route.py`, adapted from stone-ut's (which read ofono contexts for nuntium). It takes the connected ModemManager bearer on `MMS_APN` (interface, gateway, DNS) and the hosts from each user's mmsd-tng settings. It adds /32 routes over the bearer's interface for the DNS servers and the resolved proxy and MMSC addresses, follows bearer, NetworkManager and settings changes, and checks every 15 s that the routes are still there. Result with Wi-Fi up: routes over `rmnet_data3`; as the user, the proxy's port 80 is reached from the mobile address.
+
+**Screen off.** `mmsd-tng.service` (user) and `stone-mms-route.service` were added to the mobile-power-saver blacklists, so an MMS arriving with the screen off is fetched then.
+
+**User tests (2026-12-14):** receiving and sending work with Wi-Fi off, and with Wi-Fi on after the route fix.
+
+Open: Fizz's MMS settings are per user (Chatty's SMS and MMS settings, or `~/.mms/modemmanager/mms`); mobile-broadband-provider-info has no Fizz entry.

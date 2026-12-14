@@ -1,0 +1,155 @@
+From d48ccda4600b0179d7bcafad404adc96b62aac8f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 00:57:01 -0500
+Subject: [PATCH] mm_modem_messaging: Deliver WAP push (MMS notifications) as
+ SMS
+
+ofono gives WAP push datagrams (port 2948, MMS notifications) only to a
+registered org.ofono.PushNotificationAgent, never to
+MessageManager.IncomingMessage, and ofono2mm registered none, so mmsd-tng
+never heard of an incoming MMS. mmsd-tng takes them from ModemManager
+as received SMS objects with the push in Data and no Text; ofono2mm's
+SMS objects had no Data property at all.
+
+Register as ofono's PushNotification agent (again when the interface
+reappears) and publish each push as a received SMS carrying Data, as
+ModemManager does. SMS objects get the Data property.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ofono2mm/mm_modem.py           |  2 ++
+ ofono2mm/mm_modem_messaging.py | 56 ++++++++++++++++++++++++++++++++--
+ ofono2mm/mm_sms.py             |  5 +++
+ 3 files changed, 60 insertions(+), 3 deletions(-)
+
+diff --git a/ofono2mm/mm_modem.py b/ofono2mm/mm_modem.py
+index ba3555b..a3eacdb 100644
+--- a/ofono2mm/mm_modem.py
++++ b/ofono2mm/mm_modem.py
+@@ -144,6 +144,8 @@ class MMModemInterface(ServiceInterface):
+         if self.mm_modem_messaging_interface and iface == "org.ofono.MessageManager":
+             self.mm_modem_messaging_interface.set_props()
+             await self.mm_modem_messaging_interface.init_messages()
++        if self.mm_modem_messaging_interface and iface == "org.ofono.PushNotification":
++            await self.mm_modem_messaging_interface.init_push_notifications()
+         if iface == "org.ofono.ConnectionManager":
+             await self.check_ofono_contexts()
+ 
+diff --git a/ofono2mm/mm_modem_messaging.py b/ofono2mm/mm_modem_messaging.py
+index 25e2f73..5d6254f 100644
+--- a/ofono2mm/mm_modem_messaging.py
++++ b/ofono2mm/mm_modem_messaging.py
+@@ -4,9 +4,28 @@ from dbus_next.constants import PropertyAccess
+ from dbus_next import Variant
+ 
+ from ofono2mm.mm_sms import MMSmsInterface
++from ofono2mm.logger import Logger
+ 
+ message_i = 1
+ 
++
++class OfonoPushNotificationAgent(ServiceInterface):
++    """org.ofono.PushNotificationAgent: ofono hands WAP push datagrams (port
++    2948, e.g. MMS notifications) only to such an agent, never to
++    MessageManager.IncomingMessage."""
++    def __init__(self, on_push):
++        super().__init__('org.ofono.PushNotificationAgent')
++        self.on_push = on_push
++
++    @method()
++    def ReceiveNotification(self, notification: 'ay', info: 'a{sv}'):
++        self.on_push(bytes(notification), info)
++
++    @method()
++    def Release(self):
++        pass
++
++
+ class MMModemMessagingInterface(ServiceInterface):
+     def __init__(self, index, bus, ofono_client, modem_name, ofono_modem, ofono_props, ofono_interfaces, ofono_interface_props):
+         super().__init__('org.freedesktop.ModemManager1.Modem.Messaging')
+@@ -24,6 +43,8 @@ class MMModemMessagingInterface(ServiceInterface):
+             'SupportedStorages': Variant('au', []),
+             'DefaultStorage': Variant('u', 0) # hardcoded value unknown MM_SMS_STORAGE_UNKNOWN
+         }
++        self.push_agent = None
++        self.push_agent_path = f'/org/freedesktop/ModemManager1/PushAgent/{self.index}'
+ 
+     def set_props(self):
+         old_props = self.props
+@@ -35,17 +56,46 @@ class MMModemMessagingInterface(ServiceInterface):
+     async def init_messages(self):
+         if 'org.ofono.MessageManager' in self.ofono_interfaces:
+             self.ofono_interfaces['org.ofono.MessageManager'].on_incoming_message(self.add_incoming_message)
++        await self.init_push_notifications()
++
++    async def init_push_notifications(self):
++        """Become ofono's PushNotification agent (again, if ofono's interface
++        came back). mmsd-tng takes MMS notifications from ModemManager as
++        received SMS objects carrying the WAP push in Data."""
++        if 'org.ofono.PushNotification' not in self.ofono_interfaces:
++            return
++        if self.push_agent is None:
++            self.push_agent = OfonoPushNotificationAgent(self.add_push_notification)
++            self.bus.export(self.push_agent_path, self.push_agent)
++        try:
++            await self.ofono_interfaces['org.ofono.PushNotification'].call_register_agent(self.push_agent_path)
++            Logger.info("Registered as ofono PushNotification agent")
++        except Exception as e:
++            Logger.warning("Can't register as ofono PushNotification agent: %s", e)
++
++    def add_push_notification(self, data, info):
++        Logger.info("WAP push received (%d bytes)", len(data))
++        self.add_received_sms({
++            'Number': info.get('Sender', Variant('s', '')),
++            'Data': Variant('ay', data),
++            'Timestamp': info.get('SentTime', Variant('s', '')),
++        })
+ 
+     def add_incoming_message(self, msg, props):
++        self.add_received_sms({
++            'Number': props['Sender'],
++            'Text': Variant('s', msg),
++            'Timestamp': props['SentTime']
++        })
++
++    def add_received_sms(self, fields):
+         global message_i
+         mm_sms_interface = MMSmsInterface(self.index, self.bus, self.ofono_client, self.modem_name, self.ofono_modem, self.ofono_props, self.ofono_interfaces, self.ofono_interface_props)
+         mm_sms_interface.props.update({
+             'State': Variant('u', 3), # hardcoded value received MM_SMS_STATE_RECEIVED
+             'PduType': Variant('u', 1), # hardcoded value deliver MM_SMS_PDU_TYPE_DELIVER
+-            'Number': props['Sender'],
+-            'Text': Variant('s', msg),
+-            'Timestamp': props['SentTime']
+         })
++        mm_sms_interface.props.update(fields)
+ 
+         self.bus.export(f'/org/freedesktop/ModemManager1/SMS/{message_i}', mm_sms_interface)
+         self.props['Messages'].value.append(f'/org/freedesktop/ModemManager1/SMS/{message_i}')
+diff --git a/ofono2mm/mm_sms.py b/ofono2mm/mm_sms.py
+index 703af84..8062bd1 100644
+--- a/ofono2mm/mm_sms.py
++++ b/ofono2mm/mm_sms.py
+@@ -20,6 +20,7 @@ class MMSmsInterface(ServiceInterface):
+             "PduType": Variant('u', 0), # default value unknown MM_SMS_PDU_TYPE_UNKNOWN
+             "Number": Variant('s', ''),
+             "Text": Variant('s', ''),
++            "Data": Variant('ay', b''),
+             "SMSC": Variant('s', ''),
+             "Validity": Variant('(uv)', [0, Variant('u', 0)]), # hardcoded value unknown MM_SMS_VALIDITY_TYPE_UNKNOWN
+             "Class": Variant('i', -1), # -1 for 3GPP2/CDMA
+@@ -57,6 +58,10 @@ class MMSmsInterface(ServiceInterface):
+     def Text(self) -> 's':
+         return self.props['Text'].value
+ 
++    @dbus_property(access=PropertyAccess.READ)
++    def Data(self) -> 'ay':
++        return self.props['Data'].value
++
+     @dbus_property(access=PropertyAccess.READ)
+     def SMSC(self) -> 's':
+         return self.props['SMSC'].value
+-- 
+2.53.0
+

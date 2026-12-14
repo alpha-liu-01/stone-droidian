@@ -1,0 +1,14 @@
+[Unit]
+Description=Keep MMS traffic on the cellular data call while Wi-Fi is up
+# See /usr/lib/stone/mms-route.py (mmsd-tng as a user cannot bind to the
+# cellular interface; host routes do it instead).
+After=dbus.service ModemManager.service NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/lib/stone/mms-route.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
