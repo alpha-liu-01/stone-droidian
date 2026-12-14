@@ -1,0 +1,54 @@
+From 280763e6e78020cc5d86adebdb4f1a128b969d8f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 19:21:22 -0500
+Subject: [PATCH] user: modem_ofono: Respect radio-power-saving when a modem
+ appears
+
+on_modem_ofono_device_ready() applied the tracked powersave state to
+every new ofono modem without checking the radio-power-saving setting.
+The WiFi flag is tracked even when the setting is off (only the
+immediate apply in on_connection_type_wifi() is gated), so on a boot
+with WiFi connected the modem was set to its first allowed technology
+(umts) at startup, then back to nr a second later by the low-signal
+check. Every TechnologyPreference change makes the modem detach and
+re-attach; on a Qualcomm modem that dropped IMS (VoLTE) and could land
+on a roaming 3G network.
+
+Skip the apply when radio power saving is off, like the dozing and
+WiFi paths do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ user/modem_ofono.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/user/modem_ofono.c b/user/modem_ofono.c
+index 65b594b..ea4a870 100644
+--- a/user/modem_ofono.c
++++ b/user/modem_ofono.c
+@@ -10,6 +10,7 @@
+ #include "network_manager.h"
+ #include "modem_ofono.h"
+ #include "modem_ofono_device.h"
++#include "settings.h"
+ #include "../common/utils.h"
+ 
+ #define OFONO_DBUS_NAME                     "org.ofono"
+@@ -74,6 +75,14 @@ on_modem_ofono_device_ready (ModemOfonoDevice *device,
+         modem_get_powersave (MODEM (self)) & MODEM_POWERSAVE_ENABLED
+     ) == MODEM_POWERSAVE_ENABLED;
+ 
++    /* The WiFi and dozing flags are tracked even with radio powersaving
++     * off, so only touch the technology preference when it is on: the
++     * dozing and WiFi paths already respect the setting. Each change of
++     * TechnologyPreference makes the modem detach and re-attach.
++     */
++    if (!settings_get_radio_powersaving (settings_get_default ()))
++        return;
++
+     modem_ofono_device_apply_powersave (device, powersave);
+ }
+ 
+-- 
+2.53.0
+

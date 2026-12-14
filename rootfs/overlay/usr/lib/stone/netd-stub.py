@@ -72,19 +72,48 @@ def handler(req, code, flags):
     return reply, 0
 
 
-sm = gbinder.ServiceManager(DEVICE)
-obj = sm.new_local_object(IFACES, handler)
+sm = None
+obj = None
+registered = False
+stale = []        # replaced objects: freeing them segfaults libgbinder
+
+
+def connect():
+    """A fresh ServiceManager. libgbinder 1.1.45 does not notice a service
+    manager that appears after the object was made: on a cold boot this
+    starts before the container, and the first object kept saying "not
+    present" after hwservicemanager came up (docs/roadmap-05-hardware.md)."""
+    global sm, obj
+    if sm is not None:
+        stale.append((sm, obj))
+    sm = gbinder.ServiceManager(DEVICE)
+    obj = sm.new_local_object(IFACES, handler)
+    sm.add_presence_handler(on_presence)
+
+
+def on_presence(*_):
+    global registered
+    if registered and not sm.is_present():
+        log("hwservicemanager gone, waiting to register again")
+        registered = False
+
+
+def poll():
+    global registered
+    if not registered:
+        if sm is None or not sm.is_present():
+            connect()
+        if sm.is_present():
+            st = sm.add_service_sync(NAME, obj)
+            registered = st == 0
+            log("registered %s/%s: %s" % (IFACES[0], NAME, "ok" if registered else st))
+    return True                           # keep the GLib timeout running
+
+
+log("waiting for hwservicemanager on %s" % DEVICE)
 loop = GLib.MainLoop()
-
-
-def register():
-    if sm.is_present():
-        st = sm.add_service_sync(NAME, obj)
-        log("registered %s/%s: %s" % (IFACES[0], NAME, "ok" if st == 0 else st))
-
-
-register()
-sm.add_presence_handler(register)  # re-register if hwservicemanager restarts
+poll()
+GLib.timeout_add(500, poll)
 GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
 GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
 loop.run()

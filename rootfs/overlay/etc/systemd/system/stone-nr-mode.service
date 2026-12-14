@@ -1,0 +1,20 @@
+[Unit]
+Description=Keep the modem on 5G NSA (no standalone) for the SIM in slot 1
+Documentation=file:///usr/lib/stone/nr-mode.py
+# qcril registers IQtiRadio along with IRadio, which ofono waits for.
+# The modem keeps the mode across reboots; this writes it only if it differs.
+# For a carrier that allows 5G SA, override ExecStart with "combined".
+# Slot 1 only: qcril's second instance (vendor.qcrild2) is killed by seccomp
+# (SIGSYS) when a client registers with its IQtiRadio/slot2.
+After=ofono.service
+Wants=ofono.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/lib/stone/nr-mode.py nsa slot1 120
+User=radio
+Group=radio
+TimeoutStartSec=180
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,120 @@
+From c4e82a72ab85e1b54ff11d20411ac4ac5a3601f1 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 20:29:49 -0500
+Subject: [PATCH] mount: Set up loop devices with LOOP_CONFIGURE
+
+setup_loop() attached the backing file with LOOP_SET_FD and then set
+offset, size and flags with LOOP_SET_STATUS64. In between, udev or
+udisks can probe the new device at the backing file's full size. The
+new offset then finds pages in the device's cache, and the kernel
+refuses with EAGAIN ("loop_set_status: loopN () has still dirty
+pages"). setup_loop() gave up, `droidian-apex mount --all` failed,
+mount-android.sh stopped, and the Android container came up without
+its APEXs: no composer, no radio, a black screen after the boot logo.
+
+Use LOOP_CONFIGURE (Linux 5.8, backported to Android 5.4 kernels),
+which attaches and configures in one call. Where the kernel lacks it,
+keep the two-step setup but retry LOOP_SET_STATUS64 on EAGAIN, up to
+20 times 50 ms apart, as util-linux and Android's apexd do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/mount.c | 61 +++++++++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/src/mount.c b/src/mount.c
+index acae37b..7dc43a8 100644
+--- a/src/mount.c
++++ b/src/mount.c
+@@ -9,6 +9,7 @@
+ #include <sys/ioctl.h>
+ #include <sys/mount.h>
+ #include <sys/stat.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ struct payload {
+@@ -135,6 +136,58 @@ static const char *payload_filesystem(const struct payload *payload)
+ 	return NULL;
+ }
+ 
++/*
++ * Attach the backing file and set offset, size and flags.
++ *
++ * With LOOP_SET_FD and then LOOP_SET_STATUS64, udev or udisks can probe the
++ * device in between, at the backing file's full size. The new offset then
++ * finds pages in the device's cache, and the kernel refuses the change with
++ * EAGAIN ("loop_set_status: loopN () has still dirty pages"). LOOP_CONFIGURE
++ * (Linux 5.8, and backported to Android 5.4 kernels) does everything in one
++ * call, so there is nothing to race with. Without it, retry on EAGAIN, as
++ * util-linux and Android's apexd do.
++ */
++#define LOOP_SET_STATUS_ATTEMPTS 20
++#define LOOP_SET_STATUS_PAUSE_NS (50 * 1000 * 1000)
++
++static int attach_loop(int loop, int backing, const struct loop_info64 *info)
++{
++	int attempt;
++
++#ifdef LOOP_CONFIGURE
++	struct loop_config config;
++
++	memset(&config, 0, sizeof(config));
++	config.fd = backing;
++	config.info = *info;
++	if (ioctl(loop, LOOP_CONFIGURE, &config) == 0)
++		return 0;
++	if (errno != EINVAL && errno != ENOTTY)
++		return -1;
++	apex_debug("LOOP_CONFIGURE not supported, using LOOP_SET_FD");
++#endif
++	if (ioctl(loop, LOOP_SET_FD, backing) < 0)
++		return -1;
++	for (attempt = 1; ; attempt++) {
++		struct timespec pause = { 0, LOOP_SET_STATUS_PAUSE_NS };
++
++		if (ioctl(loop, LOOP_SET_STATUS64, info) == 0) {
++			if (attempt > 1)
++				apex_log("warning", "LOOP_SET_STATUS64 busy, "
++					"succeeded on attempt %d", attempt);
++			return 0;
++		}
++		if (errno != EAGAIN || attempt == LOOP_SET_STATUS_ATTEMPTS) {
++			int saved_errno = errno;
++			ioctl(loop, LOOP_CLR_FD, 0);
++			errno = saved_errno;
++			return -1;
++		}
++		while (nanosleep(&pause, &pause) < 0 && errno == EINTR)
++			;
++	}
++}
++
+ static int setup_loop(const struct payload *payload, char *device,
+ 		size_t device_size)
+ {
+@@ -162,20 +215,14 @@ static int setup_loop(const struct payload *payload, char *device,
+ 	loop = open(device, O_RDONLY | O_CLOEXEC);
+ 	if (loop < 0)
+ 		goto out;
+-	if (ioctl(loop, LOOP_SET_FD, backing) < 0)
+-		goto out;
+ 	memset(&info, 0, sizeof(info));
+ 	info.lo_offset = payload->offset;
+ 	info.lo_sizelimit = payload->size;
+ 	info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR;
+ 	snprintf((char *)info.lo_file_name, LO_NAME_SIZE, "%.*s",
+ 		LO_NAME_SIZE - 1, payload->path);
+-	if (ioctl(loop, LOOP_SET_STATUS64, &info) < 0) {
+-		int saved_errno = errno;
+-		ioctl(loop, LOOP_CLR_FD, 0);
+-		errno = saved_errno;
++	if (attach_loop(loop, backing, &info) < 0)
+ 		goto out;
+-	}
+ 	result = loop;
+ 	loop = -1;
+ out:
+-- 
+2.53.0
+

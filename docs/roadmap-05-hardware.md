@@ -1,0 +1,285 @@
+# Stage 5: carried-over hardware support
+
+Stage 5 of the route in `docs/feasibility.md`: install stone-ut's hardware support (`carryover/`) on Droidian, adapted to Droidian's services, starting from the stage 4 phone (phosh, Wi-Fi, brightness and flashlight work).
+
+## Decisions
+
+- **Order:** audio, then the modem (calls need audio), then Bluetooth, then GNSS. Wi-Fi already works (stage 4).
+- **Adopted files move** from `carryover/rootfs-overlay/` to `rootfs/overlay/`, changed as Droidian needs. `carryover/` keeps only what isn't adopted yet.
+- **Live first, then the overlay.** `tools/phone-push <paths>` copies overlay files onto the running phone, root-owned, at the same paths the next image build installs them to.
+- **Droidian's hooks where there are any.** Example: the sound card goes in through `pulseaudio-config-droid`'s `/etc/pulse/arm_droid_card_custom.pa`.
+
+## 1. Audio
+
+Goal: speaker, earpiece, headphones and the microphone through PulseAudio.
+
+### Implementation notes
+
+Before (stage 4 phone): PulseAudio (Droidian 14.2, a user service) crash-looped.
+- `module-droid-card` can't parse the vendor's `audio_policy_configuration.xml` (`AUDIO_OUTPUT_FLAG_SPATIALIZER`, line 141).
+- `module-droid-hidl` then aborts in `pa_dbus_protocol_unregister_extension` ("Couldn't get hw module functions, is module-droid-card loaded?").
+
+**Not the droid modules.** stone-ut found that the HAL route can't work here: the real audio HAL is the 32-bit `audio.primary.holi.so`, and a 64-bit PulseAudio only loads the empty AOSP `audio.primary.default.so`. Even after the policy file was cleaned up, droid-card 30 called an empty HAL vtable slot (stone-ut `docs/roadmap-hardware.md` item 3). So stone-ut's UCM card is used instead. It was transcribed from the vendor's `mixer_paths_qrdsku1.xml` and plays on MultiMedia5.
+
+Files (`rootfs/overlay/`):
+- `etc/pulse/arm_droid_card_custom.pa` (new): `module-alsa-card` with `use_ucm=1` on `holiqrdsku1sndc`, `sink.primary` and `source.primary` as defaults, and a 4×10 ms buffer. Droidian's `default.pa` includes this file in place of `module-droid-card`.
+- `etc/pulse/stone.pa` (new): Droidian's `default.pa` with only the `module-droid-hidl` block removed. There is no way to skip that module from the include. It is used through `PULSE_SCRIPT`.
+- `etc/systemd/user/pulseaudio.service.d/zz-stone-audio.conf`: `ALSA_CONFIG_UCM2=/usr/share/stone/ucm2` and `PULSE_SCRIPT=/etc/pulse/stone.pa`. UT's version pointed `PULSE_SCRIPT` at a UT-specific script; `stone-touch.pa` stays in stone-ut.
+- From `carryover/`, unchanged:
+  - `etc/alsa/conf.d/50-stone.conf` (the `stone_mm5` pass-through PCM);
+  - `usr/share/stone/ucm2/`;
+  - `etc/udev/rules.d/71-stone-pulseaudio.rules` (udev-detect leaves the built-in card and `StoneJack` alone).
+- `tools/phone-push` (new) to install overlay files on the running phone.
+
+Notes:
+- alsa-lib 1.2.14's simple mixer can't load this card ("Unable to load mixer: No such device"). The 3008 controls are all readable through the control interface. PulseAudio carries on with software volume, as on UT.
+- Closing an ADSP PCM makes the kernel warn `pm_qos_remove_request() called for unknown object`. This is the vendor driver and is harmless.
+- PulseAudio warns that `module-rescue-streams` is obsolete. It is in Droidian's file and is left there.
+
+### Events
+
+- 11:10: pushed. PulseAudio has `sink.primary` (Speaker, Earpiece, Headphones, USB, Bluetooth) and `source.primary` (Mic, Headset, USBMic, BluetoothMic). Active profile "Voice Call", the card's only verb, which media uses too. Headphones and Headset show "not available" with nothing plugged in, so jack detection works.
+- 11:12: `paplay` played the alarm chime three times on `[Out] Speaker`. The user heard it, and says sound in the UI works, and the input level meter follows their voice. Recording quality isn't checked yet (Droidian ships no recorder app). The earpiece and headphones are left for item 2 and later.
+
+## 2. Modem: SIM, data, calls, IMS
+
+Goal: the SIM, mobile data, calls with audio both ways, and IMS (VoLTE).
+
+### Implementation notes
+
+Before (stage 4 phone): ofono 1.29 (Droidian `next`, ofono-binder-plugin 1.1.25 with `ofono-binder-plugin-ext-qti`) saw both slots with their IMEIs and read the SIM in slot 1 (Fizz, MCC 302 MNC 500). Both modems were `Online = 0`.
+
+**ofono settings.** `etc/ofono/binder.d/20-stone.conf` (new) sets `radioInterface = 1.5` and `extPlugin = qti` in `[Settings]`, so they apply to every slot. Droidian's `binder.conf` already has the slot paths, and stone-ut's copy is dropped.
+
+**netd stub** (`usr/lib/stone/netd-stub.py`, `etc/systemd/system/stone-netd-stub.service`). Without an `INetd`, the vendor's `netmgrd` never finishes starting, and qcril's data module (DSI) never initializes (stone-ut item 5). Started by hand on the running phone, it registered, and `netmgrd` called `createOemNetwork` within a second.
+- **Ordering.** UT ordered it after `lxc-android-config.service`. Here it is `After=dev-binderfs.mount`, `Before=lxc@android.service ofono.service`, so it is waiting before the container starts.
+- **libgbinder doesn't notice a late service manager.** On a cold boot the stub starts about 6 s before `hwservicemanager`. libgbinder 1.1.45's `ServiceManager` made before then kept saying "not present" (and the presence callback never fired), while a fresh object saw it at once. The stub now makes a new object every 0.5 s until it has registered.
+- **Freeing the replaced objects segfaults libgbinder,** so they are kept in a list.
+- **Cold boot result:** "waiting" at 4.1 s, registered at 10.1 s, and `netmgrd`'s first call at 20.7 s.
+
+**mobile-power-saver froze it.** Droidian's `mobile-power-saver` (with `mobile-power-saver-droidian-phosh`'s `suspend-services=true`) freezes the cgroup of every system service not on its list while the screen is off. Fourteen were frozen, the stub, polkit, upower, udisks2, geoclue and nfcd among them, so `systemctl daemon-reload` took 32 s and some commands hung.
+- `usr/share/glib-2.0/schemas/20_stone_mobile_power_saver.gschema.override` repeats Droidian's two lists and adds `stone-netd-stub.service` (system) and `stone-call-audio.service` (user). An override replaces a list rather than merging.
+- `setup-stone.sh` runs `glib-compile-schemas`.
+
+**One slot.** ofono2mm (ModemManager on Droidian) exports every ofono modem at the same path, `/org/freedesktop/ModemManager1/Modem/0` (`self.i` never increments in `main.py`). So only one modem reaches ModemManager, and with both slots it was the empty `/ril_1`.
+- An `ExpectSlots` in a later file doesn't remove `[slot2]`.
+- `setup-stone.sh` therefore sets Droidian's `10-binder-dual-sim.conf` aside with a local `dpkg-divert` (to `.stone-off`). ofono now has only `/ril_0`.
+- Cost: a SIM in slot 2 is not used. Patching ofono2mm to pick the slot that holds a SIM is the alternative, if that matters.
+
+**ofono2mm start-up.** ofono briefly reports `Present = false` while it reads the SIM. If ofono2mm caches the SIM properties then, it marks the modem failed ("SIM missing"). When the SIM appears, its change handler raises `KeyError: 'PinRequired'`, and the modem stays failed until ofono2mm is restarted.
+- `usr/lib/stone/wait-ofono-sim.sh` waits (at most 60 s) for `PinRequired`.
+- `etc/systemd/system/ModemManager.service.d/zz-stone-wait-sim.conf` runs it as `ExecStartPre`, `After=ofono.service`.
+
+**APN and roaming.**
+- Droidian's ofono provisions from its own database and gave Vidéotron's `media.videotron` (UT's apndb drop-in doesn't apply: no `ofonod-wrapper`). On Droidian the APN comes from the NetworkManager mobile broadband connection, and ofono2mm writes it into ofono's context. A connection `Fizz` with `gsm.apn mobile.bm` was made (what Settings → Mobile network does).
+- The phone often registers on Bell's network (MNC 610, "Fizz EXT"), where `Status = roaming`. ofono's `RoamingAllowed` was off, so it wouldn't attach. It was turned on, as on UT. It is saved per SIM in `/var/lib/ofono/302500911270181/gprs`.
+- `carryover/`'s `zz-stone-apndb.conf` and `apndb-mvno.conf` are not adopted.
+
+**What the radio said.** With ofono's binder debug output on (a runtime drop-in), `setupDataCall_1_5` came back with status 2190, `INVALID_EMM_STATE` (AOSP `radio/1.4/types.hal`).
+- The request carried access network 3 (EUTRAN) while the phone was registered on HSPA.
+- ofono-binder-plugin never sends `setInitialAttachApn`, `setDataProfile` or `setDataAllowed`, only `setRadioPower` and `setupDataCall`.
+- After the reboot that followed, the same request worked on HSPA, so this was the modem's state after repeated ofono restarts, not a constant failure.
+
+**Call audio** (`usr/lib/stone/call-audio-router.py`, `call-audio.sh`, `voice-pcm-hold.py`, `ctl-write.py`, `call_volume.py`, `etc/systemd/user/stone-call-audio.service`, enabled with `systemctl --global`). These are from `carryover/`, with three changes:
+- **`pactl -f json`** came with PulseAudio 16. With Droidian's 14.2 the router saw no `sink.primary` and ran its fallback, its own `sink.speaker` and UCM set directly. Calls had audio, but it didn't follow port changes. `pactl_json()` now parses the text listing (`LC_ALL=C`) into the same fields.
+- **The earpiece after a call.** At a call's start something (callaudiod, or Calls through it) moves `sink.primary` to `[Out] Earpiece`, and nothing moves it back. lomiri-telephony-service did that on UT. The router's `leave_usb_port()`, which already moved off the USB port outside calls, now also moves off the earpiece: to the headphones if plugged in, otherwise the speaker.
+- **`ConditionUser=!root`**, as `pulseaudio.service` has. Enabled globally, the unit also started in root's user manager (an ssh session as root). That copy had no PulseAudio and drove the card on its own.
+
+### Events
+
+- 11:24: the stub registered when started by hand; `netmgrd` called it at once.
+- 11:25: reboot. Data still failed: ModemManager had the empty `/ril_1`, the stub was frozen by mobile-power-saver, and it hadn't registered before that.
+- 11:34 and 11:36: the stub kept "waiting" on a cold boot, then segfaulted when making a new object. Fixed as above.
+- 11:39: one slot. `/ril_0` enabled, registered on Fizz's LTE.
+- 11:41 to 11:51: NetworkManager "missing data port"; ofono's own activation failed with 2190; the phone had moved to Bell's HSPA in roaming.
+- 11:56: after a reboot, ofono2mm was "failed" (`KeyError: 'PinRequired'`). After a restart of it, data connected on HSPA (`rmnet_data1`, 100.94.54.87/28, ping 230 ms).
+- 12:01 and 12:06: two more reboots, for the ofono2mm wait. Data now connects by itself, about 48 s after boot.
+- 12:09: first call (3G). The user heard the other side on the earpiece and the speaker. The router ran its fallback because of `pactl -f json`.
+- After the call the phone was on LTE, and IMS registered (`Registered`, `VoiceCapable`, `SmsCapable`; `sip:+1…@ims.mnc500.mcc302.3gppnetwork.org`).
+- 12:17: second call, most likely over VoLTE (IMS registered, on LTE). Audio both ways, mute and the speaker switch work (user). After the hang-up the sink stayed on the earpiece; fixed as above, and the router moved it back to the speaker at once.
+
+## 3. Network stability and call routing (follow-up)
+
+The user's report after item 2:
+- IMS (VoLTE) drops after mobile data is switched off and on.
+- 4G isn't stable at the same spot where UT stayed on 5G.
+- After the earpiece fix, calls also start on the speaker.
+
+### Implementation notes
+
+**Calls on the speaker.** `leave_usb_port()` ran whenever there was no call, and callaudiod selects the earpiece just *before* ofono reports the call. So the router moved every new call to the speaker. The earpiece rule is now `leave_earpiece_after_call()`. It runs 1.5 s after the last call ends (the `had_calls` → no calls transition in `evaluate()`), and only if the sink is still on the earpiece.
+
+**The data toggle turns the radio off.** In ofono2mm, `Enable(false)` sets ofono's `Online = false` (`mm_modem.py` 543, 677). Phosh's mobile data toggle disables the modem, so switching data off drops registration and IMS, and switching it on registers from scratch. On UT the switch only stopped the data context. This is Droidian's (ofono2mm's) behaviour.
+
+**The plugin version.** Droidian's `next` has ofono-binder-plugin 1.1.25 (newer in neither `next` nor the 101 snapshot). UT ran UBports' 1.1.33 (stone-ut `tested-versions.txt`), with `ext-qti` 0.0.1 and libgbinder 1.1.52. Upstream's release notes for 1.1.26 to 1.1.33 (GitHub tags) include:
+- 1.1.28: "Set initial attach APN after the SIM is inserted". 1.1.25 never sends one (item 2's debug log: only `setRadioPower` and `setupDataCall`), so the modem attaches LTE with whatever it has stored.
+- 1.1.29: "Refactored signal strength measurement". On LTE ofono reports `Strength = 1`, at a spot where UT showed full 5G.
+- 1.1.30: "Fix 5G indication".
+
+State logged every 5 s for two minutes (until mobile-power-saver froze the logger with the screen off): registered on LTE, MNC 490 ("Fizz", the network UT measured 5G on), `Strength = 1`, IMS not registered, attached.
+
+**Building 1.1.33.**
+- Droidian's fork (`droidian/ofono-binder-plugin`, branch `group/next/upgrade-gbinder`, 1.1.25 = commit `9b9e8bd`) replaces MCE with logind and ConnMan with NetworkManager, and has AIDL radio support. A merge of upstream's 1.1.33 tag conflicts in six files, around upstream's 1.1.29 API refactor.
+- Plain upstream 1.1.33 instead (tarball SHA256 `913297b1…`). It links libmce-glib (in Droidian's archive), and `deviceStateTracking=none` keeps it from using MCE or ConnMan.
+- Built on the phone: build-essential, pkg-config, and the `-dev` packages. `ofono-dev`, `libgbinder-dev` and `libgbinder-radio-dev` came from `next` as files matching the installed libraries; `next` as an apt source would upgrade the Debian base.
+
+**The package cache and redirects.** releases.droidian.org answers files under `debian/` with a relative redirect, `Location: /file/<sha256>/<name>`. apt-cacher-ng 3.7.4 takes the first path component as a host name and returns "503 Host not found" for files it hasn't cached yet; which files fail differs from run to run.
+- `rootfs/build.sh` now leaves the cache off unless `STONE_APT_CACHE=1`.
+- `tools/phone-apt` (apt on the phone through the cache) is only for a phone without network; with Wi-Fi, apt runs on the phone directly.
+
+**1.1.33 doesn't build against Droidian's libraries.** Upstream 1.1.33 needs libgbinder's parcelable API (`gbinder_writer_start_parcelable` and the like; UT had libgbinder 1.1.52, Droidian has 1.1.45) and libglibutil's `gutil_source_remove` (Droidian has 1.0.70). Only its extension library compiled. The user chose to test the attach APN by hand, then backport that fix alone.
+
+**The attach APN by hand.**
+- Droidian's 1.1.25 has the attach-APN logic. It sends when LTE or NR is allowed, the radio is on, ofono's GPRS atom exists and no data-profile request is in flight, and it takes the APN from the internet context.
+- At start-up it never got there in this session's logs.
+- Switching `TechnologyPreference` to `umts` and back to `nr` flips "need" from false to true. That made ofono send `setInitialAttachApn_1_5` at 13:20, with a response from the modem.
+- The 4 minutes after (polled over ssh): Bell LTE (610, strength 40), Bell HSPA (610, 55), then from 13:22 Fizz (490), `Technology = lte`, `Strength = 1`. IMS not registered throughout; it was still unregistered at 13:28.
+
+**IMS on network 490.** The QTI extension logs `QtiRadioRegInfo state:1 … error_code:0` (not registered, no error) in a loop, and sets `Registered = 0`. Earlier today, on Bell's 610, IMS did register. `Strength = 1` appears only on 490, which looks like 5G NSA (LTE plus NR) misread by 1.1.25 (upstream 1.1.29 and 1.1.30).
+
+**ext-qti.** Droidian's build is upstream as of 2026-05-13. UT ran UBports' 0.0.1 (built 2026-10-23). UBports' GitLab (`ubports/development/core/hybris-support/ofono-binder-plugin-ext-qti`) has since then, among others:
+- `ba005f3d` (2026-09-26) "qti_oem_hook: tell qcril the telephony UI is ready" (the "atel-ui-status" branch);
+- AIDL IImsRadio support; hangup and SMS response-code fixes;
+- in December, more IMS call and SMS fixes.
+
+The first is the likeliest IMS difference between UT and this image.
+
+**Backport built and installed.** Upstream `2effb9c` (1.1.28: send the attach APN only once the SIM card is present; 3 lines) applied cleanly onto Droidian's `9b9e8bd`.
+- Built on the phone with Droidian's packaging (`dpkg-buildpackage -b`) as `1.1.25-1~git20260513163533.9b9e8bd.next.upgrade.gbinder+stone1`. Installed `ofono-binder-plugin` and `libofonobinderpluginext`.
+- The phone's `/etc/apt/preferences.d/50-stone-next` now pins those two at the `+stone1` version. At 1003 the old 1.1.25 pins would have downgraded them on the next `apt upgrade`.
+- At ofono start (13:30) it still sent no attach APN. Every trigger at start-up comes before ofono has settings for the internet context (`ofono_gprs_context_settings_by_type` returns nothing), and none comes after. Data connected as before.
+- The fix is in place but doesn't change the boot sequence on this phone.
+
+**ext-qti backport.** UBports `ba005f3d` cherry-picked onto Droidian's `599bb59`. One conflict in `qti_slot.c` (Droidian's `qti_radio_ext_new(radio->dev, radio_slot)` kept, the new `qti_oem_hook_new()` added). Its commit message is about qcril's boot-time power-saving state, which holds USSD replies and incoming SMS until the telephony UI reports ready. IMS registration isn't mentioned.
+- Built on the phone (`0.0.0+git20260513172526.599bb59.next.upgrade.gbinder+stone1`, after installing the `+stone1` `libofonobinderpluginext-dev`). Installed and pinned like the plugin. ofono and ModemManager restarted at 13:47. `IQtiOemHook/oemhook0,1` are registered.
+- IMS afterwards: the extension *requests* registration ("Setting registration state 0", 0 being `REGISTERED` in `qti_radio_ext_reg_state()`), and the modem answers `QtiRadioRegInfo state:1 … error_code:0` (not registered, no error). Still on network 490, LTE, `Strength = 1`.
+- So the refusal is inside the vendor's IMS stack (qcril, imsdaemon). Their logs aren't readable here: logd only shows the kernel buffer, the same Android 14 logd problem stone-ut fixed (`carryover/`: `stone-logd-watchdog`, `usr/bin/logcat`).
+
+The patches are in `rootfs/patches/` (README), the `.deb`s and sources in `debs-stone/` on the build drive. `rootfs/build.sh` doesn't install them yet.
+
+**The lock screen hung on "checking" (13:16 to 13:49).** The ofono restart for the attach-APN test (13:15:59) crashed `mobile-power-saver` (the user service, SIGSEGV at 13:16:01) while the screen was off. Its system helper `mps-freezed` stayed in screen-off mode: 57 cgroups frozen (`gnome-keyring-daemon` and `fpd-unlockd` among them, which the lock screen's PAM check waits on), and the CPU governors on powersave.
+- Restarting the service didn't thaw anything. Writing 0 to every frozen `cgroup.freeze` under `system.slice` and `user.slice` did.
+- This only happens when ofono restarts while the screen is off, which normal use doesn't do. During debugging, check `mobile-power-saver` after any ofono restart.
+
+**The speaker button worked backwards on the next call.**
+- The user's report: the call started on the earpiece and switching worked. But the following call started on the speaker; the first tap on the speaker button kept the speaker, the second chose the earpiece. Calls still fell back to 3.5G (IMS unregistered, so circuit-switched).
+- callaudiod (Droidian's 0.1.10, `cad-pulse.c`) handles a card with a "Voice Call" UCM profile by switching the card **profile**, `HiFi` ↔ `Voice Call`, at the start and end of a call. It leaves the port to the profile's highest priority. Only a card without such a profile gets its ports switched.
+- stone-ut's UCM card had a single verb, "Voice Call" (lomiri-telephony-service needed that name). So at a call's start callaudiod found "nothing to be done", and after it its "disable speaker" step chose the highest non-speaker port, the earpiece. The router's after-call move to the speaker then left callaudiod with a wrong speaker state.
+- Fix: two verbs.
+  - `usr/share/stone/ucm2/stone/common.conf` holds the verb setup and every device except the earpiece.
+  - `HiFi.conf` (earpiece priority 100, below the speaker's 300) and `VoiceCall.conf` (earpiece 350, below headphones' 400) each `Include` it and define the earpiece.
+  - `stone.conf` lists both, and `arm_droid_card_custom.pa` starts in `HiFi`.
+  - The router's `leave_earpiece_after_call()` is removed again.
+- Checked with `alsaucm -c hw:0` (both verbs and all devices parse) and by switching profiles in `pactl`: `Voice Call` gives `[Out] Earpiece` and `HiFi` gives `[Out] Speaker`. `sink.primary` keeps its name, and the router follows.
+
+## 4. IMS registration
+
+Goal: find why IMS doesn't register on network 490, where UT had VoLTE and VoNR.
+
+### Implementation notes
+
+**Android's log works on this boot.** logd answers `getLogSize` as root, and `logcat -b all` has the radio and main buffers. Item 2's "only the kernel buffer" was a grep filter, not the logd deadlock stone-ut's `logd-watchdog` handles. Captures are on the build drive, `phone-logs/ims-20261213/`.
+
+**ims_rtp_daemon restart loop.** It exits at once ("qpDplMainLoop : DPL Initialize Failed"; it needs Android's IMS framework for its configuration), and init restarts it all boot long. Each instance asks `imsd` for the `linklocal` PDN and leaves; the reference count had passed 1300. Its spam also pushed `imsd`'s older lines out of the log. stone-ut's disabled service file is adopted as `rootfs/overlay/usr/lib/droid-vendor-overlay/etc/init/ims_rtp_daemon.rc` (from `carryover/`). On UT, IMS stayed registered and calls and SMS worked without the daemon. On the running phone it was stopped with `stop vendor.ims_rtp_daemon`; the overlay file applies from the next boot.
+
+**The IMS PDN never completes.** After an IMS `Register()` through ofono, `imsd` shows the same 2-minute cycle over and over:
+1. The modem's IMS client asks for a PDN (`QMI_IMS_DCM_PDP_ACTIVATE_REQ`, APN `ims`, IPv6, AppId 21).
+2. `imsd` gets a CNE handle and a DSI handle (profile -65534) and starts the call ("PDN bring up request initiated").
+3. DSI event 18: most likely "WDS connected", meaning the modem has the bearer.
+4. Nothing more for 122 s, never "PDN connected" (event 1).
+5. Event 19 (MTU), then event 2 (no net): "PDN Disconnected: Couldn't be retried, reason code 2000"; `imsd` reports `pdp_error 13` to the modem.
+6. 5 s later, a new request.
+
+Without the PDN, IMS can't register. Between event 3 and event 1, `netmgrd` should report the kernel interface (an `rmnet_data`, a different one each round) as configured. Its binary has a "Waiting for IP %d Newaddr on link %d" path, which waits for the kernel to report the interface address.
+
+**Cause: IPv6 forwarding on when `netmgrd` starts.** `lxc-net` (line 69 of `/usr/libexec/lxc/lxc-net`) writes 1 to `net.ipv6.conf.all.forwarding` early in boot, then fails on the missing ip6tables `nat` table. Its `lxcbr0` bridge is never used, because the Android container has `lxc.net.0.type = none`. Setting forwarding to 0 on a running phone changed nothing, and neither did `accept_ra=2` on the IMS interface. `netmgrd` sets `addr_gen_mode=1` and `accept_ra=0` on it, plus a link-local address built from the network's interface identifier. Only a boot that already had forwarding at 0 when `netmgrd` started fixed it. So `netmgrd` seems to read the setting once, at startup; which code path it changes is not visible.
+
+**Fix:** `setup-stone.sh` runs `systemctl mask lxc-net.service`. With that mask on the phone, rebooted 2026-12-13 15:51:
+- `imsd`: "PDN bring up request successful", interface `rmnet_data1`, a global 2607:… address, about 60 ms after the request (event 18, then event 1, `NET_IS_CONN`).
+- ofono: `QtiRadioRegInfo state:0` (REGISTERED, LTE) at 15:52:09. ofono's `IpMultimediaSystem` shows `Registered`, `VoiceCapable` and `SmsCapable` all true on network 490.
+- Once after boot, the modem dropped the PDN itself after 90 s (`PDP_DEACTIVATE_REQ`, then reason 1008) and reported NOT_REGISTERED at 15:56:51. ofono asked again, and it was REGISTERED 4 s later. From then on the PDN and the registration both held; checked at 16:09.
+
+Evidence: one boot with the fix against several earlier boots without it. A second reboot would confirm it. The 12:18 registration on Bell's 610, with forwarding on, means the dependency isn't absolute; perhaps a boot-order race decides whether `netmgrd` or `lxc-net` runs first.
+
+**`netmgrd` logging.** libdsutils reads `persist.vendor.net.logmask`. Setting it to 3 and rebooting added nothing: `netmgrd` still logs only its netd-client lines (`QC-NETMGR-LIB`), and the rest goes to Qualcomm's diag channel. The property was removed again. `netmgr_config.xml` has a disabled `cmd_logging_config` that would log the commands `netmgrd` runs to a file, if this ever needs a closer look.
+
+**VoLTE call:** it stays on 4G (user test, 2026-12-13).
+
+**Drops back to 3G: mobile-power-saver.** Boot of 16:25, with ofono's binder debug on (`phone-logs/ims-20261213/ofono-dbg-boot3.txt`):
+1. IMS registered on 490 LTE.
+2. mobile-power-saver logged "Modem powersave: Dozing" and set `TechnologyPreference` to umts. ofono sent `setPreferredNetworkTypeBitmap` 0x38e0e (no LTE or NR), and IMS went NOT_REGISTERED.
+3. One second later mps logged "Low signal, disabling modem powersave" and set nr back. 490 LTE reports strength 1, so the low-signal check triggers.
+4. ofono sent the bitmap again together with `setInitialAttachApn` ("mobile.bm"). The re-attach got `registrationFailed`, packet-data domain, cause 9 ("UE identity cannot be derived by the network"), and the modem settled on 302-610 ("Fizz EXT") UMTS. It came back to 490 LTE minutes later, and IMS registered again.
+
+The mps bug (`user/modem_ofono.c`, `on_modem_ofono_device_ready()`; unchanged from 0.9.7 to 0.9.10):
+- When Wi-Fi connects, `on_connection_type_wifi()` sets the powersave flag even with `radio-power-saving` false. Only applying it right away is guarded by that setting.
+- Whenever ofono's RadioSettings interface appears, `on_modem_ofono_device_ready()` applies the flag without checking the setting. It picks the lowest technology not blacklisted (2G is blacklisted), which is umts.
+- RadioSettings appears at boot and again every time the radio comes back online. So with Wi-Fi up, every boot and every WWAN off/on put the modem on 3G-only, whatever the user's settings say (seen again at 19:27, 19:29 and 19:42).
+- Fix: `rootfs/patches/mobile-power-saver/0001-…` checks the setting there.
+
+**WWAN switches.** Phosh's mobile network tile, the switch in Settings and airplane mode all set NetworkManager's `WwanEnabled`. NetworkManager is the only program here that calls ModemManager `Enable`/`Disable` (checked with `strings` on Phosh, gnome-control-center, gsd-wwan, gsd-rfkill and NetworkManager's wwan plugin). Turning WWAN off is meant to turn the radio off, as on a ModemManager modem, so ofono2mm's `Enable(false)` → ofono `Online=false` stays. Phosh 0.49 also ships a mobile-data quick setting plugin (`libphosh-plugin-mobile-data-quick-setting.so`) that only switches the data connection.
+
+Traced with `dbus-monitor` and `nmcli radio wwan off` / `on` (19:27):
+1. NetworkManager calls `Enable(false)`. ofono2mm sets ofono `Online=false`, which took about 15 s.
+2. While ofono is still going offline, ofono2mm recomputes its state from the old `Online=true` and reports Connected again. NetworkManager then sees the modem as enabled, so switching WWAN back on sends no `Enable(true)`.
+3. When `Disable` returns, NetworkManager asks for `SetPowerState(LOW)` (`nm-modem-broadband.c`, `modem_disable_ready()`). ofono2mm's `SetPowerState()` sets `Online` from an undefined variable, so it does nothing, and the radio stays off. NetworkManager keeps "connecting" until something calls `Enable(true)`.
+
+Fix: `rootfs/patches/ofono2mm/0001-…`. ofono2mm reports DISABLING/ENABLING until ofono has applied the change, serializes `Online` changes, and, like ModemManager, refuses `SetPowerState` OFF/LOW while the modem is enabled. Tested on the phone with the patched `mm_modem.py` (19:41), WWAN back on 3 s after off: Connected → DISABLING; NetworkManager sent `Enable(true)` during the transition; DISABLED → ENABLING → `Online=true`; the late `SetPowerState(LOW)` was refused; registered and connected.
+
+The IMS drop 300 ms after Phosh's switch (16:11:52) is the radio going offline, not the context. Deactivating `/ril_0/context1` alone left IMS registered (16:38). The ofono "Setting registration state 0" right after it is ext-qti asking to register again (0 = REGISTERED).
+
+**After both fixes** (+stone1 mobile-power-saver and ofono2mm installed and pinned; reboot at 19:51 with Wi-Fi up): mobile-power-saver no longer sets umts, and on 490 LTE IMS registered. mps still logs "Technology preference: nr" once at startup: it replays its settings when it starts, and with `radio-power-saving` off, `reset_powersave()` sets the highest technology. That causes no re-attach when nr is already set, but it overrides a network mode picked in Settings at every login. Not patched.
+
+WWAN off/on at 19:53:46 → 19:53:49: the radio came back (Disabling → Disabled → Enabling → Registered, 16 s) and mps left the preference alone. The modem still ended on 302-610 HSPA without IMS, because of 5G standalone attempts. `registrationFailed`, packet-data domain, decoded from ofono's binder dump:
+- 19:53:11, before the switch: cause 9. The modem dropped the IMS PDN at the same moment (`PDP_DEACTIVATE_REQ`, reason 1008). This matches the drop 90 s after boot noted above (15:56:51).
+- After the switch: cause 27, six times in 15 s. In 5G NAS (TS 24.501), 5GMM cause #27 is "N1 mode not allowed". The IMS PDN came up twice, and the modem dropped it each time (reasons 219 and 36).
+
+With `TechnologyPreference = lte` (19:57) the rejections stopped, but IMS PDN activations then timed out after about 2 min (reason 2000), possibly network throttling after the retries. Fixed by limiting 5G to NSA, item 6.
+
+**Open:**
+- ~~Remove the temporary ofono debug drop-in~~: removed from the phone 2026-12-13 (it was never in the image).
+- At ofono start, `vendor.qti.hardware.radio.qcrilhook.IQtiOemHook/oemhook0` is "not available", even though qcril registers it shortly after. So the ext-qti oem-hook patch from item 3 probably never tells qcril the UI is ready. IMS registers without it.
+- With the screen off, mps froze polkit and other services, and `systemctl daemon-reload` hung (16:20). `systemctl reboot` still worked.
+
+## 5. Boot stuck at a black screen (APEX loop race)
+
+On the boot of 2026-12-13 20:10, the screen stayed black after the Droidian logo. `android-mount.service` had failed: `droidian-apex mount --all` (droidian-apex-manager) could not mount `com.android.media.swcodec.apex` ("Resource temporarily unavailable"), so `mount-android.sh` stopped and the Android container started without its APEXs: no composer, no radio HAL, no sensors. The kernel logged `loop_set_status: loop6 () has still dirty pages (nrpages=2)`. A reboot cleared it. It was the first time in many boots that day.
+
+Cause: `setup_loop()` attached the backing file with `LOOP_SET_FD`, then set offset and size with `LOOP_SET_STATUS64`. In between, udev or udisks probe the new device at the backing file's full size (udisksd held one of the test devices open afterwards). Kernel 5.4's `loop_set_status()` refuses the offset change with EAGAIN while the device still has cached pages.
+
+First attempt, retrying `LOOP_SET_STATUS64` on EAGAIN: rejected. A test that keeps reading the device during setup reproduced the EAGAIN, and one retry then sat in `blk_freeze_queue` for a few minutes before it returned.
+
+Fix: `rootfs/patches/droidian-apex-manager/0001-…` uses `LOOP_CONFIGURE`, which attaches and configures in one call. The kernel has it backported (`include/uapi/linux/loop.h`, ioctl 0x4C0A). The two-step setup with an EAGAIN retry stays as the fallback for kernels without it. Tests:
+- The same race test: 20 of 20 setups succeeded, no new "dirty pages" warnings, no stall, no leftover loop devices.
+- Reboot at 20:33 with the +stone1 package: all 10 APEXs mounted, no warnings.
+
+## 6. 5G limited to NSA
+
+Item 4 found the modem trying 5G standalone (SA), Fizz rejecting it (5GMM cause #27, "N1 mode not allowed"), and IMS dropping each time. Android limits such carriers to NSA through Qualcomm's QtiRadio HAL. This vendor has no AIDL radio HAL, so Android 14's `setN1ModeEnabled` isn't available.
+
+**The interface.** HIDL `vendor.qti.hardware.radio.qtiradio@2.6::IQtiRadio/slot1` and `/slot2`, served by qcril (`qcrilNrd`). The method list and transaction codes come from the vendor's own proxy libraries (`/vendor/lib64/vendor.qti.hardware.radio.qtiradio@*.so`, with `nm` and `objdump`):
+
+| Call | Code | Arguments |
+|---|---|---|
+| `setCallback` (1.0) | 1 | response, indication binders |
+| `setNrConfig` (2.5) | 20, oneway | serial, config |
+| `queryNrConfig` (2.5) | 21, oneway | serial |
+| `setNrConfigResponse` (2.5 response) | 17 | serial, error, status |
+| `onNrConfigResponse` (2.5 response) | 18 | serial, error, config |
+
+qcril (`libqcrilNr.so`, `qcril_qmi_nas_request_set_nr_config`) passes the value unchanged to the modem's QMI NAS "NR5G disable mode": 0 = disable nothing (combined SA+NSA), 1 = disable SA (NSA only), 2 = disable NSA (SA only). With `persist.vendor.radio.adb_log_on=1` (back to 0 now), qcril logs to logcat's radio buffer.
+
+The modem was on 0. After setting 1, qcril logged `qmi_client_error 0`, and the next query read 1. The modem keeps the value across reboots: it read back 1 right after a reboot.
+
+**Tests:**
+- WWAN off/on, the test that produced six `registrationFailed` in 15 s on mode 0: none this time, and IMS registered again.
+- Reboot at 21:19: 490 LTE, IMS registered within 25 s, no `registrationFailed`.
+- NSA itself could not be observed in use. On 610 (Bell roaming) the modem reports `endc_available: 1, restrict_dcnr: 1`, so the network restricts dual connectivity there.
+
+**Boot service.** `stone-nr-mode.service` runs `/usr/lib/stone/nr-mode.py nsa slot1 120` (python3-gbinder, user `radio`) after ofono. It queries, sets only if the value differs, and queries again. For a carrier that allows SA, override `ExecStart` with `combined`.
+
+Quirks found on the way:
+- The callback object must declare a short interface chain (`@2.5`, `@1.0`). With all of 1.0 to 2.6 declared, the 2.0 replies arrived but the 2.5 ones never did.
+- python3-gbinder aborts at interpreter exit ("unaligned tcache chunk detected"), so the script exits with `os._exit()`.
+- Registering a callback on `IQtiRadio/slot2` gets qcril's second instance killed by seccomp (init: `vendor.qcrild2` "received signal 31", SIGSYS), and init restarts it. That is also what made a second slot in the same process crash or hang. So the service handles slot 1 only. Slot 2 is on NSA too: it was set on the first test run.
+

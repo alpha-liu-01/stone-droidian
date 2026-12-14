@@ -3,6 +3,9 @@ Description=Voice call audio session, following the PulseAudio call route
 # Started with PulseAudio, but not PartOf it: a PulseAudio restart mid-call
 # must not run "call-audio.sh off" and cut the call audio.
 After=pulseaudio.service
+# As pulseaudio.service: root's user manager (ssh as root) has no PulseAudio,
+# and a second router there would drive the card on its own.
+ConditionUser=!root
 
 [Service]
 Type=simple

@@ -1,0 +1,124 @@
+From b86728f5581168758e4fa999bca91058e7abd242 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 19:32:13 -0500
+Subject: [PATCH] mm_modem: Fix WWAN off/on with NetworkManager
+
+NetworkManager switches WWAN off with Disable(), and once that returns
+it asks for SetPowerState(LOW). Switching it back on calls Enable(true),
+but only if the modem is not already reported as enabled.
+
+- Enable() reported the target state, then set_props() overwrote it
+  with the stale ofono Online value while ofono was still going
+  offline (several seconds). NetworkManager saw the modem as enabled
+  again, so switching WWAN back on in that window sent no Enable(true).
+  Report DISABLING/ENABLING until ofono has applied the change, and
+  serialize Online changes, since ofono refuses a second one while the
+  first is in progress.
+- SetPowerState() set Online from an undefined variable, so the call
+  failed silently. When the late SetPowerState(LOW) arrived after WWAN
+  was back on, the modem stayed offline. Only change Powered, and like
+  ModemManager refuse OFF/LOW while the modem is enabled.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ ofono2mm/mm_modem.py | 59 +++++++++++++++++++++++++++-----------------
+ 1 file changed, 37 insertions(+), 22 deletions(-)
+
+diff --git a/ofono2mm/mm_modem.py b/ofono2mm/mm_modem.py
+index ae3cefc..ba3555b 100644
+--- a/ofono2mm/mm_modem.py
++++ b/ofono2mm/mm_modem.py
+@@ -57,6 +57,11 @@ class MMModemInterface(ServiceInterface):
+         self.mm_sim_interface = False
+         self.sim = Variant('o', f'/org/freedesktop/ModemManager/SIM/{self.index}')
+         self.bearers = {}
++        # Online value requested by Enable() while ofono is still applying it
++        self.online_target = None
++        # Serializes Enable() and SetPowerState(): ofono refuses an Online
++        # change while another one is in progress
++        self.online_lock = asyncio.Lock()
+         self.props = {
+             'Sim': Variant('o', '/'),
+             'SimSlots': Variant('ao', [f'/org/freedesktop/ModemManager/SIM/{self.index}']),
+@@ -380,6 +385,15 @@ class MMModemInterface(ServiceInterface):
+         #################
+         # SIM UNLOCKED  #
+         #################
++        # Going offline takes ofono several seconds. Report the transition
++        # instead of the stale Online value, so NetworkManager does not see
++        # the modem as enabled (and skip Enable(true)) in the meantime.
++        if self.online_target is not None and \
++                self.online_target != self.ofono_props['Online'].value:
++            self.props['State'] = Variant('i', ModemManagerState.ENABLING if self.online_target
++                                               else ModemManagerState.DISABLING)
++            return
++
+         if not self.ofono_props['Online'].value:
+             self.props['State'] = Variant('i', ModemManagerState.DISABLED)
+             return
+@@ -534,17 +548,20 @@ class MMModemInterface(ServiceInterface):
+         if self.props['State'].value == -1:
+             return
+ 
+-        old_state = self.props['State'].value
+-        self.props['State'] = Variant('i', 6 if enable else 3)
+-        self.StateChanged(old_state, self.props['State'].value, 1)
+-        self.emit_properties_changed({'State': self.props['State'].value})
+-
+-        try:
+-            await self.ofono_modem.call_set_property('Online', Variant('b', enable))
+-        except Exception as e:
+-            pass
++        async with self.online_lock:
++            self.online_target = enable
++            self.set_props()
+ 
+-        self.set_props()
++            try:
++                if self.ofono_props['Online'].value != enable:
++                    await self.ofono_modem.call_set_property('Online', Variant('b', enable))
++                    # ofono may signal the new value after its reply
++                    self.ofono_props['Online'] = Variant('b', enable)
++            except Exception as e:
++                Logger.warning("Can't set modem online to %s: %s", enable, e)
++            finally:
++                self.online_target = None
++                self.set_props()
+ 
+     @method()
+     def ListBearers(self) -> 'ao':
+@@ -662,21 +679,19 @@ class MMModemInterface(ServiceInterface):
+ 
+     @method()
+     async def SetPowerState(self, state: 'u'):
+-        try:
+-            await self.ofono_modem.call_set_property('Powered', Variant('b', state > 1))
+-        except Exception as e:
+-            pass
+-
+-        if state in [2, 3]:  # If state is 'on' or 'low'
+-            old_state = self.props['State'].value
+-            self.props['State'] = Variant('i', 6)  # 6 typically represents an enabled state
+-            self.StateChanged(old_state, self.props['State'].value, 1)
+-            self.emit_properties_changed({'State': self.props['State'].value})
++        # MM_MODEM_POWER_STATE_OFF = 1, LOW = 2, ON = 3. Like ModemManager,
++        # only change the power state of a disabled modem, and leave Online
++        # to Enable(). NetworkManager asks for LOW once Disable() returns,
++        # which can be after WWAN was switched back on.
++        async with self.online_lock:
++            if state in [1, 2] and self.ofono_props['Online'].value:
++                raise DBusError('org.freedesktop.ModemManager1.Error.Core.WrongState',
++                                'Cannot set power state: modem is enabled')
+ 
+             try:
+-                await self.ofono_modem.call_set_property('Online', Variant('b', enable))
++                await self.ofono_modem.call_set_property('Powered', Variant('b', state > 1))
+             except Exception as e:
+-                pass
++                Logger.warning("Can't set modem power state %d: %s", state, e)
+ 
+             self.set_props()
+ 
+-- 
+2.53.0
+

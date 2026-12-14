@@ -1,0 +1,22 @@
+[Unit]
+Description=Stub android.system.net.netd@1.1::INetd for the vendor netmgrd
+# netmgrd waits for INetd/default before it finishes starting, and qcril's
+# data module (DSI) initialises only once, when it starts, and needs netmgrd
+# ready. So the stub must be waiting before the container starts: it
+# registers as soon as the container's hwservicemanager appears (and again if
+# it restarts). /dev/binderfs is mounted by dev-binderfs.mount.
+DefaultDependencies=no
+After=local-fs.target dev-binderfs.mount
+Before=lxc@android.service ofono.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I /usr/lib/stone/netd-stub.py
+User=radio
+Group=radio
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

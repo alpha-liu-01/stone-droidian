@@ -1,4 +1,5 @@
-# stone: replaces the vendor's ims_rtp_daemon.rc through the Halium overlay, with the service
+# stone: replaces the vendor's ims_rtp_daemon.rc through Droidian's vendor overlay
+# (/usr/lib/droid-vendor-overlay, laid over /vendor by mount-android), with the service
 # disabled (docs/roadmap-release.md, item 21; from giuliac-ut). ims_rtp_daemon is Qualcomm's IMS
 # media on the application processor (Wi-Fi calling, video calls); VoLTE voice runs in the modem.
 # Here it exits at start ("SingoConfig::Init() ... Unable to get DPLConfig", "DPL Initialize

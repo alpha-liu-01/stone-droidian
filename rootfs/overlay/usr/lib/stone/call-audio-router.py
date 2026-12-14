@@ -87,9 +87,42 @@ def log(*args):
 
 
 def pactl_json(*args):
-    out = subprocess.run(["pactl", "-f", "json", *args], capture_output=True,
-                         timeout=5).stdout
-    return json.loads(out or b"[]")
+    """`pactl list sinks|sources` as PulseAudio 16's `pactl -f json` gives it,
+    for the fields used here: name, mute, active_port, ports[{name,
+    availability}]. Droidian has PulseAudio 14.2, whose pactl has no -f json
+    (docs/roadmap-05-hardware.md item 2), so parse the text listing."""
+    out = subprocess.run(["pactl", *args], capture_output=True, timeout=5,
+                         env=dict(os.environ, LC_ALL="C")).stdout
+    return parse_pactl_list(out.decode("utf-8", "replace"))
+
+
+def parse_pactl_list(text):
+    items, cur, in_ports = [], None, False
+    for line in text.splitlines():
+        if line and not line[0].isspace():          # "Sink #0", "Source #1"
+            cur, in_ports = {"ports": []}, False
+            items.append(cur)
+            continue
+        if cur is None:
+            continue
+        depth = len(line) - len(line.lstrip("\t"))
+        body = line.strip()
+        if depth == 1:
+            in_ports = body == "Ports:"
+            key, _, val = body.partition(": ")
+            if key == "Name":
+                cur["name"] = val
+            elif key == "Mute":
+                cur["mute"] = val == "yes"
+            elif key == "Active Port":
+                cur["active_port"] = val
+        elif depth == 2 and in_ports and ": " in body:
+            name = body.split(": ", 1)[0]
+            tail = body.rsplit(", ", 1)[-1].rstrip(")")
+            avail = tail if tail in ("available", "not available") \
+                else "availability unknown"
+            cur["ports"].append({"name": name, "availability": avail})
+    return items
 
 
 class Router:

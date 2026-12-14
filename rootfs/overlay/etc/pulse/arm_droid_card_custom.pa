@@ -1,0 +1,25 @@
+### stone: included by Droidian's /etc/pulse/default.pa (pulseaudio-config-droid)
+### in place of module-droid-card. The droid card cannot work on this vendor:
+### the real audio HAL is the 32-bit audio.primary.holi.so, and a 64-bit
+### PulseAudio only reaches the empty AOSP stub audio.primary.default.so; the
+### vendor policy also uses AUDIO_OUTPUT_FLAG_SPATIALIZER, which droid-card
+### cannot parse (stone-ut docs/roadmap-hardware.md item 3).
+###
+### Instead, the built-in card runs the UCM profile /usr/share/stone/ucm2
+### (ALSA_CONFIG_UCM2, pulseaudio.service.d/zz-stone-audio.conf), transcribed
+### from the vendor's mixer_paths_qrdsku1.xml: sink.primary "[Out] Speaker|
+### Earpiece|Headphones|USB|Bluetooth", source.primary "[In] Mic|Headset|...".
+### callaudiod switches the card between its two verbs ("HiFi" media, "Voice
+### Call"), whose port priorities make the speaker resp. the earpiece default.
+### Playback is MultiMedia5 through the pass-through PCM stone_mm5
+### (/etc/alsa/conf.d/50-stone.conf), a 4x10 ms buffer; kernel #21 marks the
+### ADSP playback PCMs NO_REWINDS. udev-detect ignores this card
+### (71-stone-pulseaudio.rules).
+.nofail
+load-module module-alsa-card device_id=holiqrdsku1sndc use_ucm=1 name=primary card_name=alsa_card.stone sink_name=sink.primary source_name=source.primary rate=48000 tsched=0 fragments=4 fragment_size=1920 sink_properties="device.description='Built-in audio'" source_properties="device.description='Built-in microphone'"
+# Two UCM verbs (profiles): "HiFi" for media, "Voice Call" for calls, which
+# callaudiod switches between. Start in HiFi.
+set-card-profile alsa_card.stone HiFi
+set-default-sink sink.primary
+set-default-source source.primary
+.fail

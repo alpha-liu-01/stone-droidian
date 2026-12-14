@@ -11,7 +11,13 @@ LXC=/var/lib/lxc/android
 for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/ssh /etc/flash-bootimage \
          /etc/systemd/system.conf.d/60-stone-hybris.conf /etc/environment.d/60-stone-hybris.conf \
-         /etc/systemd/system/stone-usbnet.service /usr/lib/stone \
+         /etc/systemd/system/stone-usbnet.service /etc/systemd/system/stone-netd-stub.service \
+         /etc/systemd/system/stone-nr-mode.service \
+         /usr/lib/stone /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
+         /usr/share/stone /etc/systemd/user/pulseaudio.service.d /etc/udev/rules.d/71-stone-pulseaudio.rules \
+         /usr/share/glib-2.0/schemas/20_stone_mobile_power_saver.gschema.override \
+         /etc/systemd/system/ModemManager.service.d \
+         /etc/systemd/user/stone-call-audio.service \
          /usr/lib/droid-vendor-overlay /root/.ssh \
          /etc/udev/rules.d/61-stone-dynparts.rules \
          /etc/apt/preferences.d/50-stone-next; do
@@ -50,6 +56,23 @@ install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
 install -m 600 -o "$user" -g "$user" /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"
 systemctl enable ssh.service
 systemctl enable stone-usbnet.service
+systemctl enable stone-netd-stub.service
+systemctl enable stone-nr-mode.service
+systemctl --global enable stone-call-audio.service
+# lxc-net builds the lxcbr0 bridge, which the Android container never uses
+# (lxc.net.0.type = none). On the way it turns on IPv6 forwarding for every
+# interface, then fails on ip6tables nat. Forwarding on means the kernel
+# ignores router advertisements on the rmnet links netmgrd sets up
+# (docs/roadmap-05-hardware.md item 4).
+systemctl mask lxc-net.service
+# Single SIM slot: ofono2mm exports every ofono modem at ModemManager1/Modem/0,
+# so only one reaches ModemManager, and with both slots it was the empty one
+# (docs/roadmap-05-hardware.md item 2). Set Droidian's slot2 file aside.
+dpkg-divert --local --rename --divert /etc/ofono/binder.d/10-binder-dual-sim.conf.stone-off \
+    --add /etc/ofono/binder.d/10-binder-dual-sim.conf
+# 20_stone_mobile_power_saver.gschema.override comes from the overlay, after
+# the packages' own triggers compiled the schemas.
+glib-compile-schemas /usr/share/glib-2.0/schemas
 
 # 3. e2fsprogs. Droidian keeps fsck and resize2fs in its initramfs, so the root
 #    filesystem has none. stone's boot/init grows the filesystem with the root

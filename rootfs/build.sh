@@ -71,9 +71,13 @@ fi
 
 # Package cache (rootfs/apt-cache.sh): debos passes http_proxy on to
 # fakemachine, debootstrap and apt; it is not written into the image.
-# STONE_APT_CACHE=0 downloads directly. Stopped again if started here.
+# Off by default: releases.droidian.org answers files under debian/ with a
+# relative redirect (Location: /file/<sha256>/<name>), and apt-cacher-ng 3.7.4
+# takes "file" ... as a host name and fails ("503 Host not found") for files
+# it has not cached yet (docs/roadmap-05-hardware.md item 2). STONE_APT_CACHE=1
+# uses it anyway. Stopped again if started here.
 PROXY_ENV=
-if [ "${STONE_APT_CACHE:-1}" != 0 ]; then
+if [ "${STONE_APT_CACHE:-0}" != 0 ]; then
     if [ -z "$(docker ps -q -f name='^stone-apt-cache$')" ]; then
         trap 'sh "$HERE/apt-cache.sh" stop' EXIT
     fi

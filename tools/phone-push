@@ -1,0 +1,7 @@
+#!/bin/sh
+# Copy files from rootfs/overlay/ onto the running phone, root-owned, at the
+# same paths (what the next image build installs anyway).
+#   tools/phone-push etc/pulse/arm_droid_card_custom.pa usr/share/stone/ucm2
+HERE=$(cd "$(dirname "$0")" && pwd)
+[ $# -gt 0 ] || { echo "usage: $0 path... (relative to rootfs/overlay)" >&2; exit 2; }
+tar -C "$HERE/../rootfs/overlay" -cf - "$@" | "$HERE/phone" 'tar -C / -xvf - --no-same-owner'

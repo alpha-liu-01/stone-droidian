@@ -1,0 +1,27 @@
+#!/bin/sh
+# Run apt-get on the phone through the computer's package cache
+# (rootfs/apt-cache.sh), over an ssh reverse tunnel: the phone's
+# 127.0.0.1:3142 reaches the cache, nothing is opened on the LAN. Uses
+# Droidian's `current` snapshot by plain HTTP (the phone's own sources use the
+# droidian+http method, which the cache cannot see). Not `next`: its newer
+# Debian base would upgrade core libraries; install single `next` debs as
+# files instead.
+#   tools/phone-apt install -y --no-install-recommends gdb
+# Packages installed this way are not part of the image.
+#
+# Only for a phone without network: apt-cacher-ng fails on the relative
+# redirects releases.droidian.org uses for files under debian/ (see
+# rootfs/build.sh). With Wi-Fi up, run apt-get on the phone directly.
+HERE=$(cd "$(dirname "$0")" && pwd)
+W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
+URL=$(sh "$HERE/../rootfs/apt-cache.sh" start) || exit 1
+HOSTPORT=${URL#http://}
+exec ssh -o UserKnownHostsFile="$W/secrets/known_hosts" -o StrictHostKeyChecking=yes \
+    -o ExitOnForwardFailure=yes -R "3142:$HOSTPORT" root@10.15.19.82 "
+cat > /tmp/stone-cache.list <<'L'
+deb [signed-by=/etc/apt/trusted.gpg.d/droidian.gpg] http://releases.droidian.org/snapshots/current/ rolling main
+L
+A='-o Dir::Etc::SourceList=/tmp/stone-cache.list -o Dir::Etc::SourceParts=/nonexistent -o Acquire::http::Proxy=http://127.0.0.1:3142 -o Acquire::Retries=3'
+apt-get \$A update -qq >/dev/null 2>&1 || apt-get \$A update
+DEBIAN_FRONTEND=noninteractive apt-get \$A $*
+"

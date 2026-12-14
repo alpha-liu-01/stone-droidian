@@ -1,0 +1,459 @@
+From 21cb2b9ba57029896a74253d43ed3e26ff4be098 Mon Sep 17 00:00:00 2001
+From: jukfiuune <28686656-jukfiuune@users.noreply.gitlab.com>
+Date: Fri, 25 Sep 2026 12:16:12 +0300
+Subject: [PATCH] qti_oem_hook: tell qcril the telephony UI is ready
+
+qcril starts in a boot-time power optimisation state and, until the
+telephony UI ("ATeL") reports ready, holds network-originated USSD
+responses and MT SMS in "power opt" buffers instead of delivering them.
+On Android the QTI telephony framework sends the QcRilHook raw request
+QCRIL_EVT_HOOK_SET_ATEL_UI_STATUS (QtiRilInterface.sendPhoneStatus())
+after boot. Nothing sends it on Ubuntu Touch, so every USSD request
+times out in ofono while the reply sits in qcril:
+
+  qcril_qmi_nas_get_atel_ui_status_from_cache: known ATEL UI STATUS
+      Valid 1, value 0
+  qcril_qmi_voice_update_ussd_power_opt_buffer: USSD Power Opt buffer
+      length 1
+
+Connect to vendor.qti.hardware.radio.qcrilhook.IQtiOemHook/oemhook<N>
+for each slot, register VINTF-stable callbacks and send the request
+with isReady = 1. Re-send whenever the service is re-registered, since
+qcril forgets the state when it restarts.
+
+Transaction codes (setCallback = 1, oemHookRawRequest = 2) were read
+from vendor.qti.hardware.radio.qcrilhook-V1-ndk.so. Only the AIDL
+interface is handled; HIDL-era devices expose
+vendor.qti.hardware.radio.qcrilhook@1.0 instead.
+
+Tested on Nothing Phone (3a) (SM7635, qcrilNrd, AIDL): USSD replies
+and incoming SMS are delivered straight after ofono starts, with no
+change to mobile data.
+---
+ Makefile           |   1 +
+ src/qti_oem_hook.c | 294 +++++++++++++++++++++++++++++++++++++++++++++
+ src/qti_oem_hook.h |  62 ++++++++++
+ src/qti_slot.c     |   4 +
+ 4 files changed, 361 insertions(+)
+ create mode 100644 src/qti_oem_hook.c
+ create mode 100644 src/qti_oem_hook.h
+
+diff --git a/Makefile b/Makefile
+index 19fa324..411c4ab 100644
+--- a/Makefile
++++ b/Makefile
+@@ -38,6 +38,7 @@ STATIC_LIB = $(NAME).a
+ SRC = \
+   qti_ext.c \
+   qti_ims.c \
++  qti_oem_hook.c \
+   qti_plugin.c \
+   qti_slot.c \
+   qti_radio_ext.c \
+diff --git a/src/qti_oem_hook.c b/src/qti_oem_hook.c
+new file mode 100644
+index 0000000..78f1271
+--- /dev/null
++++ b/src/qti_oem_hook.c
+@@ -0,0 +1,294 @@
++/*
++ * Copyright (C) 2026 JukFiuu <jukfiuune@gmail.com>
++ *
++ * You may use this file under the terms of the BSD license as follows:
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *
++ *   1. Redistributions of source code must retain the above copyright
++ *      notice, this list of conditions and the following disclaimer.
++ *   2. Redistributions in binary form must reproduce the above copyright
++ *      notice, this list of conditions and the following disclaimer in
++ *      the documentation and/or other materials provided with the
++ *      distribution.
++ *   3. Neither the names of the copyright holders nor the names of its
++ *      contributors may be used to endorse or promote products derived
++ *      from this software without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ *
++ * The views and conclusions contained in the software and documentation
++ * are those of the authors and should not be interpreted as representing
++ * any official policies, either expressed or implied.
++ */
++
++/*
++ * Tell qcril that the telephony UI ("ATeL") is up.
++ *
++ * Until it hears this, qcril keeps the modem in its boot-time power
++ * optimisation state and holds network-originated USSD responses (and
++ * MT SMS) in "power opt" buffers instead of delivering them. On Android
++ * the QTI telephony framework sends it from QtiRilInterface.sendPhoneStatus()
++ * as the QcRilHook raw request QCRIL_EVT_HOOK_SET_ATEL_UI_STATUS with a
++ * one byte payload. Nothing sends it on a non-Android userspace, so every
++ * USSD request times out while the reply sits in qcril.
++ *
++ * The request is re-sent whenever the IQtiOemHook service (re)appears,
++ * because qcril forgets the state when it restarts.
++ */
++
++#include "qti_oem_hook.h"
++
++#include <gbinder.h>
++
++#include <gutil_log.h>
++
++#include <string.h>
++
++#define DBG(fmt, ...) \
++    gutil_log(GLOG_MODULE_CURRENT, GLOG_LEVEL_ALWAYS, "oemhook:"fmt, ##__VA_ARGS__)
++
++#define QTI_OEM_HOOK_AIDL_PREFIX "vendor.qti.hardware.radio.qcrilhook."
++#define QTI_OEM_HOOK_AIDL QTI_OEM_HOOK_AIDL_PREFIX "IQtiOemHook"
++#define QTI_OEM_HOOK_RESPONSE_AIDL QTI_OEM_HOOK_AIDL_PREFIX "IQtiOemHookResponse"
++#define QTI_OEM_HOOK_INDICATION_AIDL QTI_OEM_HOOK_AIDL_PREFIX "IQtiOemHookIndication"
++#define QTI_OEM_HOOK_INSTANCE "oemhook%d"
++
++/* IQtiOemHook transaction codes (vendor.qti.hardware.radio.qcrilhook-V1) */
++#define QTI_OEM_HOOK_AIDL_REQ_SET_CALLBACK          1
++#define QTI_OEM_HOOK_AIDL_REQ_OEM_HOOK_RAW_REQUEST  2
++
++/* QcRilHook framing: "QOEMHOOK", int32 request id, int32 payload size */
++#define QCRIL_HOOK_OEM_NAME                 "QOEMHOOK"
++#define QCRIL_HOOK_OEM_NAME_LEN             8
++#define QCRILHOOK_BASE                      0x80000
++#define QCRIL_EVT_HOOK_SET_ATEL_UI_STATUS   (QCRILHOOK_BASE + 26)
++
++#define QTI_OEM_HOOK_SERIAL                 1
++
++struct qti_oem_hook {
++    char* fqname;
++    GBinderServiceManager* sm;
++    GBinderRemoteObject* remote;
++    GBinderClient* client;
++    GBinderLocalObject* response;
++    GBinderLocalObject* indication;
++    gulong registration_id;
++    gulong death_id;
++};
++
++static const GBinderClientIfaceInfo qti_oem_hook_aidl_iface_info[] = {
++    {QTI_OEM_HOOK_AIDL, G_MAXUINT32}
++};
++
++static
++GBinderLocalReply*
++qti_oem_hook_callback(
++    GBinderLocalObject* obj,
++    GBinderRemoteRequest* req,
++    guint code,
++    guint flags,
++    int* status,
++    void* user_data)
++{
++    /* Nothing to do with the response or with raw indications. qcril
++     * sends these unprompted, so only log them at debug level. */
++    GDEBUG("oemhook:%s %u", gbinder_remote_request_interface(req), code);
++    *status = GBINDER_STATUS_OK;
++    return NULL;
++}
++
++static
++void
++qti_oem_hook_drop_remote(
++    QtiOemHook* self)
++{
++    if (self->remote) {
++        gbinder_remote_object_remove_handler(self->remote, self->death_id);
++        gbinder_remote_object_unref(self->remote);
++        self->remote = NULL;
++        self->death_id = 0;
++    }
++    gbinder_client_unref(self->client);
++    self->client = NULL;
++}
++
++static
++void
++qti_oem_hook_set_atel_ui_status(
++    QtiOemHook* self,
++    guint8 ready)
++{
++    const guint8 hdr_len = QCRIL_HOOK_OEM_NAME_LEN + 2 * sizeof(guint32);
++    guint8 data[QCRIL_HOOK_OEM_NAME_LEN + 2 * sizeof(guint32) + 1];
++    const guint32 id = GUINT32_TO_LE(QCRIL_EVT_HOOK_SET_ATEL_UI_STATUS);
++    const guint32 size = GUINT32_TO_LE(1);
++    const gint code = QTI_OEM_HOOK_AIDL_REQ_OEM_HOOK_RAW_REQUEST;
++    GBinderLocalRequest* req;
++    GBinderWriter writer;
++    int status;
++
++    memcpy(data, QCRIL_HOOK_OEM_NAME, QCRIL_HOOK_OEM_NAME_LEN);
++    memcpy(data + QCRIL_HOOK_OEM_NAME_LEN, &id, sizeof(id));
++    memcpy(data + QCRIL_HOOK_OEM_NAME_LEN + sizeof(id), &size, sizeof(size));
++    data[hdr_len] = ready;
++
++    /* oemHookRawRequest(int serial, byte[] data) */
++    req = gbinder_client_new_request2(self->client, code);
++    gbinder_local_request_init_writer(req, &writer);
++    gbinder_writer_append_int32(&writer, QTI_OEM_HOOK_SERIAL);
++    gbinder_writer_append_byte_array(&writer, data, sizeof(data));
++    gbinder_remote_reply_unref(gbinder_client_transact_sync_reply(self->client,
++        code, req, &status));
++    gbinder_local_request_unref(req);
++    DBG("%s: ATeL UI status %u, status %d", self->fqname, ready, status);
++}
++
++static
++void
++qti_oem_hook_set_callback(
++    QtiOemHook* self)
++{
++    const gint code = QTI_OEM_HOOK_AIDL_REQ_SET_CALLBACK;
++    GBinderLocalRequest* req;
++    GBinderWriter writer;
++    int status;
++
++    if (!self->response) {
++        self->response = gbinder_servicemanager_new_local_object(self->sm,
++            QTI_OEM_HOOK_RESPONSE_AIDL, qti_oem_hook_callback, self);
++        self->indication = gbinder_servicemanager_new_local_object(self->sm,
++            QTI_OEM_HOOK_INDICATION_AIDL, qti_oem_hook_callback, self);
++        gbinder_local_object_set_stability(self->response,
++            GBINDER_STABILITY_VINTF);
++        gbinder_local_object_set_stability(self->indication,
++            GBINDER_STABILITY_VINTF);
++    }
++
++    /* setCallback(IQtiOemHookResponse, IQtiOemHookIndication) */
++    req = gbinder_client_new_request2(self->client, code);
++    gbinder_local_request_init_writer(req, &writer);
++    gbinder_writer_append_local_object(&writer, self->response);
++    gbinder_writer_append_local_object(&writer, self->indication);
++    gbinder_remote_reply_unref(gbinder_client_transact_sync_reply(self->client,
++        code, req, &status));
++    gbinder_local_request_unref(req);
++}
++
++static
++void
++qti_oem_hook_died(
++    GBinderRemoteObject* obj,
++    void* user_data)
++{
++    QtiOemHook* self = user_data;
++
++    DBG("%s died", self->fqname);
++    qti_oem_hook_drop_remote(self);
++}
++
++static
++void
++qti_oem_hook_connect(
++    QtiOemHook* self)
++{
++    GBinderRemoteObject* obj;
++
++    if (self->remote && !gbinder_remote_object_is_dead(self->remote)) {
++        return;
++    }
++    qti_oem_hook_drop_remote(self);
++
++    obj = gbinder_servicemanager_get_service_sync(self->sm, self->fqname,
++        NULL);
++    if (!obj) {
++        DBG("%s not available", self->fqname);
++        return;
++    }
++
++    DBG("Connected to %s", self->fqname);
++    self->remote = gbinder_remote_object_ref(obj);
++    self->death_id = gbinder_remote_object_add_death_handler(self->remote,
++        qti_oem_hook_died, self);
++    self->client = gbinder_client_new2(self->remote,
++        qti_oem_hook_aidl_iface_info,
++        G_N_ELEMENTS(qti_oem_hook_aidl_iface_info));
++    qti_oem_hook_set_callback(self);
++    qti_oem_hook_set_atel_ui_status(self, TRUE);
++}
++
++static
++void
++qti_oem_hook_registered(
++    GBinderServiceManager* sm,
++    const char* name,
++    void* user_data)
++{
++    qti_oem_hook_connect(user_data);
++}
++
++/*==========================================================================*
++ * API
++ *==========================================================================*/
++
++QtiOemHook*
++qti_oem_hook_new(
++    int slot_index)
++{
++    GBinderServiceManager* sm = gbinder_servicemanager_new(
++        GBINDER_DEFAULT_BINDER);
++    QtiOemHook* self;
++    char* instance;
++
++    if (!sm) {
++        return NULL;
++    }
++
++    self = g_new0(QtiOemHook, 1);
++    self->sm = sm;
++    instance = g_strdup_printf(QTI_OEM_HOOK_INSTANCE, slot_index);
++    self->fqname = g_strconcat(QTI_OEM_HOOK_AIDL, "/", instance, NULL);
++    g_free(instance);
++
++    /* Re-send the UI status whenever qcril re-registers the service */
++    self->registration_id = gbinder_servicemanager_add_registration_handler(
++        sm, self->fqname, qti_oem_hook_registered, self);
++    qti_oem_hook_connect(self);
++    return self;
++}
++
++void
++qti_oem_hook_free(
++    QtiOemHook* self)
++{
++    if (self) {
++        qti_oem_hook_drop_remote(self);
++        gbinder_servicemanager_remove_handler(self->sm,
++            self->registration_id);
++        gbinder_local_object_drop(self->response);
++        gbinder_local_object_drop(self->indication);
++        gbinder_servicemanager_unref(self->sm);
++        g_free(self->fqname);
++        g_free(self);
++    }
++}
++
++/*
++ * Local Variables:
++ * mode: C
++ * c-basic-offset: 4
++ * indent-tabs-mode: nil
++ * End:
++ */
+diff --git a/src/qti_oem_hook.h b/src/qti_oem_hook.h
+new file mode 100644
+index 0000000..30963bc
+--- /dev/null
++++ b/src/qti_oem_hook.h
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 JukFiuu <jukfiuune@gmail.com>
++ *
++ * You may use this file under the terms of the BSD license as follows:
++ *
++ * Redistribution and use in source and binary forms, with or without
++ * modification, are permitted provided that the following conditions
++ * are met:
++ *
++ *   1. Redistributions of source code must retain the above copyright
++ *      notice, this list of conditions and the following disclaimer.
++ *   2. Redistributions in binary form must reproduce the above copyright
++ *      notice, this list of conditions and the following disclaimer in
++ *      the documentation and/or other materials provided with the
++ *      distribution.
++ *   3. Neither the names of the copyright holders nor the names of its
++ *      contributors may be used to endorse or promote products derived
++ *      from this software without specific prior written permission.
++ *
++ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
++ * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
++ * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
++ * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
++ * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
++ * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
++ * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
++ * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
++ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
++ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++ * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++ *
++ * The views and conclusions contained in the software and documentation
++ * are those of the authors and should not be interpreted as representing
++ * any official policies, either expressed or implied.
++ */
++
++#ifndef QTI_OEM_HOOK_H
++#define QTI_OEM_HOOK_H
++
++#include <glib.h>
++
++typedef struct qti_oem_hook QtiOemHook;
++
++QtiOemHook*
++qti_oem_hook_new(
++    int slot_index)
++    G_GNUC_INTERNAL;
++
++void
++qti_oem_hook_free(
++    QtiOemHook* self)
++    G_GNUC_INTERNAL;
++
++#endif /* QTI_OEM_HOOK_H */
++
++/*
++ * Local Variables:
++ * mode: C
++ * c-basic-offset: 4
++ * indent-tabs-mode: nil
++ * End:
++ */
+diff --git a/src/qti_slot.c b/src/qti_slot.c
+index 357797e..b7b8d49 100644
+--- a/src/qti_slot.c
++++ b/src/qti_slot.c
+@@ -41,6 +41,7 @@
+ #include "qti_radio_ext.h"
+ #include "qti_ims_call.h"
+ #include "qti_ims_sms.h"
++#include "qti_oem_hook.h"
+ 
+ #include <binder_ext_slot_impl.h>
+ 
+@@ -58,6 +59,7 @@ typedef struct qti_slot {
+     QtiRadioExt* radio_ext;
+     BinderExtCall* call;
+     BinderExtSms* sms;
++    QtiOemHook* oem_hook;
+ } QtiSlot;
+ 
+ GType qti_slot_get_type() G_GNUC_INTERNAL;
+@@ -123,6 +125,7 @@ qti_slot_new(
+     BinderExtSlot* slot = &self->parent;
+     char* radio_slot =  g_strdup_printf("imsradio%d", radio->slot_index);
+ 
++    self->oem_hook = qti_oem_hook_new(radio->slot_index);
+     self->radio_ext = qti_radio_ext_new(radio->dev, radio_slot);
+     if (self->radio_ext) {
+         self->ims = qti_ims_new(radio_slot, self->radio_ext);
+@@ -148,6 +151,7 @@ qti_slot_finalize(
+     QtiSlot* self = THIS(object);
+ 
+     qti_slot_terminate(self);
++    qti_oem_hook_free(self->oem_hook);
+     binder_ext_call_unref(self->call);
+     binder_ext_sms_unref(self->sms);
+     qti_radio_ext_unref(self->radio_ext);
+-- 
+2.53.0
+
