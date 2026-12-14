@@ -4,7 +4,7 @@ Stage 5 of the route in `docs/feasibility.md`: install stone-ut's hardware suppo
 
 ## Decisions
 
-- **Order:** audio, then the modem (calls need audio), then Bluetooth, then GNSS. Wi-Fi already works (stage 4).
+- **Order:** audio, then the modem (calls need audio), then Bluetooth, then GNSS. Wi-Fi already works (stage 4). Items 1–10 cover that, plus what came up on the way. The rest of stone-ut's hardware stages (its `docs/roadmap-hardware.md` and `roadmap-hardware-2.md`, and the hardware parts of `roadmap-release.md`) follows as items 11 to 25, in the fix order given there.
 - **Adopted files move** from `carryover/rootfs-overlay/` to `rootfs/overlay/`, changed as Droidian needs. `carryover/` keeps only what isn't adopted yet.
 - **Live first, then the overlay.** `tools/phone-push <paths>` copies overlay files onto the running phone, root-owned, at the same paths the next image build installs them to.
 - **Droidian's hooks where there are any.** Example: the sound card goes in through `pulseaudio-config-droid`'s `/etc/pulse/arm_droid_card_custom.pa`.
@@ -396,3 +396,201 @@ Chatty uses mmsd-tng 2.6.3 (user service), which talks to ModemManager, here ofo
 **User tests (2026-12-14):** receiving and sending work with Wi-Fi off, and with Wi-Fi on after the route fix.
 
 Open: Fizz's MMS settings are per user (Chatty's SMS and MMS settings, or `~/.mms/modemmanager/mms`); mobile-broadband-provider-info has no Fizz entry.
+
+## Remaining hardware (extension, 2026-12-14)
+
+After items 1–10, the user listed what still doesn't work or is untested: camera, sensors (rotation, brightness, proximity), hardware decoders, fingerprint, the IR emitter, NFC (to be hidden; this SKU has none), and more. This extension takes stone-ut's hardware work item by item.
+
+For each item it gives:
+- what stone-ut found and fixed (its document and item in parentheses);
+- what Droidian uses instead of Ubuntu Touch's component;
+- what a survey of the phone showed on 2026-12-14;
+- the planned steps.
+
+The rules stay the same: live first, then the overlay or a +stone package.
+
+**Fix order** (most used first; items that block others come earlier):
+1. Sensors (item 11): rotation, automatic brightness and proximity in calls all depend on them, and so does photo orientation.
+2. Camera (item 12), then the flashlight check (item 13).
+3. Fingerprint (item 14).
+4. Hardware video decoding (item 15).
+5. Power: suspend and standby drain, battery readings (item 16).
+6. USB: MTP next to the ssh network gadget (item 17).
+7. Smaller items: microSD (18), the duplicate Wi-Fi list (19), LE keyboards (20), NFC hidden (21), the IR emitter (22), vibration (23).
+8. Display: 120/60 Hz, the cutout, GPU APIs (item 24).
+9. Checks with no known problem: second SIM, hotspot, flight mode, offline charging, clock across reboots (item 25).
+
+## 11. Sensors: rotation, light, proximity, compass
+
+**stone-ut** (`roadmap-hardware-2.md` item 1):
+- The vendor's HAL is the AIDL `android.hardware.sensors-service.xiaomi-multihal`, `android.hardware.sensors.ISensors/default` on `/dev/binder`.
+- UBports' sensorfw 0.15 talks to it through gbinder, which needs libgbinder's `aidl3` protocol (`ApiLevel = 34`).
+- Sensors found: `icm4x6xx` (accelerometer, gyroscope), `qmc630x` (magnetometer), `tmd2755` (light, proximity), fused sensors, `Device Orientation` (type 27).
+- On top: repowerd for proximity in calls and automatic brightness, ordered after sensorfwd, with a brightness curve generated from the vendor overlay.
+
+**Droidian:**
+- sensorfw 0.14.8 (`sensorfw-qt6`, `libsensorfw-qt*-hybris`: the hybris adaptors, through Android's sensor service, not gbinder).
+- `hadess-sensorfw-proxy` stands in for iio-sensor-proxy's D-Bus API, which phosh (rotation, automatic brightness) and Calls (proximity) use.
+- Our image already sets `aidl3` for every gbinder client (`/etc/gbinder.d/90-stone-aidl3.conf`).
+
+**Survey:**
+- `sensorfwd` active, but rotation doesn't work (user).
+- `iio-sensor-proxy.service` failed; it's enabled although the hadess proxy replaces it.
+- The vendor HAL and Halium's `sensorservice` are registered.
+
+**Steps:**
+1. See what sensorfwd's hybris adaptors find (journal, `sensord` debug), and whether readings reach the hadess proxy (`monitor-sensor`).
+2. If the hybris path finds nothing: either Halium's `sensorservice` doesn't serve the vendor HAL, or the adaptors need the AIDL route. Then compare sensorfw 0.15's gbinder adaptors (stone-ut used them).
+3. Mask or disable `iio-sensor-proxy` if the hadess proxy owns its name.
+4. User checks: rotation; automatic brightness (phosh's setting, and the curve); the screen off at the ear in a call; the compass against a real one.
+
+## 12. Camera
+
+**stone-ut** (`roadmap-hardware.md` item 7). Everything was in the vendor stack, not in the app:
+- Kernel patch 0005: all sensors and the flash share TLMM pin 38. It's in kernel `#21`, which this image uses.
+- CamX `camxoverridesettings.txt` with `MultiCameraEnable=FALSE`, and `persist.vendor.camera.mapid=0`. Otherwise camera 0 is Xiaomi's logical wide + depth bokeh camera, whose AlgoControl node aborts the provider.
+- Video recording: the Halium `libaudioclient.so` waited forever for an AudioFlinger in `releaseAudioSessionId()`. stone-ut patched it to return at once.
+- Sensors on this unit: OV48B rear (slot 0), OV08D10 front (slot 2), SC202CS mono depth (slot 1).
+
+**Droidian:** droidian-camera (the app) on gstreamer1.0-droid's `droidcamsrc`, through libdroidmedia and the container's camera service (`media.camera`), on the vendor's `android.hardware.camera.provider@2.4::ICameraProvider/legacy/0`.
+
+**Steps:**
+1. Open the camera and read the journal, logcat and tombstones. Expect the provider abort from the bokeh pipeline.
+2. Apply the CamX setting and the property: the setting by overlaying the vendor file through `/usr/lib/droid-vendor-overlay`, the property in an init `.rc` there, as for Bluetooth.
+3. Recording: check whether gst-droid's path reaches `releaseAudioSessionId()`; if so, carry stone-ut's library patch.
+4. User checks: preview and photos on both cameras, switching, video with sound, flash, tap to focus, zoom, photo orientation (needs item 11).
+
+## 13. Flashlight
+
+**stone-ut** (`roadmap-hardware-2.md` item 5): there is no LED class device. The torch runs only through the camera HAL, `ICameraDevice@3.2::setTorchMode()` on the HIDL provider, so `stone-torch.service` bridged the indicator's file backend to it.
+
+**Droidian:** `flashlightd`. The user reported the flashlight working in stage 4.
+
+**Step:** check that it still works now that the camera is used, and while the camera app is open (the HAL refuses with `CAMERA_IN_USE`).
+
+## 14. Fingerprint
+
+**stone-ut** (`roadmap-hardware-2.md` item 8):
+- The vendor side was fine: `android.hardware.biometrics.fingerprint@2.3-service.xiaomi`, with gatekeeper for the enrolment token.
+- Ubuntu Touch's biometryd crashed on an Ubuntu-only D-Bus call. Fixed with biometryd main plus a patch (direct gbinder to the HAL).
+
+**Droidian:** `droidian-fpd` (gbinder) and `fpd-unlock`.
+
+**Survey:** droidian-fpd runs, the HAL is registered, and mobile-power-saver freezes droidian-fpd with the screen off.
+
+**Steps:**
+1. Enrol a finger, with Droidian's tool or Settings.
+2. Unlock from the lock screen, with the screen on and then off. The sensor is in the power key, so screen-off unlock probably needs fpd awake: consider the mps blacklist.
+3. The templates' location, and whether they survive a reboot.
+
+## 15. Hardware video decoding
+
+**stone-ut** (`roadmap-hardware-2.md` item 3): it already worked. Qualcomm's Codec2 decoders (`c2.qti.avc/hevc/vp9.decoder`, service `media.hwcodec`) through gst-hybris' `amcviddec`. Browser video stayed software-decoded.
+
+**Droidian:** `gstreamer1.0-droid` (`droidvdec`/`droideglsink`) through libdroidmedia.
+
+**Steps:**
+1. `gst-inspect` the droid elements, then decode a test file with `droidvdec` versus software, comparing frames per second and CPU (stone-ut's method).
+2. Playback in the shipped video player and in the browser.
+3. Camera recordings (item 12) playing back.
+
+## 16. Power: suspend, standby, battery
+
+**stone-ut:**
+- Suspend never happened at first: repowerd's libsuspend found no backend (`CONFIG_PM_WAKELOCKS=y`, no autosleep). Kernel `#21` added `CONFIG_PM_AUTOSLEEP=y`, then autosleep.
+- Measured: about 83 % of the time asleep with Bluetooth off.
+- Method: `stone-suspend-test.sh` (BOOTTIME minus MONOTONIC, `suspend_stats`, wakeup sources).
+- Wake-on-WLAN (giuliac-ut): Wi-Fi dropped at every suspend without it.
+
+**Droidian:** systemd/logind and phosh's idle handling, plus mobile-power-saver.
+
+**Survey:** the kernel has `CONFIG_PM_AUTOSLEEP=y` and `CONFIG_PM_WAKELOCKS=y`; `/sys/power/autosleep` is `off`.
+
+**Steps:**
+1. Measure as stone-ut did, with the screen off and unplugged: time asleep, suspends, the SoC's `vmin` count, wakeup sources.
+2. Decide how this image suspends: logind's suspend, Droidian's own mechanism if it has one, or autosleep. Then Wi-Fi, calls and SMS across a suspend.
+3. Battery level, charging state and health in phosh and Settings; standby drain over a night.
+
+## 17. USB: MTP and the network gadget
+
+**stone-ut** (`roadmap-hardware-2.md` item 2): kernel patch 0007 adds `f_mtp`. With MTP and adb working side by side, the PC sees the phone.
+
+**Droidian:** `mtp-server` (libmtpserver). This image uses `stone-usbnet.service`, an NCM gadget for ssh over USB, and phosh's USB settings may expect Droidian's own gadget setup.
+
+**Steps:**
+1. See what claims the gadget: `stone-usbnet` versus Droidian's USB handling and mtp-server.
+2. Offer MTP next to NCM, or switch between them. The PC should see the phone's storage.
+
+## 18. MicroSD
+
+**stone-ut** (`roadmap-hardware-2.md` item 4): detection and mount were fine. udisks' vfat `flush` option cost 100 ms per written file; `/etc/udisks2/mount_options.conf` drops it. `exfatprogs` was missing, so cards got formatted as FAT32.
+
+**Step:** a card in the slot, the mount options, and the same small-file test. Carry `mount_options.conf`.
+
+## 19. Wi-Fi network list
+
+**stone-ut** (`roadmap-hardware-2.md` item 12): NetworkManager also managed qcacld's second station interface `wlan1`, so every network was listed twice. `unmanaged-devices=interface-name:wlan1` fixed it.
+
+**Survey:** `wlan1` and `p2p-dev-wlan1` are managed here too.
+
+**Step:** carry the NetworkManager drop-in; the user checks the list in phosh.
+
+## 20. Bluetooth LE keyboards and call volume
+
+**stone-ut** (`roadmap-hardware-2.md` item 13):
+- `/dev/uhid` 0660 `3011:3011` (from `ueventd.rc`); bluetoothd, bounded to two capabilities, couldn't open it, so an LE keyboard typed nothing. `71-stone-uhid.rules` sets the owner to root.
+- Headset call volume over `+VGS` through Sailfish ofono's `sailfish_bt`.
+
+**Survey:** `/dev/uhid` is `uhid:android_uhid` 0660. Droidian's ofono has no `org.nemomobile.ofono.bluetooth.CallVolume` (item 7).
+
+**Steps:** pair an LE keyboard and type; carry the uhid rule if needed. Call volume needs another route to `+VGS` (ofono's handsfree audio API or PulseAudio's HFP volume).
+
+## 21. NFC: hide it on this SKU
+
+**stone-ut** (`roadmap-hardware-2.md` item 9): no chip on `sunstone_cn`. The vendor HAL still answers, so nfcd published an adapter and Settings showed a switch that did nothing. Fix: nfcd's unit runs only if `/dev/st21nfc`, `/dev/nq-nci` or `/dev/nfc-nci` exists; the node appears only when a chip answered.
+
+**Survey:** nfcd runs, and there is no `/dev/st21nfc`.
+
+**Step:** carry the condition drop-in; check that phosh and Settings show no NFC.
+
+## 22. IR emitter
+
+**stone-ut** (`roadmap-hardware-2.md` item 9):
+- `/dev/lirc0` (mainline `ir-spi`).
+- The vendor HAL (`consumerir.holi.so`) is written for Xiaomi's driver variant, so it can't transmit on this kernel.
+- `stone-ir` drives `/dev/lirc0` in pulse mode (Samsung and NEC encodings, raw). It switched a Samsung TV off and on.
+
+**Survey:** `/dev/lirc0` exists; the HAL is registered.
+
+**Step:** carry `stone-ir`; the user tests with a TV. A remote app for phosh is a separate project.
+
+## 23. Vibration and haptics
+
+Not an item in stone-ut. Droidian: feedbackd on the vendor's AIDL `android.hardware.vibrator.IVibrator/default`; there is also `/sys/class/leds/vibrator`. Check: haptic feedback on the keyboard, and vibration for calls and notifications.
+
+## 24. Display: refresh rate, cutout, GPU APIs
+
+**stone-ut** (`roadmap-hardware-2.md` items 10, 11, and `roadmap-release.md` items 16 and 21):
+- 120 Hz needed a Mir fence fix and a GPU governor setting (`mod_percent` 200).
+- 60 Hz boots flickered until kernel patch 0008, which is in kernel `#21`.
+- Lomiri's panel needed the cutout in deviceinfo.
+- GLES 3.2 and Vulkan 1.1 were hardware; desktop GL was llvmpipe.
+
+**Droidian:** phoc's hwcomposer backend. Stage 4 found 120 Hz out of the box (DRM modes `1080x2400x120` and `x60`). `phosh.service.d/50-notch.conf` already points phosh at `/var/lib/droidian/phosh-notch`.
+
+**Steps:**
+1. Measure frame pacing while scrolling at 120 Hz (and the GPU clock).
+2. Is there a way to choose 60 Hz?
+3. Check that the top bar avoids the camera hole.
+4. Probe GLES, Vulkan and desktop GL for apps.
+
+## 25. Checks with no known problem
+
+From stone-ut's feature lists (`roadmap-hardware-2.md` item 9, `roadmap-release.md` item 11):
+- second SIM: calls, data, VoLTE, and its call audio (`VoiceMMode2`; the router has `sub2`);
+- hotspot; flight mode;
+- offline charging: what boots with `androidboot.mode=charger`;
+- shutdown and the clock afterwards. stone-ut had the vendor's `time_daemon` resetting the clock to 1970 at container start; Droidian ships `init.time_daemon_disabled.rc`, so check only;
+- wired headsets: 3.5 mm and USB (stone-ut `roadmap-hardware.md` item 6; the UCM profile has the ports);
+- other Bluetooth headsets.
+
