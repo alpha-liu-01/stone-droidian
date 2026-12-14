@@ -1,0 +1,154 @@
+From 51c0ca349897624fb16dff620ab2dfbbd90cdfd1 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:20:42 -0500
+Subject: [PATCH 1/4] droidvdec: Copy Codec2's linear NV12 frames without
+ reading past them
+
+Without hardware buffers (sinks that take normal system-memory frames,
+such as video players), droidvdec gets the decoder's frames as bytes.
+Qualcomm's Codec2 decoders give OMX_COLOR_FormatYUV420SemiPlanar (NV12),
+linear: 1920x1080 is 3110400 bytes, the chroma right after the last row.
+The converter assumed the luma plane padded to 16 rows, as OMX decoders
+had it, so it read the chroma 16 rows too far down and up to stride * 8
+bytes past the end of the frame: wrong colours at the top, and a crash
+when the frame ended at a page boundary.
+
+- Take the chroma offset from the frame's size: linear when the size is
+  exactly that, otherwise the 16-row padding when the frame is big enough
+  for it. Refuse frames that are too small for either.
+- Hand NV12 on as NV12 (two plane copies) instead of splitting the chroma
+  into I420 byte by byte; players take NV12 as it is.
+- The video meta of these buffers named I420 whatever the output format
+  was; use the output format.
+
+With dont-use-droid-convert set for the decoder (the vendor has no
+libI420colorconvert.so), a player now gets hardware-decoded frames.
+---
+ gst/droidcodec/gstdroidvdec.c | 71 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 66 insertions(+), 5 deletions(-)
+
+diff --git a/gst/droidcodec/gstdroidvdec.c b/gst/droidcodec/gstdroidvdec.c
+index adadb43..d0bed05 100644
+--- a/gst/droidcodec/gstdroidvdec.c
++++ b/gst/droidcodec/gstdroidvdec.c
+@@ -227,6 +227,32 @@ gst_droidvdec_convert_yuv420_planar_to_i420 (GstDroidVDec * dec,
+   return TRUE;
+ }
+ 
++/* Rows in the luma plane of an OMX_COLOR_FormatYUV420SemiPlanar frame, that
++ * is where the chroma plane starts. Codec2 decoders hand frames over linear,
++ * the chroma right after the last row; OMX decoders padded the luma plane to
++ * 16 rows. Assuming 16 read the chroma 16 rows too far down and up to
++ * stride * 8 bytes past the end of a Codec2 frame (wrong colours, and a
++ * crash when the frame ended at a page boundary). 0 if the frame is too
++ * small for either. */
++static gsize
++gst_droidvdec_semi_planar_slice_height (GstDroidVDec * dec,
++    DroidMediaData * in, gsize stride, gsize height)
++{
++  gsize aligned = ALIGN_SIZE (height, 16);
++
++  if ((gsize) in->size == stride * height * 3 / 2)
++    return height;
++  if ((gsize) in->size >= stride * aligned * 3 / 2)
++    return aligned;
++  if ((gsize) in->size >= stride * height * 3 / 2)
++    return height;
++
++  GST_ERROR_OBJECT (dec, "frame of %" G_GSSIZE_FORMAT " bytes is too small "
++      "for %" G_GSIZE_FORMAT "x%" G_GSIZE_FORMAT, (gssize) in->size, stride,
++      height);
++  return 0;
++}
++
+ static gboolean
+ gst_droidvdec_convert_yuv420_semi_planar_to_i420 (GstDroidVDec * dec,
+     GstMapInfo * out, DroidMediaData * in, GstVideoInfo * info, gsize width,
+@@ -234,10 +260,14 @@ gst_droidvdec_convert_yuv420_semi_planar_to_i420 (GstDroidVDec * dec,
+ {
+   GST_DEBUG_OBJECT (dec, "Converting from OMX_COLOR_FormatYUV420SemiPlanar");
+   gint stride = width;
+-  gint slice_height = ALIGN_SIZE (height, 16);
++  gint slice_height = gst_droidvdec_semi_planar_slice_height (dec, in, stride,
++      height);
+   gint top = dec->crop_rect.top;
+   gint left = dec->crop_rect.left;
+ 
++  if (!slice_height)
++    return FALSE;
++
+   guint8 *y = in->data + (top * stride) + left;
+   guint8 *uv = in->data + (stride * slice_height) + (top * stride / 2) + left;
+ 
+@@ -250,6 +280,33 @@ gst_droidvdec_convert_yuv420_semi_planar_to_i420 (GstDroidVDec * dec,
+   return TRUE;
+ }
+ 
++/* OMX_COLOR_FormatYUV420SemiPlanar is NV12: copy it as it is, without
++ * splitting the chroma into I420 byte by byte. */
++static gboolean
++gst_droidvdec_copy_yuv420_semi_planar (GstDroidVDec * dec,
++    GstMapInfo * out, DroidMediaData * in, GstVideoInfo * info, gsize width,
++    gsize height)
++{
++  gint stride = width;
++  gint slice_height = gst_droidvdec_semi_planar_slice_height (dec, in, stride,
++      height);
++  gint top = ALIGN_SIZE (dec->crop_rect.top, 2);
++  gint left = ALIGN_SIZE (dec->crop_rect.left, 2);
++
++  if (!slice_height)
++    return FALSE;
++
++  guint8 *y = in->data + (top * stride) + left;
++  guint8 *uv = in->data + (stride * slice_height) + (top / 2 * stride) + left;
++
++  gst_droidvec_copy_plane (out->data + info->offset[0],
++      info->stride[0], y, stride, info->width, info->height);
++  gst_droidvec_copy_plane (out->data + info->offset[1],
++      info->stride[1], uv, stride, info->width, info->height / 2);
++
++  return TRUE;
++}
++
+ static gboolean
+ gst_droidvdec_convert_yuv420_packed_semi_planar_to_i420 (GstDroidVDec * dec,
+     GstMapInfo * out, DroidMediaData * in, GstVideoInfo * info, gsize width,
+@@ -602,8 +659,8 @@ gst_droidvdec_data_available (void *data, DroidMediaCodecData * encoded)
+   buff = gst_video_decoder_allocate_output_buffer (decoder);
+ 
+   gst_buffer_add_video_meta (buff, GST_VIDEO_FRAME_FLAG_NONE,
+-      GST_VIDEO_FORMAT_I420, dec->out_state->info.width,
+-      dec->out_state->info.height);
++      GST_VIDEO_INFO_FORMAT (&dec->out_state->info),
++      dec->out_state->info.width, dec->out_state->info.height);
+ 
+   if (!gst_droidvdec_convert_buffer (dec, buff, &encoded->data,
+           &dec->out_state->info)) {
+@@ -838,8 +895,14 @@ gst_droidvdec_configure_state (GstVideoDecoder * decoder, guint width,
+       dec->v_align = 0;
+     }
+   } else {
++    dec->format = GST_VIDEO_FORMAT_I420;
++
+     if (dec->convert) {
+       dec->convert_to_i420 = gst_droidvdec_convert_native_to_i420;
++    } else if (format_index < format_count
++        && md.hal_format == constants.OMX_COLOR_FormatYUV420SemiPlanar) {
++      dec->convert_to_i420 = gst_droidvdec_copy_yuv420_semi_planar;
++      dec->format = GST_VIDEO_FORMAT_NV12;
+     } else if (format_index < format_count) {
+       dec->convert_to_i420 = formats[format_index].convert_to_i420;
+     } else {
+@@ -847,8 +910,6 @@ gst_droidvdec_configure_state (GstVideoDecoder * decoder, guint width,
+     }
+ 
+     if (dec->convert_to_i420) {
+-      dec->format = GST_VIDEO_FORMAT_I420;
+-
+       width = rect.right - rect.left;
+       height = rect.bottom - rect.top;
+     } else {
+-- 
+2.53.0
+

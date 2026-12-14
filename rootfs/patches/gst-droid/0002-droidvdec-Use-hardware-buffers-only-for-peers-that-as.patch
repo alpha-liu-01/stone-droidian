@@ -1,0 +1,48 @@
+From 2732d7c25234da20976336b8bdfae474cee306d4 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:34:35 -0500
+Subject: [PATCH 2/4] droidvdec: Use hardware buffers only for peers that ask
+ for them
+
+The caps query that decided between hardware buffers and normal frames
+was filtered by droidvdec's own template. A peer that takes any memory
+feature ("video/x-raw(ANY)", or ANY caps such as fakesink) therefore
+came back with memory:DroidMediaQueueBuffer as well, and got opaque
+Android buffers that only droideglsink and droidvideotexturesink can
+read ("No valid frames decoded" into fakesink).
+
+Decide from the peer's own, unfiltered caps instead, and ignore ANY
+features: hardware buffers when the peer names DroidMediaQueueBuffer,
+normal frames otherwise.
+---
+ gst/droidcodec/gstdroidvdec.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/gst/droidcodec/gstdroidvdec.c b/gst/droidcodec/gstdroidvdec.c
+index d0bed05..7b852d1 100644
+--- a/gst/droidcodec/gstdroidvdec.c
++++ b/gst/droidcodec/gstdroidvdec.c
+@@ -1198,11 +1198,17 @@ gst_droidvdec_set_format (GstVideoDecoder * decoder, GstVideoCodecState * state)
+   GST_DEBUG_OBJECT (dec, "peer caps %" GST_PTR_FORMAT, caps);
+ 
+   dec->use_hardware_buffers = FALSE;
+-
+   count = gst_caps_get_size (caps);
+-  for (i = 0; i < count; ++i) {
++  gst_caps_unref (caps);
++
++  /* Hardware buffers only for a peer that names them (droideglsink and
++   * friends). The query above is filtered by our template, so a peer that
++   * takes any memory ("video/x-raw(ANY)", or ANY caps) came back with
++   * DroidMediaQueueBuffer too and got frames nothing else can read. */
++  caps = gst_pad_peer_query_caps (GST_VIDEO_DECODER_SRC_PAD (decoder), NULL);
++  for (i = 0; i < gst_caps_get_size (caps); ++i) {
+     features = gst_caps_get_features (caps, i);
+-    if (gst_caps_features_contains
++    if (!gst_caps_features_is_any (features) && gst_caps_features_contains
+         (features, GST_CAPS_FEATURE_MEMORY_DROID_MEDIA_QUEUE_BUFFER)) {
+       dec->use_hardware_buffers = TRUE;
+     }
+-- 
+2.53.0
+

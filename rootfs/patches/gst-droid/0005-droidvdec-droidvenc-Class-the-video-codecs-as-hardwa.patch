@@ -1,0 +1,47 @@
+From ce7e8a100ad98a4686a47e864f82714bdbd7ddbd Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 11:34:32 -0500
+Subject: [PATCH] droidvdec, droidvenc: Class the video codecs as hardware
+
+Their class was "Decoder/Video/Device" and "Encoder/Video/Device".
+GStreamer recognises hardware codecs by "Hardware" in the class
+(GST_ELEMENT_FACTORY_TYPE_HARDWARE), and players show it: Clapper
+listed droidvdec as "[Software]" while it decoded on Qualcomm's
+hardware decoder. Use "Codec/Decoder/Video/Hardware" and
+"Codec/Encoder/Video/Hardware". Both open only hardware codecs
+(DROID_MEDIA_CODEC_HW_ONLY). The audio elements stay as they are:
+they run Android's software AAC codecs.
+---
+ gst/droidcodec/gstdroidvdec.c | 2 +-
+ gst/droidcodec/gstdroidvenc.c | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/gst/droidcodec/gstdroidvdec.c b/gst/droidcodec/gstdroidvdec.c
+index 915af8e..a017d1d 100644
+--- a/gst/droidcodec/gstdroidvdec.c
++++ b/gst/droidcodec/gstdroidvdec.c
+@@ -1543,7 +1543,7 @@ gst_droidvdec_class_init (GstDroidVDecClass * klass)
+   gstvideodecoder_class = (GstVideoDecoderClass *) klass;
+ 
+   gst_element_class_set_static_metadata (gstelement_class,
+-      "Video decoder", "Decoder/Video/Device",
++      "Video decoder", "Codec/Decoder/Video/Hardware",
+       "Android HAL decoder", "Mohammed Sameer <msameer@foolab.org>");
+ 
+   caps = gst_droid_codec_get_all_caps (GST_DROID_CODEC_DECODER_VIDEO);
+diff --git a/gst/droidcodec/gstdroidvenc.c b/gst/droidcodec/gstdroidvenc.c
+index 8fb4ff3..4c8d120 100644
+--- a/gst/droidcodec/gstdroidvenc.c
++++ b/gst/droidcodec/gstdroidvenc.c
+@@ -740,7 +740,7 @@ gst_droidvenc_class_init (GstDroidVEncClass * klass)
+   gstvideoencoder_class = (GstVideoEncoderClass *) klass;
+ 
+   gst_element_class_set_static_metadata (gstelement_class,
+-      "Video encoder", "Encoder/Video/Device",
++      "Video encoder", "Codec/Encoder/Video/Hardware",
+       "Android HAL encoder", "Mohammed Sameer <msameer@foolab.org>");
+ 
+   caps = gst_droid_codec_get_all_caps (GST_DROID_CODEC_ENCODER_VIDEO);
+-- 
+2.53.0
+

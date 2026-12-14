@@ -1,0 +1,39 @@
+From 6242bc9f4d484f65764644c10efa242464eeb07d Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:51:26 -0500
+Subject: [PATCH 4/4] droidvdec: Wait at most 5 s for the codec's EOS when
+ draining
+
+At the end of a stream droidvdec drains the codec and waits for its EOS
+signal without a time limit. A codec that had failed earlier never sends
+it, and libdroidmedia does not always pass the failure on (Qualcomm's
+Codec2 HEVC decoder rejecting every input buffer reached GStreamer as
+nothing at all), so the player hung at the end of the stream. Give up
+after 5 s and tear the codec down as usual.
+---
+ gst/droidcodec/gstdroidvdec.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/gst/droidcodec/gstdroidvdec.c b/gst/droidcodec/gstdroidvdec.c
+index 7b852d1..915af8e 100644
+--- a/gst/droidcodec/gstdroidvdec.c
++++ b/gst/droidcodec/gstdroidvdec.c
+@@ -1262,8 +1262,13 @@ gst_droidvdec_finish (GstVideoDecoder * decoder)
+     /* release the lock to allow _frame_available () to do its job */
+     GST_LOG_OBJECT (dec, "releasing stream lock");
+     GST_VIDEO_DECODER_STREAM_UNLOCK (decoder);
+-    /* Now we wait for the codec to signal EOS */
+-    g_cond_wait (&dec->state_cond, &dec->state_lock);
++    /* Now we wait for the codec to signal EOS. Not forever: a codec that
++     * failed earlier (libdroidmedia does not always pass errors on) never
++     * signals it, and the player hung at the end of the stream. */
++    if (!g_cond_wait_until (&dec->state_cond, &dec->state_lock,
++            g_get_monotonic_time () + 5 * G_TIME_SPAN_SECOND)) {
++      GST_WARNING_OBJECT (dec, "codec did not signal EOS within 5 s");
++    }
+ 
+     droid_media_buffer_queue_set_callbacks (droid_media_codec_get_buffer_queue
+         (dec->codec), NULL, NULL);
+-- 
+2.53.0
+

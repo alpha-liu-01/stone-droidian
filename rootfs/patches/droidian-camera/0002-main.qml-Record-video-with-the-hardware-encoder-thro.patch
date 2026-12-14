@@ -1,0 +1,254 @@
+From 7e2938f2a44a7db07d1712c0ede258c7522f8ea5 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 08:52:49 -0500
+Subject: [PATCH] main.qml: Record video with the hardware encoder through the
+ camera backend
+
+Video was recorded by stopping the camera and running a gst-pipeline in a
+MediaPlayer: droidcamsrc's raw viewfinder frames, converted and encoded
+with jpegenc into Matroska. That is Motion-JPEG encoded in software, about
+36 MB for a short clip, and the viewfinder restarted at both ends.
+
+Record with the Camera's own videoRecorder instead. The aal backend runs
+Android's MediaRecorder: the hardware H.264 encoder and AAC into MP4, with
+the rotation from the orientation sensor. The camera keeps running, so
+the viewfinder stays on while recording.
+
+- captureMode follows the photo/video switch, so recording starts without
+  reconfiguring the camera.
+- The backend resets its encoder settings to 1280x720 whenever the camera
+  opens, and QML passes on only values that change, so the size is
+  cleared and set to 1920x1080 before each recording, with 30 fps and
+  7 bits per pixel (about 14.5 Mbit/s).
+- videoCaptured follows the recorder's state, and presses are ignored
+  while it is starting or finalizing.
+- MediaReview lists and plays .mp4 files along with the older .mkv ones.
+- The recordings keep the sensor's orientation and store the rotation in
+  the file. MediaReview's VideoOutput and the thumbnail now apply it
+  (MediaPlayer.metaData.orientation, which QtMultimedia reports
+  anticlockwise), so portrait clips no longer show sideways.
+
+On the system side this needs a registered IMediaRecorderObserver, a
+libaudioclient whose releaseAudioSessionId() returns, and the user in the
+group that owns /dev/socket/micshm (stone-droidian
+docs/roadmap-05-hardware.md item 15).
+---
+ src/qml/MediaReview.qml    | 19 ++++++---
+ src/qml/main.qml           | 84 ++++++++++++++++++--------------------
+ src/thumbnailgenerator.cpp |  9 ++++
+ 3 files changed, 62 insertions(+), 50 deletions(-)
+
+diff --git a/src/qml/MediaReview.qml b/src/qml/MediaReview.qml
+index 08c602d..73efe18 100644
+--- a/src/qml/MediaReview.qml
++++ b/src/qml/MediaReview.qml
+@@ -25,6 +25,12 @@ Rectangle {
+     color: "black"
+     visible: false
+ 
++    // Recordings are MP4 (hardware H.264); older versions of the app wrote
++    // Motion-JPEG in Matroska.
++    function isVideo(url) {
++        return url.endsWith(".mp4") || url.endsWith(".mkv")
++    }
++
+     Connections {
+         target: thumbnailGenerator
+ 
+@@ -37,12 +43,12 @@ Rectangle {
+         id: imgModel
+         folder: viewRect.folder
+         showDirs: false
+-        nameFilters: cslate.state == "VideoCapture" ? ["*.mkv"] : ["*.jpg"]
++        nameFilters: cslate.state == "VideoCapture" ? ["*.mp4", "*.mkv"] : ["*.jpg"]
+ 
+         onStatusChanged: {
+             if (imgModel.status == FolderListModel.Ready) {
+                 viewRect.index = imgModel.count - 1
+-                if (cslate.state == "VideoCapture" && viewRect.currentFileUrl.endsWith(".mkv")) {
++                if (cslate.state == "VideoCapture" && isVideo(viewRect.currentFileUrl)) {
+                     thumbnailGenerator.setVideoSource(viewRect.currentFileUrl)
+                 } else {
+                     viewRect.lastImg = viewRect.currentFileUrl
+@@ -55,7 +61,7 @@ Rectangle {
+         id: mediaLoader
+         anchors.fill: parent
+         sourceComponent: viewRect.index == -1 ? null :
+-                         imgModel.get(viewRect.index, "fileUrl").toString().endsWith(".mkv") ? videoOutputComponent : imageComponent
++                         isVideo(imgModel.get(viewRect.index, "fileUrl").toString()) ? videoOutputComponent : imageComponent
+     }
+ 
+     Component {
+@@ -66,7 +72,7 @@ Rectangle {
+             transformOrigin: Item.Center
+             fillMode: Image.PreserveAspectFit
+             smooth: true
+-            source: (viewRect.currentFileUrl && !viewRect.currentFileUrl.endsWith(".mkv")) ? viewRect.currentFileUrl : ""
++            source: (viewRect.currentFileUrl && !isVideo(viewRect.currentFileUrl)) ? viewRect.currentFileUrl : ""
+         }
+     }
+ 
+@@ -99,7 +105,10 @@ Rectangle {
+             VideoOutput {
+                 anchors.fill: parent
+                 source: mediaPlayer
+-                visible: viewRect.currentFileUrl && viewRect.currentFileUrl.endsWith(".mkv")
++                // The rotation stored in the file, anticlockwise, as
++                // QtMultimedia reports it.
++                orientation: mediaPlayer.metaData.orientation || 0
++                visible: viewRect.currentFileUrl && isVideo(viewRect.currentFileUrl)
+             }
+ 
+             MouseArea {
+diff --git a/src/qml/main.qml b/src/qml/main.qml
+index b957d68..36569a9 100644
+--- a/src/qml/main.qml
++++ b/src/qml/main.qml
+@@ -22,7 +22,6 @@ ApplicationWindow {
+     height: 800
+     visible: true
+     title: "Camera"
+-    property alias cam: camGst
+     property bool videoCaptured: false
+ 
+     property var countDown: 0
+@@ -252,7 +251,9 @@ ApplicationWindow {
+ 
+     Camera {
+         id: camera
+-        captureMode: Camera.CaptureStillImage
++        // Video mode while the video controls are shown, so that recording
++        // starts without reconfiguring the camera.
++        captureMode: cslate.state == "VideoCapture" ? Camera.CaptureVideo : Camera.CaptureStillImage
+ 
+         property variant firstFourThreeResolution
+         property variant firstSixteenNineResolution
+@@ -271,6 +272,20 @@ ApplicationWindow {
+ 
+         flash.mode: Camera.FlashOff
+ 
++        // Video goes through the backend's own recorder: Android's
++        // MediaRecorder with the hardware H.264 encoder and AAC, into MP4.
++        // The viewfinder keeps running while recording.
++        videoRecorder {
++            onRecorderStateChanged: {
++                window.videoCaptured = videoRecorder.recorderState === CameraRecorder.RecordingState
++            }
++            onErrorCodeChanged: {
++                if (videoRecorder.errorCode !== CameraRecorder.NoError) {
++                    console.warn("video recording failed:", videoRecorder.errorString)
++                }
++            }
++        }
++
+         imageCapture {
+             onImageCaptured: {
+                 if (soundButton.soundOn) {
+@@ -320,55 +335,34 @@ ApplicationWindow {
+         }
+     }
+ 
+-    MediaPlayer {
+-        id: camGst
+-        autoPlay: false
+-        videoOutput: viewfinder
+-        property var backendId: 0
+-        property string outputPath: StandardPaths.writableLocation(StandardPaths.MoviesLocation).toString().replace("file://","") +
+-                                            "/droidian-camera/video" + Qt.formatDateTime(new Date(), "yyyyMMdd_hhmmsszzz") + ".mkv"
+-
+-        Component.onCompleted: {
+-            fileManager.createDirectory("/Videos/droidian-camera");
+-        }
+-
+-        property var backends: [
+-            {
+-                front: "gst-pipeline: droidcamsrc mode=2 camera-device=1 ! video/x-raw ! videoconvert ! qtvideosink",
+-                frontRecord: "gst-pipeline: droidcamsrc camera_device=1 mode=2 ! tee name=t t. ! queue ! video/x-raw, width=" + camera.viewfinder.resolution.width + ", height=" + camera.viewfinder.resolution.height + " ! videoconvert ! videoflip video-direction=2 ! qtvideosink t. ! queue ! video/x-raw, width=" + camera.viewfinder.resolution.width + ", height=" + camera.viewfinder.resolution.height + " ! videoconvert ! videoflip video-direction=auto ! jpegenc ! mkv. autoaudiosrc ! queue ! audioconvert ! droidaenc ! mkv. matroskamux name=mkv ! filesink location=" + outputPath,
+-                back: "gst-pipeline: droidcamsrc mode=2 camera-device=" + camera.deviceId + " ! video/x-raw ! videoconvert ! qtvideosink",
+-                backRecord: "gst-pipeline: droidcamsrc camera_device=" + camera.deviceId + " mode=2 ! tee name=t t. ! queue ! video/x-raw, width=" + camera.viewfinder.resolution.width + ", height=" + camera.viewfinder.resolution.height + " ! videoconvert ! qtvideosink t. ! queue ! video/x-raw, width=" + camera.viewfinder.resolution.width + ", height=" + camera.viewfinder.resolution.height + " ! videoconvert ! videoflip video-direction=auto ! jpegenc ! mkv. autoaudiosrc ! queue ! audioconvert ! droidaenc ! mkv. matroskamux name=mkv ! filesink location=" + outputPath
+-            }
+-        ]
+-
+-        onError: {
+-            if (backendId + 1 in backends) {
+-                backendId++;
+-            }
+-        }
++    Component.onCompleted: {
++        fileManager.createDirectory("/Videos/droidian-camera");
+     }
+ 
+     function handleVideoRecording() {
+-        if (window.videoCaptured == false) {
+-            camGst.outputPath = StandardPaths.writableLocation(StandardPaths.MoviesLocation).toString().replace("file://","") +
+-                                            "/droidian-camera/video" + Qt.formatDateTime(new Date(), "yyyyMMdd_hhmmsszzz") + ".mkv"
+-
+-            if (camera.position === Camera.BackFace) {
+-                camGst.source = camGst.backends[camGst.backendId].backRecord;
+-            } else {
+-                camGst.source = camGst.backends[camGst.backendId].frontRecord;
+-            }
++        var recorder = camera.videoRecorder
+ 
+-            camera.stop();
++        if (recorder.recorderStatus === CameraRecorder.StartingStatus ||
++                recorder.recorderStatus === CameraRecorder.FinalizingStatus) {
++            return;
++        }
+ 
+-            camGst.play();
+-            window.videoCaptured = true;
+-        } else {
+-            camGst.stop();
+-            window.videoCaptured = false;
+-            camera.cameraState = Camera.UnloadedState;
+-            camera.start();
++        if (recorder.recorderState === CameraRecorder.RecordingState) {
++            recorder.stop();
++            return;
+         }
++
++        // The backend resets its encoder settings to 1280x720 whenever the
++        // camera opens, and keeps a size only if the camera lists it. QML
++        // passes on only values that change, so clear the size first; the
++        // last change carries the bit rate and frame rate along with it.
++        recorder.frameRate = 30;
++        recorder.videoBitRate = 7 * 1920 * 1080;
++        recorder.resolution = Qt.size(0, 0);
++        recorder.resolution = Qt.size(1920, 1080);
++        recorder.outputLocation = StandardPaths.writableLocation(StandardPaths.MoviesLocation).toString().replace("file://", "") +
++                                  "/droidian-camera/video" + Qt.formatDateTime(new Date(), "yyyyMMdd_hhmmsszzz") + ".mp4";
++        recorder.record();
+     }
+ 
+     Item {
+diff --git a/src/thumbnailgenerator.cpp b/src/thumbnailgenerator.cpp
+index 3d2bf08..f05bcce 100644
+--- a/src/thumbnailgenerator.cpp
++++ b/src/thumbnailgenerator.cpp
+@@ -7,6 +7,8 @@
+ // Alexander Rutz <alex@familyrutz.com>
+ 
+ #include "thumbnailgenerator.h"
++#include <QMediaMetaData>
++#include <QTransform>
+ 
+ ThumbnailGenerator::ThumbnailGenerator(QObject *parent) : QObject(parent) {
+     connect(&m_probe, &QVideoProbe::videoFrameProbed, this, &ThumbnailGenerator::processFrame);
+@@ -33,6 +35,13 @@ void ThumbnailGenerator::processFrame(const QVideoFrame &frame) {
+                      cloneFrame.width(),
+                      cloneFrame.height(),
+                      QVideoFrame::imageFormatFromPixelFormat(cloneFrame.pixelFormat()));
++        // Recordings keep the sensor's orientation and carry the rotation in
++        // the file. Qt gives it anticlockwise, as VideoOutput.orientation
++        // takes it; QTransform::rotate() turns clockwise.
++        int orientation = m_mediaPlayer.metaData(QMediaMetaData::Orientation).toInt();
++        if (orientation % 360 != 0) {
++            image = image.transformed(QTransform().rotate(360 - orientation));
++        }
+         emit thumbnailGenerated(image);
+         m_mediaPlayer.stop();
+         cloneFrame.unmap();
+-- 
+2.53.0
+

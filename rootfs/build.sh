@@ -48,6 +48,9 @@ if [ "$MODE" = stone ]; then
     mkdir -p "$SRC/stone/gsi" "$SRC/stone/debs"
     cp -r "$HERE/overlay" "$HERE/stone.yaml" "$HERE/setup-stone.sh" \
           "$HERE/rootfs-fixes.sh" "$HERE/mkimage.sh" "$SRC/stone/"
+    # The phone patches the container's libaudioclient.so at boot with the
+    # same tool (overlay/usr/lib/stone/libaudioclient-overlay.sh).
+    cp "$HERE/../tools/patch-libaudioclient.py" "$SRC/stone/overlay/usr/lib/stone/"
     cp -r "$S" "$SRC/stone/secrets"
     cp "$GSI" "$SRC/stone/gsi/android-rootfs.img"
     # api34 adaptation, lxc-android 1:40 and the gbinder group from `next`

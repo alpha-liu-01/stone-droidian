@@ -1,0 +1,18 @@
+[Unit]
+Description=IMediaRecorderObserver for Android's MediaRecorder (camera video recording)
+Documentation=file:///usr/lib/stone/recorder-observer.py
+# Registers in the container's service manager, so it needs the container.
+After=lxc@android.service
+BindsTo=lxc@android.service
+
+[Service]
+ExecStartPre=/usr/bin/waitforservice init.svc.servicemanager
+ExecStart=/usr/bin/python3 -I /usr/lib/stone/recorder-observer.py
+# libhybris' TLS check fails without it (docs/roadmap-04-display.md).
+Environment=LD_PRELOAD=libtls-padding.so
+DynamicUser=yes
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=lxc@android.service

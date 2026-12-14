@@ -22,9 +22,15 @@ The patch makes releaseAudioSessionId(audio_session_t, pid_t) return at
 once (its first instruction becomes RET). It returns void, and without an
 AudioFlinger there is nothing to release.
 
-The output is bind-mounted over /android/system/lib64/libaudioclient.so by
-lxc-android-config's mount-halium-overlay (from
-/usr/share/halium-overlay/android/system/lib64/).
+Ubuntu Touch (stone-ut): the output is bind-mounted over
+/android/system/lib64/libaudioclient.so by lxc-android-config's
+mount-halium-overlay (from /usr/share/halium-overlay/android/system/lib64/).
+
+Droidian: Droidian records the same way (droidian-camera through
+QtMultimedia's aal backend). The image carries this tool as
+/usr/lib/stone/patch-libaudioclient.py, and
+/usr/lib/stone/libaudioclient-overlay.sh runs it at every boot (from
+android-mount.service) and bind-mounts the result into the container.
 
 Applies only to the exact Halium 14 build (input and output SHA256 checked).
 

@@ -10,13 +10,15 @@ LXC=/var/lib/lxc/android
 # Files from the overlays arrive with the build user's ids.
 for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/ssh /etc/flash-bootimage \
-         /etc/systemd/system.conf.d/60-stone-hybris.conf /etc/environment.d/60-stone-hybris.conf \
+         /etc/systemd/system.conf.d/60-stone-hybris.conf /etc/environment.d/60-stone-hybris.conf /etc/gst-droid \
          /etc/systemd/system/stone-usbnet.service /etc/systemd/system/stone-netd-stub.service \
          /etc/systemd/system/stone-nr-mode.service /etc/systemd/system/stone-vhci.service \
          /etc/systemd/system/stone-bt-address.service /etc/systemd/system/bluebinder.service.d \
          /etc/systemd/system/stone-bt-autoconnect.service \
          /etc/systemd/system/stone-gnss-netstate.service /etc/systemd/system/stone-gnss-cacert.service \
          /etc/systemd/system/stone-mms-route.service \
+         /etc/systemd/system/stone-recorder-observer.service /etc/systemd/system/android-mount.service.d \
+         /etc/sysctl.d/60-stone-pid-max.conf \
          /usr/lib/stone /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
          /usr/share/stone /etc/systemd/user/pulseaudio.service.d /etc/udev/rules.d/71-stone-pulseaudio.rules \
          /etc/udev/rules.d/71-stone-bluetooth.rules \
@@ -66,6 +68,11 @@ systemctl enable stone-nr-mode.service
 systemctl enable stone-vhci.service stone-bt-address.service stone-bt-autoconnect.service
 systemctl enable stone-gnss-netstate.service stone-gnss-cacert.service
 systemctl enable stone-mms-route.service
+systemctl enable stone-recorder-observer.service
+# Camera video recording: the app writes the microphone into the container's
+# /dev/socket/micshm FIFO (media:media, 0660; docs/roadmap-05-hardware.md
+# item 15). android-base's adduser.conf leaves android_media out.
+usermod -aG android_media "$user"
 systemctl --global enable stone-call-audio.service stone-bt-volume.service
 # lxc-net builds the lxcbr0 bridge, which the Android container never uses
 # (lxc.net.0.type = none). On the way it turns on IPv6 forwarding for every

@@ -1,0 +1,72 @@
+From a5e4a00317af61755f4e8c027557c660d2734e31 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:51:26 -0500
+Subject: [PATCH 3/4] droidcodec: Let the configuration narrow a codec's caps
+
+Each codec's caps are a fixed string, for example any H.264 stream for
+video/avc. A device's hardware decoder handles less: a size limit and
+8-bit profiles. A stream outside that (4K, High 10) still went to
+droidvdec once it outranked the software decoders, and failed there.
+
+A [decoder-caps] or [encoder-caps] group in gstdroidcodec.conf now gives
+the caps for a codec, keyed like [decoders] by its Android type
+(video/avc). They replace the built-in ones; several structures can be
+separated with semicolons. Invalid caps are ignored with a warning.
+---
+ gst-libs/gst/droid/gstdroidcodec.c | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/gst-libs/gst/droid/gstdroidcodec.c b/gst-libs/gst/droid/gstdroidcodec.c
+index ba975a9..914498f 100644
+--- a/gst-libs/gst/droid/gstdroidcodec.c
++++ b/gst-libs/gst/droid/gstdroidcodec.c
+@@ -223,6 +223,9 @@ gst_droid_codec_get_all_caps (GstDroidCodecType type)
+   gchar *path = g_strdup_printf ("%s/gst-droid/gstdroidcodec.conf", SYSCONFDIR);
+   gchar *group = type == GST_DROID_CODEC_DECODER_AUDIO
+       || type == GST_DROID_CODEC_DECODER_VIDEO ? "decoders" : "encoders";
++  gchar *caps_group = type == GST_DROID_CODEC_DECODER_AUDIO
++      || type == GST_DROID_CODEC_DECODER_VIDEO ?
++      "decoder-caps" : "encoder-caps";
+ 
+   g_key_file_load_from_file (file, path, G_KEY_FILE_NONE, NULL);
+   g_free (path);
+@@ -231,6 +234,7 @@ gst_droid_codec_get_all_caps (GstDroidCodecType type)
+     gboolean codec_listed;
+     gint codec_enabled;
+     GstStructure *s;
++    gchar *override;
+ 
+     if (codecs[x].type != type) {
+       continue;
+@@ -260,6 +264,28 @@ gst_droid_codec_get_all_caps (GstDroidCodecType type)
+       }
+     }
+ 
++    /* The device's configuration can narrow the caps down to what its codec
++     * really decodes (profiles, sizes), so that other streams go to a
++     * software decoder instead of failing here. */
++    override = g_key_file_get_string (file, caps_group, codecs[x].droid, NULL);
++    if (override) {
++      GstCaps *device_caps = gst_caps_from_string (override);
++
++      if (device_caps && !gst_caps_is_empty (device_caps)) {
++        GST_INFO ("caps for %s from the configuration: %" GST_PTR_FORMAT,
++            codecs[x].droid, device_caps);
++        caps = gst_caps_merge (caps, device_caps);
++        g_free (override);
++        continue;
++      }
++
++      GST_WARNING ("ignoring invalid caps for %s in the configuration: %s",
++          codecs[x].droid, override);
++      if (device_caps)
++        gst_caps_unref (device_caps);
++      g_free (override);
++    }
++
+     s = gst_structure_new_from_string (codecs[x].caps);
+     caps = gst_caps_merge_structure (caps, s);
+   }
+-- 
+2.53.0
+
