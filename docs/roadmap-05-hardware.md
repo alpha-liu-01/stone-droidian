@@ -444,6 +444,14 @@ The rules stay the same: live first, then the overlay or a +stone package.
 3. Mask or disable `iio-sensor-proxy` if the hadess proxy owns its name.
 4. User checks: rotation; automatic brightness (phosh's setting, and the curve); the screen off at the ear in a call; the compass against a real one.
 
+**Found (2026-12-14):**
+- Droidian's `libsensorfw-qt6-hybris` 0.14.8 is a gbinder backend that knows only the HIDL `android.hardware.sensors@1.0/2.0/2.1::ISensors/default` on `/dev/hwbinder` (its strings). This vendor has only the AIDL HAL, so sensorfwd started but reached no sensor.
+- `iio-sensor-proxy.service` is really `hadess-sensorfw-proxy` (its drop-in `10-hadess-sensorfw-proxy.conf`, `BindsTo=sensorfwd`). It provides `net.hadess.SensorProxy` for phosh. At boot every `load_plugin` failed, then the proxy segfaulted: that was the failed unit.
+
+**Fix:** sensorfw 0.15.3 (`rootfs/patches/sensorfw/`, +stone1). Upstream added AIDL to the binder backend in 0.15.2 (`b815e0d`); Droidian's fork stops at 0.14.8. The package is Droidian's packaging and source changes re-applied to upstream 0.15.3. Our image already sets `aidl3` for gbinder (`90-stone-aidl3.conf`). Installing it needs the qt5 compatibility packages upgraded first (the qt6 ones declare `Breaks` on the old qt5).
+
+**Result** (`monitor-sensor`, after a reboot too): accelerometer (orientation), ambient light (about 110 lux in the room), proximity (near 0), and a compass heading that updates. The proxy is active and owns `net.hadess.SensorProxy`. One "failed to call request_sensor" early in boot did no harm.
+
 ## 12. Camera
 
 **stone-ut** (`roadmap-hardware.md` item 7). Everything was in the vendor stack, not in the app:
