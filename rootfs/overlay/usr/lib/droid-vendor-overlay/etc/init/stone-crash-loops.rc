@@ -1,0 +1,19 @@
+# stone: services that only fail here, stopped whenever they start (a stopped
+# service is not restarted). Each restarted all day long, screen off included,
+# and kept the CPU busy (docs/roadmap-05-hardware.md items 12 and 16).
+#
+# Android's example CAS service (vendor.cas-default, from the
+# com.android.hardware.cas APEX, so this overlay cannot replace its .rc) is not
+# in this vendor's VINTF manifest. It aborts when it registers, every 5 s,
+# each crash with a tombstone. Nothing here uses CAS (conditional access for
+# broadcast TV).
+on property:init.svc.vendor.cas-default=running
+    stop vendor.cas-default
+
+# QTI's USB tethering bridge (vendor.dataqti, /vendor/bin/qti) exits with
+# status 255 every 10 s; init restarts it, and each exit also runs
+# flags_health_check UPDATABLE_CRASHING. Mobile data does not go through it
+# (stone-ut had working data with it failing), and USB here is our own
+# gadget, not Android's tethering.
+on property:init.svc.vendor.dataqti=running
+    stop vendor.dataqti

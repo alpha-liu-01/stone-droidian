@@ -490,6 +490,8 @@ The rules stay the same: live first, then the overlay or a +stone package.
 
 **Step:** check that it still works now that the camera is used, and while the camera app is open (the HAL refuses with `CAMERA_IN_USE`).
 
+**Result (2026-12-14):** the user checked it: the flashlight works. Nothing to change.
+
 ## 14. Fingerprint
 
 **stone-ut** (`roadmap-hardware-2.md` item 8):
@@ -610,6 +612,128 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 1. Measure as stone-ut did, with the screen off and unplugged: time asleep, suspends, the SoC's `vmin` count, wakeup sources.
 2. Decide how this image suspends: logind's suspend, Droidian's own mechanism if it has one, or autosleep. Then Wi-Fi, calls and SMS across a suspend.
 3. Battery level, charging state and health in phosh and Settings; standby drain over a night.
+
+**Found (2026-12-14): this image never suspends, by Droidian's design.**
+- `droidian-quirks-systemd`'s `10-droidian-sleep.conf` forbids every systemd sleep state ("Droidian doesn't use conventional ways to sleep"). gsd-power's `sleep-inactive-*-type` is `nothing`. `/sys/power/autosleep` is `off`.
+- mobile-power-saver's `android-cpuset` writes `disabled` to every device's `power/wakeup` ("the system never sleeps, only idles").
+- With the screen off, the power saving is mobile-power-saver's: it freezes services and apps outside its blacklists (thawing them for 30 s every 5.5 min) and sets CPU, devfreq and RCU parameters.
+- So what counts is how deep the SoC idles: Qualcomm's idle power collapse reaches the SoC's deepest state (`vmin` in `/sys/power/soc_sleep/stats`) without a suspend. stone-ut measured about 8 a second before it had autosleep. The USB cable prevents it, so every measurement here is unplugged.
+
+**Tools:**
+- `tools/stone-standby-test.sh` (`start`, unplug, `report`): a log every 10 s (battery current, capacity, voltage, `vmin`/`vlow`, suspends, cable, display, Wi-Fi) and the busiest interrupts, wakeup sources, cgroups and processes over the run.
+- `tools/stone-standby-phases.py`: waits for the cable to come out, then runs phases, each turning one more thing off (fingerprint listening, the radio, Bluetooth), and restores everything. Per phase: the average current, the sleep counts per second (the SoC's and each subsystem's, `/sys/power/rpmh_stats/master_stats`), interrupts, the busiest processes.
+- Both run outside `system.slice` (`--slice=stone-test`): the first run's logger was frozen by mobile-power-saver and wrote only during its thaws.
+- The battery driver reports `current_now` in mA and `charge_counter` in mAh (the ABI says µA and µAh).
+
+**First runs** (screen off, unplugged; Wi-Fi, mobile data and Bluetooth on):
+- 46 min: about 80 mA on average (the charge counter fell 61 mAh), no suspend, and `vmin` 0.
+- Phases of 4 min: 103 mA as is, 89 without fingerprint listening, 78 with the radio off too, 75 with Bluetooth off too. `vmin` stayed 0 in every phase.
+- The modem's processor (`MPSS`) had never slept since boot, even with the radio off (`ofono` `Online` false). The SoC reaches `vmin` only when every subsystem sleeps. The audio and compute DSPs slept throughout.
+
+**Cause: Wi-Fi power saving was off.**
+- `iw dev wlan0 get power_save`: off. NetworkManager's default (`wifi.powersave` 0) leaves the driver's setting, and qcacld starts with it off.
+- On this SoC the Wi-Fi firmware runs on the modem's processor (the WCN chip is driven through `icnss`). With power saving off, that processor never slept.
+- `iw dev wlan0 set power_save on`: `MPSS` asleep 14–17 s of every 20, against 0.
+- Fix: `etc/NetworkManager/conf.d/zz-stone-wifi-powersave.conf`, `wifi.powersave=3`, as on Android. Pings to the phone go from about 4 ms to 4–105 ms.
+
+**Crash loops in the Android container** (each kept the CPU busy with the screen off):
+- `vendor.cas-default` (item 12) aborts every 5.5 s, each crash with a tombstone.
+- `vendor.dataqti` (`/vendor/bin/qti`, QTI's USB tethering bridge; stone-ut saw it too) exits with status 255 every 10 s. Each exit also runs `flags_health_check UPDATABLE_CRASHING` (`sys.init.updatable_crashing_process_name` names it). Mobile data does not use it.
+- Fix: `usr/lib/droid-vendor-overlay/etc/init/stone-crash-loops.rc` stops each whenever it starts (`on property:init.svc.<name>=running`), since the APEX's `.rc` cannot be overlaid. Mobile data still works.
+
+**Result** (phases of 6 min, unplugged, the screen off):
+
+| | Before | After the fixes |
+| --- | --- | --- |
+| As is | 103 mA | **34 mA** |
+| Without fingerprint listening | 89 mA | 38 mA |
+| `vmin` | 0 | **8.9 a second** (as on stone-ut) |
+| `MPSS` sleeps | 0 | about 5 a second |
+
+- 34 mA is about 0.7 % of the battery an hour, about 6 days of standby from full.
+- Fingerprint listening (item 14) costs nothing measurable now: the 14 mA of the first run was the modem's processor woken with the SoC.
+
+**Battery readings:**
+- UPower shows the right percentage, state, temperature, cycle count and capacity. Its low-battery policy uses the percentage (`UsePercentageForPolicy=true`), so the faults below change no action.
+- Its rate and time estimates are wrong: from 0 to 2.3 W, and a time to empty from 31 minutes to 8 days. UPower reads `current_now` as µA, takes the mA value for a few mW, drops it, and estimates from 1 % capacity steps instead.
+- The battery never sends a uevent. Xiaomi's `hq_charger_manager.c` lists 22 properties and handles 15. The others (first of them `input_current_limit`) log "batt power supply prop N not supported" and return `-EINVAL`, which aborts every uevent ("driver failed to report `input_current_limit' property: -22"). udev has no properties for the battery, so a udev rule cannot reach UPower, and UPower polls every 30 s. `current_now` is the fuel gauge's µA divided by 1000 on purpose.
+- giuliac-ut's UPower patch (a udev property scales `current_now`) was built as upower +stone1 and installed, with `etc/udev/rules.d/60-stone-battery.rules`. It has no effect here, for want of the battery's uevents.
+- The charger and fuel-gauge drivers also log about 8 lines per property read, about 11 lines a second with the cable out; journald's CPU follows.
+
+**Decisions (the user, 2026-12-14):** build a kernel with the battery driver fixed; and try kernel autosleep.
+
+**Kernel `#23`** (`kernel/patches/0016-power-supply-battery-abi-and-quiet-charger-drivers.patch`):
+- It's stone-ut's `#21` (crDroid `42e99ef7`, `kernel/patches/0001`–`0015`, the same `.config`) plus 0016.
+- **What 0016 changes:**
+  - `hq_charger_manager.c` reports `current_now` in µA and `charge_counter` in µAh.
+  - It returns `-ENODATA` for any property it doesn't handle, or that the fuel gauge or a charger chip fails to give, and the power_supply core skips those.
+  - The per-read `pr_info`/`pr_err` lines in `hq_charger_manager.c`, `bq25890_charger.c`, `sc8551_charger.c`, `sm5602_fg.c` and `pd_policy_manager.c` become `pr_debug`.
+- **`#22` is superseded:** it returned `-ENODATA` only in the `default:` case, and the next property, `constant_charge_current`, failed the same way.
+- **The build:**
+  - It's in a worktree of stone-ut's kernel checkout on the build drive (`kernel22/src`), with stone-ut's patches uncommitted as in stone-ut, so `HEAD` and the release string stay `5.4.283~positron/42e99ef7`.
+  - The output is in `kernel22/out` and the build script is `kernel22/build.sh`; it uses stone-ut's toolchain (clang 21, `stone@stone-ut`).
+  - `#23 SMP PREEMPT Mon Dec 14 17:10:33 EST 2026`, `Image` SHA256 `a5484b7d…8228`, kept as `out/kernel/Image-23` with `config-23`.
+- **Compatibility:**
+  - The `.config` is identical to `#21`'s.
+  - `Module.symvers` has the same 14,416 symbols and CRCs, only in another order, so `#21`'s pinned `hci_vhci.ko` and `ntsync.ko` load (both checked).
+  - All four charger drivers are built in.
+- **The boot image:**
+  - `boot/build.sh` pins `Image-23`; `boot-droidian.img` is `5c92db07…795d`. Its ramdisk is byte-identical to `3971221e…`'s (kernel `#21`, kept as `boot-droidian-k21.img`).
+  - It was written to `boot_b` from the running system (`dd`, read back and checked).
+- **Result:**
+  - The battery sends uevents; udev has its `POWER_SUPPLY_*` properties (`CHARGE_COUNTER=4867000`).
+  - There are no more "driver failed to report" lines.
+  - Wi-Fi, mobile data, Bluetooth (`hci_vhci`) and the session came up as before.
+  - UPower's rate is to be checked unplugged.
+- **UPower:** giuliac-ut's patch is no longer needed. upower went back to Droidian's 1.90.7-1 (pin removed), and the udev rule was removed.
+
+**`binder: <pid> RLIMIT_NICE not set`**, twice a second:
+- It was phoc's `HwBinder` thread: binder raises a receiving thread to the caller's priority, and phoc had `RLIMIT_NICE` 0.
+- `etc/systemd/system/phosh.service.d/20-stone-nice.conf` sets `LimitNICE=-20`. Raising the running phoc's limit with `prlimit` stopped the messages.
+
+**Kernel log with the cable in, on `#23`:** about 860 lines a minute.
+- What remains comes from Android's side for each power_supply uevent: healthd's `battery l=…` line, ueventd's "SELinux is disabled, skipping restorecon", and a `NetlinkListener`'s "recvmsg failed".
+- With the cable in, the charger manager announces a change every 3 s; with the cable out, when the percentage moves or every 3 minutes.
+
+**Autosleep trial 1** (live only; a reboot undoes it):
+- **The setup:**
+  - `tools/stone-autosleep-trial.py` writes `mem` to `/sys/power/autosleep`, and holds a `stone-awake` wake lock while the seat0 session's `IdleHint` is false or ofono has a call.
+  - The 14 `power/wakeup` flags that `android-cpuset` turned off were turned back on (all but the audio codec misc devices, `dummy_hcd` and EUD).
+  - `iw phy phy0 wowlan enable magic-packet` was set.
+- **Result: no suspend succeeded, and the power key stopped working.**
+  - From the unplug (17:48:18) to the forced reboot (18:11), the kernel tried 608 times and every attempt aborted. 348 aborted while freezing tasks; the wakeup sources named were `NETLINK` (170 pending), `eventpoll`, `qrtr_ws`, and the battery and fuel gauge (`sm5602_bat battery`, 50 pending, through the power_supply wakeup flags turned on).
+  - The other 256 aborted in the device stage ("Some devices failed to suspend, or early wake event detected"), with the PMIC RTC as the last active source (888 mentions). That is how `alarmtimer_suspend` refuses when an alarm timer is due within 2 s.
+  - Afterwards only the health HAL had an alarm timer (`CLOCK_BOOTTIME_ALARM`, every 60 s), so what armed alarms during the trial is unknown.
+  - Each attempt froze and thawed all of userspace, about every 2 s.
+  - From 17:49, phoc's libseat pings to logind timed out ("Ping failed: … NoReply", 468 times). At 18:11:04 it could not take any input device back ("Could not take device: Bad message" for `event1`–`event6`).
+  - logind saw the power key at 18:11:08 ("Power key pressed short"), but phosh never got it: the display stayed off with the phone awake. The user forced a reboot.
+- The kernel's autosleep retries at once after an abort, with no backoff.
+
+**Decision (the user):** one bounded retry, stopped if suspends still mostly fail or anything breaks.
+
+**Suspend trial 2** (`tools/stone-suspend-trial.py`; live only):
+- **The setup:**
+  - Suspend is driven from userspace as Android's `system_suspend` does: read `/sys/power/wakeup_count`, write it back, write `mem` to `/sys/power/state`.
+  - It runs only while the session is idle, there is no call and the cable is out, with 5 s of grace after a resume, a backoff of 2 s doubling to 60 s after an abort, and a stop after 20 aborts in a row.
+  - Only the power key, volume keys, RTC, USB, Type-C and Bluetooth UART wakeup flags were on (not the power supplies), with Wake-on-WLAN by magic packet.
+- **Result:**
+  - 10 attempts from 18:19 to 18:26, all aborted: 7 with `EBUSY` in the device stage, 2 while freezing tasks, 2 because a wakeup event came between reading and writing `wakeup_count`.
+  - Each `EBUSY` came with about 10 events on the PMIC RTC's wakeup source, while the soonest alarm timer was minutes away (175–578 s) and no alarm timerfd was due. So it is not an alarm that is due. Most likely programming the RTC alarm fails on this image: in 5.4, `alarmtimer_suspend` returns the error of `rtc_timer_start()` and signals the RTC's wakeup source. Not traced further.
+  - The 11th attempt (18:27:22) entered "suspend entry (deep)", and the journal ends there. The phone restarted by itself; the next boot began at 18:29:22, with nothing in pstore. The user saw the screen come on untouched: that was the reboot.
+  - So the phone either failed in suspend or failed to resume. Under UT the same kernel suspended 212 times in 11 minutes, so the difference is on Droidian's side (the Android container's state, the services, or the RTC as this image leaves it). Not traced.
+- **Conclusion:** both stop conditions were met. **This image keeps Droidian's idle-only model** (34 mA with the screen off, about 6 days). Nothing from the trials persists. A reboot undid their wakeup flags and Wake-on-WLAN, and the scripts stay in `tools/` for a later attempt.
+
+**Battery readings on kernel `#23`** (unplugged, Droidian's UPower 1.90.7-1):
+- UPower's rate reads µA now: 0.02–0.09 W with the screen off, about 1 W in bursts, 2 W with the screen on.
+- Its time to empty still jumps (9 to 40 days with the screen off), because UPower uses the instantaneous current and the drain comes in bursts.
+- The charge counter (µAh) agrees with the earlier measurements: 4 mAh in 7.7 minutes with the screen off, about 31 mA.
+
+**Item 16, done:**
+- Screen-off standby went from about 103 mA to 34 mA. The causes were Wi-Fi power saving off and two crash loops in the Android container.
+- Kernel `#23` fixes the battery's units, its uevents and the charger drivers' logging.
+- phoc's nice limit is raised.
+- Suspend is not used.
+- Left open: an overnight drain measurement, and the bursty time-left estimate.
 
 ## 17. USB: MTP and the network gadget
 

@@ -14,9 +14,12 @@
 #   boot-droidian-disk.img   init-disk: journal dumped to text, userdata as a
 #                            read-only USB disk
 #
-# Inputs are binaries from the stone-ut checkout ($STONE_UT), each pinned by
-# SHA256: kernel #21, busybox, the two out-of-tree modules, and UBports'
-# recovery ramdisk as merged into stone-ut's flashed boot image.
+# Inputs, each pinned by SHA256: kernel #23 from the build drive, and from the
+# stone-ut checkout ($STONE_UT) busybox, the two out-of-tree modules, and
+# UBports' recovery ramdisk as merged into stone-ut's flashed boot image.
+# Kernel #23 is stone-ut's #21 (crDroid 42e99ef7, kernel/patches/0001-0015,
+# the same .config) plus kernel/patches/0016; its exported symbols and CRCs
+# are #21's, so #21's modules load (docs/roadmap-05-hardware.md item 16).
 set -eu
 umask 022
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
@@ -25,8 +28,8 @@ STONE_UT=${STONE_UT:-"$HOME/Documents/GitHub/stone-ut"}
 W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
 OUT="$W/out/boot"
 
-KERNEL="$STONE_UT/out/halium14/Image-21"
-KERNEL_SHA=cb6a301dcc437ee42a6a99ab83752022999ad1c7f078c762fce74f7bd98c5c18
+KERNEL="$W/out/kernel/Image-23"
+KERNEL_SHA=a5484b7de8fa787af92a4cee56e7eff9297b462a9ef75fb39aedbc058b8d8228
 BUSYBOX="$STONE_UT/third_party/busybox-aarch64/busybox"
 BUSYBOX_SHA=999cb969d09093a71716cfc747bb53cdada3f332c05eb5046c56e0f66a4d6d22
 VHCI="$STONE_UT/kernel/build-14/drivers/bluetooth/hci_vhci.ko"
