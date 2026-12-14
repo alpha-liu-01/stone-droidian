@@ -336,3 +336,26 @@ Open for Bluetooth:
 - The call volume slider doesn't reach the headset (no `org.nemomobile.ofono.bluetooth.CallVolume` in Droidian's ofono); the earbuds' buttons do.
 - The first-ever connection of a new headset starts at 100% (`module-device-restore` has nothing stored yet).
 - Not yet in the image: the +stone1 packages (`rootfs/build.sh` still installs Droidian's builds).
+
+## 8. GNSS
+
+**What Droidian brings.** geoclue 2.7.1+droidian1 with its `[hybris]` source enabled in `/etc/geoclue/geoclue.conf`. It talks to `android.hardware.gnss@1.0::IGnss/default` over gbinder (served by the vendor's `android.hardware.gnss@2.1-service-qti`), including AGnss, AGnssRil and XTRA. It never calls `IAGnssRil::updateNetworkState`, though.
+
+**From the carryover (stone-ut):**
+- `stone-gnss-netstate.service` with `gnss-netstate.py`: sets `persist.sys.xtra-daemon.enabled=true`, so `loc_launcher` starts `xtra-daemon`, and reports NetworkManager's state to the HAL. Without it, `xtra-daemon` doesn't run, and the engine gets no time or orbit assistance.
+- `stone-gnss-cacert.service` with `gnss-cacert.py`: stands in for the vendor's CACertService.apk (`vendor.qti.hardware.cacert@1.0::IService`), which XTRA's HTTPS download needs.
+
+Both run as `radio`, ordered after `lxc@android.service` instead of UT's `lxc-android-config.service`.
+
+**mobile-power-saver** froze geoclue (and polkit, nfcd and others) with the screen off, so geoclue didn't answer clients. `geoclue.service` and both GNSS helpers are now in the stone override's `suspend-system-services-blacklist`. An app tracking location with the screen off needs geoclue awake. The CA stand-in must answer whenever `xtra-daemon` downloads. The running mps reads the list only when it starts.
+
+**Indoor checks (2026-12-14):**
+- A geoclue client must run as a user with an agent (`droidian`, Phosh). As root, `GetClient` gets no answer.
+- With desktop ID `gnome-datetime-panel` (allowed without the agent): Wi-Fi location (geoclue's "ipf fallback", 25 km) within 4 s.
+- The session made `xtra-daemon` fetch NTP time and inject it into the engine (uncertainty 89 ms).
+- No XTRA download this time, probably because the modem's orbit data is still valid.
+- No satellite fix indoors, as expected.
+
+Location Services (`org.gnome.system.location enabled`) was off for the user.
+
+Open: an outdoor fix (the user, in GNOME Maps, with Location Services on).
