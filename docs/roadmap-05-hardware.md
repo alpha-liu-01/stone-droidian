@@ -468,6 +468,20 @@ The rules stay the same: live first, then the overlay or a +stone package.
 3. Recording: check whether gst-droid's path reaches `releaseAudioSessionId()`; if so, carry stone-ut's library patch.
 4. User checks: preview and photos on both cameras, switching, video with sound, flash, tap to focus, zoom, photo orientation (needs item 11).
 
+**Found (2026-12-14):**
+- stone-ut's three fixes are already in place: kernel patch 0005 is in `#21`; this phone's vendor has `MultiCameraEnable=FALSE` in `camxoverridesettings.txt`; and `persist.vendor.camera.mapid` is `0`.
+- Headless test, `droidcamsrc` to `fakesink` from Python as the user: rear camera 133 frames in 8 s, front 194, no provider crash. It needs the session's environment: `HYBRIS_LD_LIBRARY_PATH` with `/system/lib64` first (stage 4) and `LD_PRELOAD=libtls-padding.so`. Without them the plugin doesn't load (the vendor `libbinder` has no `PermissionCache`, and libhybris' TLS check fails).
+- User: all five checks pass (preview and photos on both cameras, switching, video with sound at 30 fps, flash, tap to focus and zoom, photo orientation).
+- droidian-camera uses the `aal` backend: QtMultimedia with `qt5-cameraplugin-aal` for the viewfinder and photos. Its recording pipeline (`main.qml`) encodes video with `jpegenc`, Motion-JPEG in Matroska, in software; 36 MB for a short clip. Audio is AAC through `droidaenc`. Hardware H.264 (`droidvenc`) belongs to item 15.
+
+**Viewfinder after rotating** (user): with autorotation on, landscape and back left the viewfinder 90° clockwise until the app restarted; photos were fine.
+- `VideoOutput`'s `autoOrientation` uses QtMultimedia's `QVideoOutputOrientationHandler`: `(360 - angleBetween(nativeOrientation, orientation)) % 360`, plus the sensor's mounting.
+- Qt Wayland (`QWaylandScreen`) has no `nativeOrientation`, so Qt uses the primary orientation, which follows the rotated geometry. That arrives after the orientation signal. On the way back to portrait the handler still saw a landscape primary orientation and computed 90°, and nothing recomputed it.
+- `qt5-cameraplugin-aal`'s `RotationHandler` only sets the photos' rotation, from the orientation sensor.
+- Fix: `rootfs/patches/droidian-camera/0001-…`, droidian-camera +stone1. It computes the same angle in QML with the panel's portrait as the native orientation, and sets `Screen.orientationUpdateMask` for all four orientations (autoOrientation used to). Fixing `QWaylandScreen::nativeOrientation` in Qt Wayland would cover every Qt app, but means rebuilding Qt.
+
+**Seen on the way:** Android's `android.hardware.cas` service (in an APEX; unused here) aborts every 5 s ("Error while registering cas service: -3"), filling the tombstones. To be turned off.
+
 ## 13. Flashlight
 
 **stone-ut** (`roadmap-hardware-2.md` item 5): there is no LED class device. The torch runs only through the camera HAL, `ICameraDevice@3.2::setTorchMode()` on the HIDL provider, so `stone-torch.service` bridged the indicator's file backend to it.

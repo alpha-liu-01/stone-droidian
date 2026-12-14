@@ -1,0 +1,57 @@
+From f42e22760675f85bc4aeae1ee90b773b38700eb7 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 02:12:11 -0500
+Subject: [PATCH] main.qml: Keep the viewfinder upright after rotating back
+
+With autorotation on, turning the phone to landscape and back left the
+viewfinder rotated 90 degrees clockwise until the app restarted; photos
+were fine.
+
+VideoOutput's autoOrientation uses QtMultimedia's orientation handler:
+(360 - QScreen::angleBetween(nativeOrientation, orientation)) % 360.
+Qt Wayland has no native orientation, so Qt falls back to the primary
+orientation, which follows the rotated geometry. The geometry changes
+after the orientation signal, so on the way back to portrait the handler
+still saw a landscape primary orientation and kept 90 degrees, and nothing
+recomputed it.
+
+Compute the same angle in QML with the panel's portrait as the native
+orientation, plus the sensor's mounting as QtMultimedia does, and ask the
+screen for all four orientations, which autoOrientation used to do.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/qml/main.qml | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/src/qml/main.qml b/src/qml/main.qml
+index 8408ef5..b957d68 100644
+--- a/src/qml/main.qml
++++ b/src/qml/main.qml
+@@ -122,7 +122,22 @@ ApplicationWindow {
+         id: viewfinder
+         anchors.fill: parent
+         source: camera
+-        autoOrientation: true
++        // The angle autoOrientation would give (QtMultimedia's orientation
++        // handler plus the sensor's mounting), but with the panel's own
++        // portrait as the native orientation. Qt Wayland has no native
++        // orientation and falls back to the primary orientation, which follows
++        // the rotated geometry and changes only after the orientation signal:
++        // after landscape and back, autoOrientation kept the viewfinder 90
++        // degrees off until the app restarted.
++        autoOrientation: false
++        property int screenAngle: (360 - Screen.angleBetween(Qt.PortraitOrientation, Screen.orientation)) % 360
++        orientation: camera.position === Camera.FrontFace
++                     ? (screenAngle + 360 - camera.orientation) % 360
++                     : (screenAngle + camera.orientation) % 360
++        // autoOrientation used to ask for all four orientations; without it
++        // Screen.orientation only reports the primary (portrait or landscape).
++        Component.onCompleted: Screen.orientationUpdateMask = Qt.PortraitOrientation | Qt.LandscapeOrientation
++                                                              | Qt.InvertedPortraitOrientation | Qt.InvertedLandscapeOrientation
+ 
+         Rectangle {
+             id: focusPointRect
+-- 
+2.53.0
+
