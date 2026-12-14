@@ -505,6 +505,38 @@ The rules stay the same: live first, then the overlay or a +stone package.
 2. Unlock from the lock screen, with the screen on and then off. The sensor is in the power key, so screen-off unlock probably needs fpd awake: consider the mps blacklist.
 3. The templates' location, and whether they survive a reboot.
 
+**Found (2026-12-14):**
+- Enrolment in Settings > Fingerprint works (sensor FPC1542, about 26 touches). Screen-on unlock works, and a wrong finger is refused (user).
+- Screen-off unlock did nothing: the user had to press the power key first, then touch the sensor. Two causes:
+  - `fpd-unlockd` identifies only while logind's `IdleHint` is false. It calls `Abort` when the session goes idle and `Identify` when it stops being idle, so nothing listened until the power key woke the display (the journal shows every `Identify` 1–3 s after a power press).
+  - mobile-power-saver freezes `droidian-fpd` and `fpd-unlockd` 30 s after the screen goes off (`cgroup.freeze` 1 for both).
+- The phone never suspends (`/sys/power/suspend_stats/success` 0, autosleep off) and the FPC interrupt (`msmgpio 17`, `soc:fpc1020`) is armed, so the kernel side needs nothing.
+- `UnlockSession()` on a blank session unlocks it but leaves the display off (DRM `card0-DSI-1/dpms` stays `Off`). Setting `org.gnome.Mutter.DisplayConfig` `PowerSaveMode` to 0 afterwards turns it on, and Phosh resets the idle state itself, so it stays on.
+- `droidian-fpd` ends an identification after 30 s (`m_cancelTimer`, emits `Failed`), and refuses `Identify` while busy.
+
+**Fix:**
+- fpd-unlock +stone1 (`rootfs/patches/fpd-unlock/0001-…`):
+  - `fpd-unlockd` identifies whenever the session is locked, display on or off.
+  - It starts again 1 s after each 30 s timeout, waits longer while attempts fail at once (up to 60 s), and waits 30 s after `ERROR_LOCKOUT`.
+  - After a match it unlocks, then sets `PowerSaveMode` 0 if the display is off.
+  - It acts on `Identified` only while its own `Identify()` runs (upstream unlocked on any client's match), and starts again when `droidian-fpd` restarts.
+- `droidian-fpd.service` and `fpd-unlockd.service` added to mobile-power-saver's blacklists (`20_stone_mobile_power_saver.gschema.override`).
+- Changing the blacklist on a running phone leaves services frozen by the old list frozen: thaw them by hand, or reboot.
+
+**Result:**
+- Locked with the screen off, the helper starts a new identification every 31 s and neither process is frozen.
+- User, all four checks pass: a touch on the power key unlocks from a blank screen and turns it on; pressing the key with the finger works too; a wrong finger is refused and the screen stays off; the same after a reboot.
+
+**Templates:**
+- `droidian-fpd` registers as Android user 100000, so the vendor HAL keeps the template in `/android/data/vendor_de/100000/fpdata/user.db`.
+- `droidian-fpd`'s finger names are in `/var/lib/droidian-fpd/100000`.
+- Both are on persistent storage, and the finger was recognised right after a reboot.
+- `/android/data/vendor_de/0/fpdata` gets only the HAL's 5-byte `fpc1542_*_enum_tpl_*.fmi` logs, one per HAL start.
+
+**Limits:**
+- Like Android phones with a power-key sensor, the sensor is live in a pocket. Five wrong touches lock it out for 30 s.
+- The proximity sensor doesn't block it yet.
+
 ## 15. Hardware video decoding
 
 **stone-ut** (`roadmap-hardware-2.md` item 3): it already worked. Qualcomm's Codec2 decoders (`c2.qti.avc/hevc/vp9.decoder`, service `media.hwcodec`) through gst-hybris' `amcviddec`. Browser video stayed software-decoded.

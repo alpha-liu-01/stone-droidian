@@ -1,0 +1,406 @@
+From 23cae411f9435e00613f95be93a631ab97356c8b Mon Sep 17 00:00:00 2001
+From: stone <stone@localhost>
+Date: Mon, 14 Dec 2026 14:26:51 -0500
+Subject: [PATCH] fpd-unlock: Identify while locked, also with the display off
+
+The sensor of some phones sits in the power key, and a finger on it should
+unlock the phone from a blank screen, as on Android. fpd-unlockd identified
+only while the session was not idle, so a finger on the sensor did nothing
+until the power key had woken the display.
+
+Identify whenever the session is locked. droidian-fpd ends an
+identification after 30 s, so start a new one when it ends, waiting
+longer while attempts keep failing at once and 30 s after a lockout.
+Once a finger is identified, turn the display on: UnlockSession() alone
+unlocks a blank session but leaves its display off.
+
+Act on Identified only while our own Identify() runs, so that another
+client identifying a finger does not unlock the session, and start
+again when droidian-fpd restarts.
+---
+ src/fpd-unlock.c | 262 +++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 255 insertions(+), 7 deletions(-)
+
+diff --git a/src/fpd-unlock.c b/src/fpd-unlock.c
+index 79aaa47..1442f18 100644
+--- a/src/fpd-unlock.c
++++ b/src/fpd-unlock.c
+@@ -27,11 +27,27 @@
+ #define FEEDBACKD_DBUS_PATH           "/org/sigxcpu/Feedback"
+ #define FEEDBACKD_DBUS_INTERFACE      "org.sigxcpu.Feedback"
+ 
++#define DISPLAY_CONFIG_DBUS_NAME      "org.gnome.Mutter.DisplayConfig"
++#define DISPLAY_CONFIG_DBUS_PATH      "/org/gnome/Mutter/DisplayConfig"
++#define DISPLAY_CONFIG_DBUS_INTERFACE "org.gnome.Mutter.DisplayConfig"
++
++/* org.droidian.fingerprint Identify() replies */
++#define FPREPLY_STARTED               0
++#define FPREPLY_ALREADY_BUSY          3
++#define FPREPLY_NO_KEYS_AVAILABLE     7
++
++/* Seconds to wait before identifying again after an attempt ended */
++#define RESTART_DELAY                 1
++#define RESTART_DELAY_MAX             60
++#define LOCKOUT_DELAY                 30
++#define BUSY_DELAY                    5
++
+ struct _FpdUnlockPrivate {
+     GDBusProxy *logind_manager_proxy;
+     GDBusProxy *logind_session_proxy;
+     GDBusProxy *fingerprint_proxy;
+     GDBusProxy *feedbackd_proxy;
++    GDBusProxy *display_config_proxy;
+ 
+     const gchar *session_id;
+     const gchar *session_path;
+@@ -39,6 +55,13 @@ struct _FpdUnlockPrivate {
+     gboolean idle_hint;
+     gboolean locked_hint;
+ 
++    /* An Identify() of ours is running in droidian-fpd */
++    gboolean identifying;
++    gint64 identify_started;
++    guint restart_delay;
++    guint restart_id;
++    gboolean lockout;
++
+     guint bus_timeout_id;
+ };
+ 
+@@ -91,11 +114,98 @@ fpd_unlock_do (FpdUnlock *self)
+     }
+ }
+ 
++/*
++ * Turn the display on if it is off. UnlockSession() alone unlocks a blanked
++ * session but leaves the display off: with a sensor in the power key the
++ * finger is identified before anything has woken the display.
++ */
++static void
++fpd_unlock_wake_display (FpdUnlock *self)
++{
++    g_autoptr(GError) error = NULL;
++    g_autoptr(GVariant) reply = NULL;
++
++    if (self->priv->display_config_proxy == NULL)
++        return;
++
++    reply = g_dbus_proxy_call_sync (
++        self->priv->display_config_proxy,
++        DBUS_PROPERTIES ".Get",
++        g_variant_new ("(ss)", DISPLAY_CONFIG_DBUS_INTERFACE, "PowerSaveMode"),
++        G_DBUS_CALL_FLAGS_NONE,
++        -1,
++        NULL,
++        NULL
++    );
++    if (reply != NULL) {
++        g_autoptr(GVariant) mode = NULL;
++
++        g_variant_get (reply, "(v)", &mode);
++        if (g_variant_is_of_type (mode, G_VARIANT_TYPE_INT32) &&
++            g_variant_get_int32 (mode) == 0)
++            return;
++    }
++
++    g_dbus_proxy_call_sync (
++        self->priv->display_config_proxy,
++        DBUS_PROPERTIES ".Set",
++        g_variant_new ("(ssv)", DISPLAY_CONFIG_DBUS_INTERFACE,
++                       "PowerSaveMode", g_variant_new_int32 (0)),
++        G_DBUS_CALL_FLAGS_NONE,
++        -1,
++        NULL,
++        &error
++    );
++
++    if (error != NULL) {
++        g_warning ("Can't turn the display on: %s", error->message);
++    }
++}
++
++static void fpd_unlock_update (FpdUnlock *self);
++
++static gboolean
++on_restart_timeout (FpdUnlock *self)
++{
++    self->priv->restart_id = 0;
++    fpd_unlock_update (self);
++    return G_SOURCE_REMOVE;
++}
++
++static void
++fpd_unlock_schedule_restart (FpdUnlock *self, guint delay)
++{
++    if (self->priv->restart_id != 0)
++        return;
++
++    self->priv->restart_id = g_timeout_add_seconds (
++        delay, (GSourceFunc) on_restart_timeout, self);
++}
++
++/* Delay before the next attempt: short after the daemon's own 30 s timeout,
++ * growing while attempts keep failing at once (e.g. hardware errors). */
++static guint
++fpd_unlock_next_delay (FpdUnlock *self)
++{
++    gint64 lasted = g_get_monotonic_time () - self->priv->identify_started;
++    guint delay;
++
++    if (lasted >= 20 * G_TIME_SPAN_SECOND) {
++        self->priv->restart_delay = RESTART_DELAY;
++        return RESTART_DELAY;
++    }
++
++    delay = self->priv->restart_delay;
++    self->priv->restart_delay = MIN (delay * 2, RESTART_DELAY_MAX);
++    return delay;
++}
++
+ static void
+ fpd_unlock_start_unlocking (FpdUnlock *self)
+ {
+     g_autoptr(GError) error = NULL;
+     g_autoptr(GVariant) identify = NULL;
++    gint reply;
+ 
+     identify = g_dbus_proxy_call_sync (
+         self->priv->fingerprint_proxy,
+@@ -109,6 +219,28 @@ fpd_unlock_start_unlocking (FpdUnlock *self)
+ 
+     if (error != NULL) {
+         g_warning ("Can't start fingerprint auth: %s", error->message);
++        self->priv->identify_started = g_get_monotonic_time ();
++        fpd_unlock_schedule_restart (self, fpd_unlock_next_delay (self));
++        return;
++    }
++
++    g_variant_get (identify, "(i)", &reply);
++    switch (reply) {
++    case FPREPLY_STARTED:
++        self->priv->identifying = TRUE;
++        self->priv->identify_started = g_get_monotonic_time ();
++        break;
++    case FPREPLY_ALREADY_BUSY:
++        /* Another client, or the daemon still ending an operation */
++        fpd_unlock_schedule_restart (self, BUSY_DELAY);
++        break;
++    case FPREPLY_NO_KEYS_AVAILABLE:
++        /* Nothing enrolled: ListChanged brings us back */
++        break;
++    default:
++        g_warning ("Identify() refused: %d", reply);
++        self->priv->identify_started = g_get_monotonic_time ();
++        fpd_unlock_schedule_restart (self, fpd_unlock_next_delay (self));
+     }
+ }
+ 
+@@ -118,6 +250,8 @@ fpd_unlock_stop_unlocking (FpdUnlock *self)
+     g_autoptr(GError) error = NULL;
+     g_autoptr(GVariant) abort = NULL;
+ 
++    self->priv->identifying = FALSE;
++
+     abort = g_dbus_proxy_call_sync (
+         self->priv->fingerprint_proxy,
+         "Abort",
+@@ -133,6 +267,24 @@ fpd_unlock_stop_unlocking (FpdUnlock *self)
+     }
+ }
+ 
++/*
++ * Identify whenever the session is locked, whether the display is on or
++ * off: the sensor sits in the power key, and a finger on it must unlock the
++ * phone from a blank screen.
++ */
++static void
++fpd_unlock_update (FpdUnlock *self)
++{
++    if (self->priv->locked_hint) {
++        if (!self->priv->identifying && self->priv->restart_id == 0)
++            fpd_unlock_start_unlocking (self);
++    } else {
++        g_clear_handle_id (&self->priv->restart_id, g_source_remove);
++        if (self->priv->identifying)
++            fpd_unlock_stop_unlocking (self);
++    }
++}
++
+ static void
+ fpd_set_active_session (FpdUnlock *self)
+ {
+@@ -178,11 +330,38 @@ on_fingerprint_proxy_signal (GDBusProxy  *proxy,
+     if (g_strcmp0 (signal_name, "Identified") == 0) {
+         const gchar *finger;
+ 
++        /* The daemon serves one client at a time: while our Identify()
++         * runs, an Identified signal is ours. Otherwise another client
++         * identified a finger, which must not unlock the session. */
++        if (!self->priv->identifying)
++            return;
++        self->priv->identifying = FALSE;
++        self->priv->restart_delay = RESTART_DELAY;
++
+         g_variant_get (parameters, "(&s)", &finger);
+ 
+         g_message ("Identified: %s", finger);
+         fpd_unlock_do (self);
++        fpd_unlock_wake_display (self);
+         fpd_unlock_feedback (self, "button-released");
++        /* Should the session stay locked, identify again */
++        fpd_unlock_schedule_restart (self, RESTART_DELAY);
++    } else if (g_strcmp0 (signal_name, "Failed") == 0 ||
++               g_strcmp0 (signal_name, "Aborted") == 0) {
++        guint delay;
++
++        if (!self->priv->identifying)
++            return;
++        self->priv->identifying = FALSE;
++
++        delay = fpd_unlock_next_delay (self);
++        if (self->priv->lockout) {
++            self->priv->lockout = FALSE;
++            delay = MAX (delay, LOCKOUT_DELAY);
++        }
++        g_message ("%s, identifying again in %u s", signal_name, delay);
++        if (self->priv->locked_hint)
++            fpd_unlock_schedule_restart (self, delay);
+     } else if (g_strcmp0 (signal_name, "ErrorInfo") == 0) {
+         const gchar *info;
+ 
+@@ -191,6 +370,26 @@ on_fingerprint_proxy_signal (GDBusProxy  *proxy,
+         g_message ("ErrorInfo: %s", info);
+         if (g_strcmp0 (info, "FINGER_NOT_RECOGNIZED") == 0)
+             fpd_unlock_feedback (self, "bell-terminal");
++        else if (g_strcmp0 (info, "ERROR_LOCKOUT") == 0)
++            self->priv->lockout = TRUE;
++    } else if (g_strcmp0 (signal_name, "ListChanged") == 0) {
++        fpd_unlock_update (self);
++    }
++}
++
++static void
++on_fingerprint_proxy_name_owner (GObject    *proxy,
++                                 GParamSpec *pspec,
++                                 gpointer    user_data)
++{
++    FpdUnlock *self = FPD_UNLOCK (user_data);
++    g_autofree gchar *owner = g_dbus_proxy_get_name_owner (G_DBUS_PROXY (proxy));
++
++    /* droidian-fpd restarted: whatever we started there is gone */
++    self->priv->identifying = FALSE;
++    if (owner != NULL) {
++        g_clear_handle_id (&self->priv->restart_id, g_source_remove);
++        fpd_unlock_update (self);
+     }
+ }
+ 
+@@ -209,14 +408,15 @@ on_logind_session_proxy_properties_changed (GDBusProxy *proxy,
+     while (g_variant_iter_next (&i, "{&sv}", &property, &value)) {
+         if (g_strcmp0 (property, "IdleHint") == 0) {
+             self->priv->idle_hint = g_variant_get_boolean (value);
+-            if (self->priv->idle_hint)
+-                fpd_unlock_stop_unlocking (self);
+-            else
+-                fpd_unlock_start_unlocking (self);
++            /* The display went on or off: a waiting attempt starts now */
++            if (self->priv->locked_hint && !self->priv->identifying) {
++                g_clear_handle_id (&self->priv->restart_id, g_source_remove);
++                self->priv->restart_delay = RESTART_DELAY;
++            }
++            fpd_unlock_update (self);
+         } else if (g_strcmp0 (property, "LockedHint") == 0) {
+             self->priv->locked_hint = g_variant_get_boolean (value);
+-            if (!self->priv->locked_hint)
+-                fpd_unlock_stop_unlocking (self);
++            fpd_unlock_update (self);
+         }
+         g_variant_unref (value);
+     }
+@@ -293,6 +493,33 @@ fpd_wait_for_bus (FpdUnlock *self)
+         self
+     );
+ 
++    self->priv->display_config_proxy =
++                g_dbus_proxy_new_for_bus_sync (
++                    G_BUS_TYPE_SESSION,
++                    G_DBUS_PROXY_FLAGS_DO_NOT_LOAD_PROPERTIES |
++                    G_DBUS_PROXY_FLAGS_DO_NOT_CONNECT_SIGNALS,
++                    NULL,
++                    DISPLAY_CONFIG_DBUS_NAME,
++                    DISPLAY_CONFIG_DBUS_PATH,
++                    DISPLAY_CONFIG_DBUS_INTERFACE,
++                    NULL,
++                    NULL
++               );
++
++    g_signal_connect (
++        self->priv->fingerprint_proxy,
++        "g-signal",
++        G_CALLBACK (on_fingerprint_proxy_signal),
++        self
++    );
++
++    g_signal_connect (
++        self->priv->fingerprint_proxy,
++        "notify::g-name-owner",
++        G_CALLBACK (on_fingerprint_proxy_name_owner),
++        self
++    );
++
+     g_signal_connect (
+         self->priv->logind_session_proxy,
+         "g-properties-changed",
+@@ -300,8 +527,22 @@ fpd_wait_for_bus (FpdUnlock *self)
+         self
+     );
+ 
+-    fpd_unlock_start_unlocking (self);
++    {
++        g_autoptr(GVariant) locked = NULL;
++        g_autoptr(GVariant) idle = NULL;
++
++        locked = g_dbus_proxy_get_cached_property (
++            self->priv->logind_session_proxy, "LockedHint");
++        idle = g_dbus_proxy_get_cached_property (
++            self->priv->logind_session_proxy, "IdleHint");
++        /* Without the property, identify as the session is locked at start */
++        self->priv->locked_hint = locked ? g_variant_get_boolean (locked) : TRUE;
++        self->priv->idle_hint = idle ? g_variant_get_boolean (idle) : FALSE;
++    }
++
++    fpd_unlock_update (self);
+ 
++    self->priv->bus_timeout_id = 0;
+     return FALSE;
+ }
+ 
+@@ -311,11 +552,13 @@ fpd_unlock_dispose (GObject *fpd_unlock)
+     FpdUnlock *self = FPD_UNLOCK (fpd_unlock);
+ 
+     g_clear_handle_id (&self->priv->bus_timeout_id, g_source_remove);
++    g_clear_handle_id (&self->priv->restart_id, g_source_remove);
+ 
+     g_clear_object (&self->priv->logind_session_proxy);
+     g_clear_object (&self->priv->logind_manager_proxy);
+     g_clear_object (&self->priv->fingerprint_proxy);
+     g_clear_object (&self->priv->feedbackd_proxy);
++    g_clear_object (&self->priv->display_config_proxy);
+ 
+     G_OBJECT_CLASS (fpd_unlock_parent_class)->dispose (fpd_unlock);
+ }
+@@ -351,6 +594,11 @@ fpd_unlock_init (FpdUnlock *self)
+     self->priv->logind_manager_proxy = NULL;
+     self->priv->fingerprint_proxy = NULL;
+     self->priv->feedbackd_proxy = NULL;
++    self->priv->display_config_proxy = NULL;
++    self->priv->identifying = FALSE;
++    self->priv->restart_delay = RESTART_DELAY;
++    self->priv->restart_id = 0;
++    self->priv->lockout = FALSE;
+ 
+      self->priv->bus_timeout_id = g_timeout_add_seconds (
+         1,
+-- 
+2.53.0
+
