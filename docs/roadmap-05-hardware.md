@@ -847,6 +847,20 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 
 **Step:** carry the condition drop-in; check that phosh and Settings show no NFC.
 
+**Found (2026-12-14):**
+- `nfcd` (nfcd 2, nfcd-binder-plugin 1.1.9) runs and owns `org.sailfishos.nfc.daemon`, `org.sailfishos.nfc.settings` and `org.neard`.
+- No `/dev/st21nfc`, `/dev/nq-nci` or `/dev/nfc-nci`. The `st21nfc` I²C driver is registered but bound to nothing; its devicetree node is `ok`, and no chip answered the probe.
+- No D-Bus activation file for these names, and nothing else depends on `nfcd`.
+
+**Fix:** `etc/systemd/system/nfcd.service.d/zz-stone-nfc-hw.conf` (stone-ut's): `ConditionPathExists=|` for the three nodes.
+
+**Result:** after `daemon-reload`, `systemctl start nfcd` leaves it inactive, and no NFC name remains on the system bus. The vendor's NFC HAL still runs in the container, as on stone-ut.
+
+**The user: Settings still had an NFC switch.**
+- It is Droidian's own panel in gnome-control-center (`panels/nfc/cc-nfc-panel.c`, "Enable NFC Server", which runs `systemctl enable --now nfcd`). `shell/main-droidian.c` registers it with no visibility function, so it shows on every device, chip or not.
+- Settings skips a panel whose `gnome-<name>-panel.desktop` GIO cannot load ("Ignoring broken panel … missing desktop file"). GIO treats a `Hidden=true` entry earlier in `XDG_DATA_DIRS` as deleted, and the session has `/usr/local/share/` before `/usr/share/`. Tested: with such an entry, `Gio.DesktopAppInfo.new("gnome-nfc-panel.desktop")` returns NULL.
+- Fix: `stone-nfc-panel.service` runs `usr/lib/stone/nfc-panel.sh` at boot. It writes that `Hidden=true` entry to `/usr/local/share/applications/` when none of the three NFC nodes exists, and removes it when one does. So a unit with a chip keeps the panel and a working `nfcd`.
+
 ## 22. IR emitter
 
 **stone-ut** (`roadmap-hardware-2.md` item 9):

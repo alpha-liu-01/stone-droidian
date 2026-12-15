@@ -16,7 +16,7 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/systemd/system/stone-bt-address.service /etc/systemd/system/bluebinder.service.d \
          /etc/systemd/system/stone-bt-autoconnect.service \
          /etc/systemd/system/stone-gnss-netstate.service /etc/systemd/system/stone-gnss-cacert.service \
-         /etc/systemd/system/stone-mms-route.service \
+         /etc/systemd/system/stone-mms-route.service /etc/systemd/system/stone-nfc-panel.service \
          /etc/systemd/system/stone-recorder-observer.service /etc/systemd/system/android-mount.service.d \
          /etc/sysctl.d/60-stone-pid-max.conf /etc/NetworkManager/conf.d/zz-stone-wifi-powersave.conf \
          /etc/NetworkManager/conf.d/stone-wlan1-unmanaged.conf \
@@ -26,6 +26,7 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/udev/rules.d/71-stone-bluetooth.rules /etc/udev/rules.d/71-stone-uhid.rules \
          /usr/share/glib-2.0/schemas/20_stone_mobile_power_saver.gschema.override \
          /etc/systemd/system/ModemManager.service.d /etc/systemd/system/phosh.service.d \
+         /etc/systemd/system/nfcd.service.d \
          /etc/systemd/user/stone-call-audio.service /etc/systemd/user/stone-bt-volume.service \
          /usr/lib/droid-vendor-overlay /root/.ssh \
          /etc/udev/rules.d/61-stone-dynparts.rules \
@@ -71,6 +72,7 @@ systemctl enable stone-vhci.service stone-bt-address.service stone-bt-autoconnec
 systemctl enable stone-gnss-netstate.service stone-gnss-cacert.service
 systemctl enable stone-mms-route.service
 systemctl enable stone-recorder-observer.service
+systemctl enable stone-nfc-panel.service
 # Camera video recording: the app writes the microphone into the container's
 # /dev/socket/micshm FIFO (media:media, 0660; docs/roadmap-05-hardware.md
 # item 15). android-base's adduser.conf leaves android_media out.

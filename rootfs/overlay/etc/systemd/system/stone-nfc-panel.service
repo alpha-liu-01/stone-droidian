@@ -1,0 +1,11 @@
+[Unit]
+Description=Hide the NFC settings panel on units without an NFC chip
+# See /usr/lib/stone/nfc-panel.sh (docs/roadmap-05-hardware.md item 21).
+Before=graphical.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/stone/nfc-panel.sh
+
+[Install]
+WantedBy=multi-user.target
