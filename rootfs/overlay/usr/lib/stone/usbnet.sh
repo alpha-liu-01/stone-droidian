@@ -1,8 +1,15 @@
 #!/bin/sh
 # stone-usbnet: a USB NCM gadget, so the computer can reach sshd at
-# 10.15.19.82 (10.15.19.100 on the computer, see tools/phone). The phone's own
-# USB stack (Android's init.qcom.usb.rc) is emptied in
-# /usr/lib/droid-vendor-overlay so it does not take the UDC.
+# 10.15.19.82 (10.15.19.100 on the computer, see tools/phone), and MTP in the
+# same configuration, so the computer sees the phone's files
+# (docs/roadmap-05-hardware.md item 17). The phone's own USB stack (Android's
+# init.qcom.usb.rc) is emptied in /usr/lib/droid-vendor-overlay so it does not
+# take the UDC.
+#
+# MTP is kernel patch 0007's f_mtp ("mtp" function, /dev/mtp_usb), served by
+# the user's mtp-server (+stone1: storage only while the session is unlocked).
+# Droidian's own mtp-configfs would build a second gadget and take the UDC;
+# it does nothing here, since /usr/lib/droidian/device/mtp-supported is absent.
 #
 # This script sets the address itself: NetworkManager leaves gadget interfaces
 # unmanaged (85-nm-unmanaged.rules, DEVTYPE=gadget). The MAC addresses are
@@ -22,6 +29,11 @@ if [ ! -d "$G" ]; then
     echo 0x0104 > "$G/idProduct"       # Multifunction Composite Gadget
     echo 0x0100 > "$G/bcdDevice"
     echo 0x0200 > "$G/bcdUSB"
+    # Miscellaneous / Common / Interface Association: a composite device whose
+    # functions (NCM) use interface association descriptors; Windows wants it
+    echo 0xEF > "$G/bDeviceClass"
+    echo 0x02 > "$G/bDeviceSubClass"
+    echo 0x01 > "$G/bDeviceProtocol"
     serial=stone
     for x in $(cat /proc/cmdline); do
         case "$x" in androidboot.serialno=*) serial=${x#*=} ;; esac
@@ -29,9 +41,15 @@ if [ ! -d "$G" ]; then
     echo "$serial" > "$G/strings/0x409/serialnumber"
     echo stone-droidian > "$G/strings/0x409/manufacturer"
     echo usbnet > "$G/strings/0x409/product"
-    echo ncm > "$G/configs/c.1/strings/0x409/configuration"
+    echo ncm+mtp > "$G/configs/c.1/strings/0x409/configuration"
     echo 500 > "$G/configs/c.1/MaxPower"
     ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/"
+    # After NCM, so that NCM keeps interfaces 0 and 1
+    if mkdir "$G/functions/mtp.gs0" 2>/dev/null; then
+        ln -s "$G/functions/mtp.gs0" "$G/configs/c.1/"
+    else
+        echo "stone-usbnet: no MTP function in this kernel"
+    fi
 fi
 
 # The controller can come up a little after this unit starts. dummy_udc.0

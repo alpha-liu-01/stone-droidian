@@ -1,0 +1,36 @@
+From f0bd1fd1b2d86c7243e5cdd4ad8f2f7dd0258688 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:54:29 -0500
+Subject: [PATCH 1/4] Leave out hidden files and folders
+
+The home storage is the user's whole home folder, so a computer the
+phone was plugged into could read .ssh, .config and .local (keys,
+keyrings, browser profiles). Skip names starting with a dot, as file
+managers do, when the folder is first read and when inotify adds an
+entry.
+---
+ server/DroidianMtpDatabase.h | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/server/DroidianMtpDatabase.h b/server/DroidianMtpDatabase.h
+index 8874c74..74a51fd 100644
+--- a/server/DroidianMtpDatabase.h
++++ b/server/DroidianMtpDatabase.h
+@@ -123,6 +123,14 @@ private:
+         MtpObjectHandle handle = counter;
+         DbEntry entry;
+ 
++        /* Leave out hidden files and folders, as file managers do: the
++         * home folder's .ssh, .config and .local (keys, keyrings, browser
++         * profiles) are nothing to hand to any computer the phone is
++         * plugged into, and each hidden folder would also get its own
++         * inotify watch. */
++        if (p.filename().string()[0] == '.')
++            return;
++
+         counter++;
+ 
+         if (is_directory(p)) {
+-- 
+2.53.0
+

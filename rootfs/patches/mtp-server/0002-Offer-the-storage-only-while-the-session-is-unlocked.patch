@@ -1,0 +1,275 @@
+From caedf049b0d8d8c3148a87cbdfbbbbc101c6895f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:55:23 -0500
+Subject: [PATCH 2/4] Offer the storage only while the session is unlocked
+
+MTP has no authentication: whatever storage the server offers, any
+computer the phone is plugged into can read and write, even while the
+phone is locked. Android offers storage only once the phone is unlocked.
+
+Follow logind from a thread: seat0's active session and its LockedHint
+(PropertiesChanged on the session, sd_login_monitor for a change of
+active session). Add the home and removable storages when it is
+unlocked, and remove them when it locks. The storage stays withdrawn if
+logind cannot be read.
+
+Also: a removable storage was added twice (when found, then again in
+run(), since its "added" flag was never set), and one that was removed
+stayed in the map, so the same card coming back was never offered again.
+---
+ CMakeLists.txt        |   1 +
+ debian/control        |   1 +
+ server/CMakeLists.txt |   1 +
+ server/server.cpp     | 161 +++++++++++++++++++++++++++++++++---------
+ 4 files changed, 132 insertions(+), 32 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 14c45e9..53777e7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -15,6 +15,7 @@ set(MTP_VERSION_PATCH 0)
+ 
+ find_package(Boost REQUIRED COMPONENTS thread system filesystem unit_test_framework)
+ pkg_check_modules(GLOG REQUIRED libglog)
++pkg_check_modules(SYSTEMD REQUIRED libsystemd)
+ 
+ set(
+     MTP_HEADERS
+diff --git a/debian/control b/debian/control
+index 743927a..d507610 100644
+--- a/debian/control
++++ b/debian/control
+@@ -12,6 +12,7 @@ Build-Depends: debhelper,
+                libboost-test-dev,
+                libandroid-properties-dev,
+                libgoogle-glog-dev,
++               libsystemd-dev,
+                libproperties-cpp-dev,
+ Standards-Version: 4.5.0
+ Homepage: http://launchpad.net/mtp
+diff --git a/server/CMakeLists.txt b/server/CMakeLists.txt
+index 411ff46..6c4e97b 100644
+--- a/server/CMakeLists.txt
++++ b/server/CMakeLists.txt
+@@ -17,6 +17,7 @@ target_link_libraries(
+     ${Boost_system_LIBRARIES}
+     ${Boost_filesystem_LIBRARIES}
+     ${GLOG_LIBRARIES}
++    ${SYSTEMD_LIBRARIES}
+ )
+ 
+ install(
+diff --git a/server/server.cpp b/server/server.cpp
+index 2a64ac2..48efab8 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -38,6 +38,12 @@
+ #include <hybris/properties/properties.h>
+ #include <glog/logging.h>
+ 
++#include <cerrno>
++#include <mutex>
++#include <poll.h>
++#include <systemd/sd-bus.h>
++#include <systemd/sd-login.h>
++
+ using namespace android;
+ 
+ namespace
+@@ -58,7 +64,7 @@ private:
+ 
+     // Mtp stuff
+     MtpServer* server;
+-    MtpStorage* home_storage;
++    MtpStorage* home_storage = nullptr;
+     MtpStorage* sd_card;
+     MtpDatabase* mtp_database;
+ 
+@@ -78,7 +84,112 @@ private:
+ 
+     // storage
+     std::map<std::string, std::tuple<MtpStorage*, bool> > removables;
+-    bool home_storage_added;
++    bool home_storage_added = false;
++
++    // The storages are offered only while the graphical session is
++    // unlocked, as on Android: MTP has no authentication, so a locked
++    // phone must not hand its files to any computer it is plugged into.
++    std::mutex storage_mutex;
++    bool unlocked = false;
++    boost::thread lock_thread;
++
++    // With storage_mutex held: offer or withdraw every storage
++    void update_storages()
++    {
++        if (unlocked && home_storage && !home_storage_added) {
++            server->addStorage(home_storage);
++            home_storage_added = true;
++        } else if (!unlocked && home_storage_added) {
++            server->removeStorage(home_storage);
++            home_storage_added = false;
++        }
++        for (auto& r : removables) {
++            MtpStorage *storage = std::get<0>(r.second);
++            bool& added = std::get<1>(r.second);
++            if (unlocked && !added)
++                server->addStorage(storage);
++            else if (!unlocked && added)
++                server->removeStorage(storage);
++            added = unlocked;
++        }
++    }
++
++    void set_unlocked(bool value)
++    {
++        std::lock_guard<std::mutex> guard(storage_mutex);
++        if (value == unlocked)
++            return;
++        unlocked = value;
++        LOG(INFO) << (unlocked ? "session unlocked, offering storage"
++                               : "session locked, withdrawing storage");
++        update_storages();
++    }
++
++    // The LockedHint of seat0's active session; locked when unknown
++    static bool read_unlocked(sd_bus *bus)
++    {
++        char *session = NULL, *path = NULL;
++        int locked = 1;
++        if (sd_seat_get_active("seat0", &session, NULL) >= 0 &&
++            sd_bus_path_encode("/org/freedesktop/login1/session", session, &path) >= 0) {
++            sd_bus_error error = SD_BUS_ERROR_NULL;
++            if (sd_bus_get_property_trivial(bus, "org.freedesktop.login1", path,
++                                            "org.freedesktop.login1.Session",
++                                            "LockedHint", &error, 'b', &locked) < 0)
++                locked = 1;
++            sd_bus_error_free(&error);
++        }
++        free(path);
++        free(session);
++        return !locked;
++    }
++
++    // Follows logind: PropertiesChanged on any session (LockedHint), and
++    // seat0's active session changing, re-read the state
++    void watch_lock()
++    {
++        sd_bus *bus = NULL;
++        sd_login_monitor *monitor = NULL;
++
++        if (sd_bus_open_system(&bus) < 0 ||
++            sd_bus_add_match(bus, NULL,
++                             "type='signal',sender='org.freedesktop.login1',"
++                             "interface='org.freedesktop.DBus.Properties',"
++                             "member='PropertiesChanged',"
++                             "arg0='org.freedesktop.login1.Session'",
++                             NULL, NULL) < 0) {
++            LOG(ERROR) << "Cannot follow logind; the storage stays withdrawn";
++            return;
++        }
++        sd_login_monitor_new(NULL, &monitor);
++
++        set_unlocked(read_unlocked(bus));
++        for (;;) {
++            struct pollfd fds[2] = {
++                { sd_bus_get_fd(bus), (short) sd_bus_get_events(bus), 0 },
++                { monitor ? sd_login_monitor_get_fd(monitor) : -1,
++                  (short) (monitor ? sd_login_monitor_get_events(monitor) : 0), 0 },
++            };
++            if (poll(fds, 2, -1) < 0 && errno != EINTR)
++                break;
++            bool changed = false;
++            int r;
++            while ((r = sd_bus_process(bus, NULL)) > 0)
++                changed = true;
++            if (r < 0)
++                break;
++            if (monitor && fds[1].revents) {
++                sd_login_monitor_flush(monitor);
++                changed = true;
++            }
++            if (changed)
++                set_unlocked(read_unlocked(bus));
++        }
++        LOG(ERROR) << "Lost logind; withdrawing the storage";
++        set_unlocked(false);
++        sd_login_monitor_unref(monitor);
++        sd_bus_unref(bus);
++    }
+ 
+     void add_removable_storage(const char *path, const char *name)
+     {
+@@ -99,11 +210,10 @@ private:
+                                      std::string(),
+                                      removable->getStorageID(),
+                                      true);
+-        server->addStorage(removable);
+ 
+-        removables.insert(std::pair<std::string, std::tuple<MtpStorage*, bool> >
+-                              (name,
+-                               std::make_tuple(removable, false)));
++        std::lock_guard<std::mutex> guard(storage_mutex);
++        removables[name] = std::make_tuple(removable, false);
++        update_storages();
+     }
+ 
+     void add_mountpoint_watch(const std::string& path)
+@@ -156,17 +266,20 @@ private:
+                 VLOG(1) << "Storage was removed: " << ievent->name;
+ 
+                 // Try to match to which storage was removed.
+-                BOOST_FOREACH(std::string name, removables | boost::adaptors::map_keys) {
+-                    if (name == ievent->name) {
+-                        auto t = removables.at(name);
+-                        MtpStorage *storage = std::get<0>(t);
++                std::lock_guard<std::mutex> guard(storage_mutex);
++                auto it = removables.find(ievent->name);
++                if (it != removables.end()) {
++                    MtpStorage *storage = std::get<0>(it->second);
+ 
+-                        VLOG(2) << "removing storage id "
+-                                << storage->getStorageID();
++                    VLOG(2) << "removing storage id "
++                            << storage->getStorageID();
+ 
++                    if (std::get<1>(it->second))
+                         server->removeStorage(storage);
+-                        mtp_database->removeStorage(storage->getStorageID());
+-                    }
++                    mtp_database->removeStorage(storage->getStorageID());
++                    // Forget it, so that the card is offered again when
++                    // it comes back under the same name
++                    removables.erase(it);
+                 }
+             }
+         }
+@@ -261,24 +374,8 @@ public:
+ 
+     void run()
+     {
+-        VLOG(2) << "device was unlocked, adding storage";
+-        if (home_storage && !home_storage_added) {
+-            server->addStorage(home_storage);
+-            home_storage_added = true;
+-        }
+-
+-        BOOST_FOREACH(std::string name, removables | boost::adaptors::map_keys) {
+-            auto t = removables.at(name);
+-            MtpStorage *storage = std::get<0>(t);
+-            bool added = std::get<1>(t);
+-            if (!added) {
+-                mtp_database->addStoragePath(storage->getPath(),
+-                                                 std::string(),
+-                                                 storage->getStorageID(),
+-                                                 true);
+-                server->addStorage(storage);
+-            }
+-        };
++        // The storages come and go with the session's lock
++        lock_thread = boost::thread(&MtpDaemon::watch_lock, this);
+         // start the MtpServer main loop
+         server->run();
+     }
+-- 
+2.53.0
+

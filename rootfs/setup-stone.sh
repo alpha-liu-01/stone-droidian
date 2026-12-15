@@ -19,6 +19,7 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/systemd/system/stone-mms-route.service \
          /etc/systemd/system/stone-recorder-observer.service /etc/systemd/system/android-mount.service.d \
          /etc/sysctl.d/60-stone-pid-max.conf /etc/NetworkManager/conf.d/zz-stone-wifi-powersave.conf \
+         /etc/udisks2/mount_options.conf \
          /usr/lib/stone /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
          /usr/share/stone /etc/systemd/user/pulseaudio.service.d /etc/udev/rules.d/71-stone-pulseaudio.rules \
          /etc/udev/rules.d/71-stone-bluetooth.rules \
@@ -88,6 +89,12 @@ dpkg-divert --local --rename --divert /etc/ofono/binder.d/10-binder-dual-sim.con
 # 20_stone_mobile_power_saver.gschema.override comes from the overlay, after
 # the packages' own triggers compiled the schemas.
 glib-compile-schemas /usr/share/glib-2.0/schemas
+# The device's name for people, as MTP (mtp-server +stone1), Bluetooth and
+# Settings show it. The Android properties only have the build's product name
+# (lineage_stone). /etc/machine-info is device-chassis-handset's conffile
+# (CHASSIS=handset); keep its other lines (docs/roadmap-05-hardware.md item 17).
+sed -i '/^PRETTY_HOSTNAME=/d' /etc/machine-info
+echo 'PRETTY_HOSTNAME="Redmi Note 12 5G"' >> /etc/machine-info
 
 # 3. e2fsprogs. Droidian keeps fsck and resize2fs in its initramfs, so the root
 #    filesystem has none. stone's boot/init grows the filesystem with the root
@@ -95,6 +102,10 @@ glib-compile-schemas /usr/share/glib-2.0/schemas
 if ! dpkg -s e2fsprogs >/dev/null 2>&1; then
     apt-get install -y --no-install-recommends e2fsprogs
 fi
+# The memory card's filesystems: without them udisks can neither check nor
+# format a FAT or exFAT card (the kernel mounts both), and cards over 32 GB
+# come as exFAT (docs/roadmap-05-hardware.md item 18).
+apt-get install -y --no-install-recommends dosfstools exfatprogs
 
 # 4. Build record. (The root filesystem fixes are rootfs-fixes.sh, a
 #    separate action.)

@@ -745,11 +745,56 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 1. See what claims the gadget: `stone-usbnet` versus Droidian's USB handling and mtp-server.
 2. Offer MTP next to NCM, or switch between them. The PC should see the phone's storage.
 
+**Found (2026-12-14):**
+- **The kernel:** it has patch 0007's `f_mtp` (`CONFIG_USB_CONFIGFS_F_MTP=y`: the `mtp` configfs function and `/dev/mtp_usb`), and FunctionFS.
+- **Droidian's MTP:**
+  - `mtp-server` (user service, started with the session) serves `/dev/mtp_usb` and polls for it every 5 s.
+  - `mtp-configfs@<mode>.service` builds its own gadget `g1` with either RNDIS or MTP, and takes the UDC. It acts only on devices that ship `/usr/lib/droidian/device/mtp-supported`; on this one it logs "MTP not supported. exiting", which keeps our NCM gadget safe.
+- **Droidian's `mtp-server` (`2b0f798`) as shipped:**
+  - It offers the user's whole home folder, dotfiles included (`.ssh`, `.bash_history`, `.config`, `.local`), plus each card under `/media/<user>/`, to any computer, also while the phone is locked: its "device was unlocked, adding storage" is a log line, not a check.
+  - It takes its names from `ro.product.model`, which is `lineage_stone` on this Halium build. So is the pretty hostname, so Bluetooth and Settings showed `lineage_stone` too.
+
+**Fixes:**
+- **`usr/lib/stone/usbnet.sh`:** the `mtp.gs0` function in configuration `c.1` after NCM (NCM keeps interfaces 0 and 1), and the composite device class `EF/02/01` that Windows wants for a device with interface associations. The configuration is called `ncm+mtp`.
+- **mtp-server +stone1** (`rootfs/patches/mtp-server/0001`–`0004`):
+  - 0001: hidden files and folders left out.
+  - 0002: the storages are offered only while seat0's active session is unlocked (logind's `LockedHint` through sd-bus), and withdrawn when it locks or logind cannot be read. It also fixes a card being added twice, and a removed card never being offered again.
+  - 0003: the device is named after `PRETTY_HOSTNAME`, and the home storage is "Internal storage".
+  - 0004: the home folder's contents are at the storage root.
+- **`setup-stone.sh`:** `PRETTY_HOSTNAME="Redmi Note 12 5G"` in `/etc/machine-info` (device-chassis-handset's conffile, `CHASSIS=handset` kept). Only hostnamed and GNOME Settings set it, on request.
+
+**Result** (computer: KDE's `mtp:/`, libmtp; after a reboot as well):
+- `lsusb`: NCM's two interfaces and a vendor interface "MTP". udev's `mtp-probe` marks the device `ID_MTP_DEVICE=1`.
+- ssh over NCM works with MTP in the same configuration.
+- The computer sees "Redmi Note 12 5G" with "Internal storage" (Desktop, Documents, Downloads, Music, Pictures, Public, Templates, Videos, no dotfiles) and the microSD card (`A0F3-F9B7`).
+- A file from the phone read correctly, and a 3 MB upload arrived with the same SHA256.
+- Locked: no storage (asked afresh). Unlocked: both storages again. `mtp-server` logs "session locked, withdrawing storage" and "session unlocked, offering storage".
+- KDE's `kmtpd` keeps its storage list until it reconnects; it does not act on the phone's StoreRemoved event.
+- Bluetooth now advertises "Redmi Note 12 5G".
+- **Seen on the way:** the card is mounted `vfat` with `flush` (item 18).
+
 ## 18. MicroSD
 
 **stone-ut** (`roadmap-hardware-2.md` item 4): detection and mount were fine. udisks' vfat `flush` option cost 100 ms per written file; `/etc/udisks2/mount_options.conf` drops it. `exfatprogs` was missing, so cards got formatted as FAT32.
 
 **Step:** a card in the slot, the mount options, and the same small-file test. Carry `mount_options.conf`.
+
+**Found (2026-12-14), the same 64 GB card (`SD64G`, FAT32 `A0F3-F9B7`):**
+- udisks 2.10.1 mounts it at `/media/droidian/A0F3-F9B7` with udisks' built-in vfat options, `…,shortname=mixed,showexec,utf8,flush,errors=remount-ro`.
+- The kernel has `vfat` and `exfat`. Neither `dosfstools` nor `exfatprogs` is installed, so the phone could neither check nor format a card in either filesystem.
+- **200 × 64 KB, written as the user** (`/tmp/sdsmall.py`: write and close each, sync, verify): 20.34 s write+close, 0.20 s sync, **102.7 ms per file**. Internal storage: 1.5 ms per file.
+
+**Fixes:**
+- `etc/udisks2/mount_options.conf`, stone-ut's: udisks' vfat default without `flush`.
+- `dosfstools` and `exfatprogs` installed by `setup-stone.sh`; nothing removed.
+
+**Result** after remounting as the user: the options have no `flush`. 0.36 s write+close, 1.00 s sync, **6.8 ms per file**, contents verified (stone-ut: 6.6).
+- The trade-off, as on Android: written data goes out with normal writeback (about 30 s), so eject before pulling the card.
+- On the way, the kernel said the volume "was not properly unmounted". The card was mounted through this session's forced reboots (the suspend trials); a clean unmount clears the flag. Not checked with `fsck.vfat`.
+
+**Seen on the way:**
+- mobile-power-saver freezes `udisks2.service` with the screen off. Unmounting and mounting from ssh hung until it was thawed (it froze again during the remount, so the mount waited 2.5 minutes). A card inserted with the screen off is mounted at the next thaw (30 s every 5.5 min) or when the screen comes on, so udisks is left off the blacklist.
+- During that wait, new ssh connections stalled before the banner for a minute or two; not traced.
 
 ## 19. Wi-Fi network list
 

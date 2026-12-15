@@ -1,0 +1,30 @@
+From 4df54eb293a5ad97a2cc26ea6ab06858ae3e1485 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:58:30 -0500
+Subject: [PATCH 4/4] Show the home folder's contents at the storage root
+
+The home storage's root held one folder named after the user, with
+Documents, Downloads and the rest inside. Put them at the root, as
+Android does and as the removable storages already are.
+---
+ server/server.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/server/server.cpp b/server/server.cpp
+index 88440c6..fa3567e 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -334,7 +334,9 @@ public:
+             false,
+             0  /* Do not check sizes for internal storage */);
+ 
+-        mtp_database->addStoragePath(current_directory, "", MTP_STORAGE_FIXED_RAM, false);
++        // Its contents at the storage root, as on Android, not one folder
++        // named after the user
++        mtp_database->addStoragePath(current_directory, "", MTP_STORAGE_FIXED_RAM, true);
+ 
+         home_storage_added = false;
+ 
+-- 
+2.53.0
+

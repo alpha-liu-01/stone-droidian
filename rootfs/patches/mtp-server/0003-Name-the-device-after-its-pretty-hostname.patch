@@ -1,0 +1,153 @@
+From 7ea5e100bfd309f094062e9ec7830fa50970f777 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 18:56:05 -0500
+Subject: [PATCH 3/4] Name the device after its pretty hostname
+
+The model in the device info, the home storage's description and the
+(empty) friendly name came from ro.product.model, which on a Halium
+build is the Android build's product name (lineage_stone, for one).
+Take hostnamed's PRETTY_HOSTNAME from /etc/machine-info, the name the
+desktop and Bluetooth show, for the model and the friendly name, falling
+back to ro.product.model, and call the home storage "Internal storage"
+as Android does.
+---
+ include/MtpUtils.h           |  5 +++++
+ server/DroidianMtpDatabase.h |  5 ++++-
+ server/server.cpp            |  8 ++------
+ src/MtpServer.cpp            |  4 ++--
+ src/MtpUtils.cpp             | 21 +++++++++++++++++++++
+ 5 files changed, 34 insertions(+), 9 deletions(-)
+
+diff --git a/include/MtpUtils.h b/include/MtpUtils.h
+index 61f9055..c028baf 100644
+--- a/include/MtpUtils.h
++++ b/include/MtpUtils.h
+@@ -18,12 +18,17 @@
+ #define _MTP_UTILS_H
+ 
+ #include <stdint.h>
++#include <string>
+ 
+ namespace android {
+ 
+ bool parseDateTime(const char* dateTime, time_t& outSeconds);
+ void formatDateTime(time_t seconds, char* buffer, int bufferLength);
+ 
++// The device's name for people: hostnamed's PRETTY_HOSTNAME
++// (/etc/machine-info), else the ro.product.model property.
++std::string deviceDisplayName();
++
+ }; // namespace android
+ 
+ #endif // _MTP_UTILS_H
+diff --git a/server/DroidianMtpDatabase.h b/server/DroidianMtpDatabase.h
+index 74a51fd..97e4b5e 100644
+--- a/server/DroidianMtpDatabase.h
++++ b/server/DroidianMtpDatabase.h
+@@ -25,6 +25,7 @@
+ #include <MtpObjectInfo.h>
+ #include <MtpProperty.h>
+ #include <MtpDebug.h>
++#include <MtpUtils.h>
+ 
+ #include <cstdlib>
+ #include <cstring>
+@@ -736,9 +737,11 @@ public:
+         switch(property)
+         {
+             case MTP_DEVICE_PROPERTY_SYNCHRONIZATION_PARTNER:
+-            case MTP_DEVICE_PROPERTY_DEVICE_FRIENDLY_NAME:
+                 packet.putString("");
+                 break;
++            case MTP_DEVICE_PROPERTY_DEVICE_FRIENDLY_NAME:
++                packet.putString(deviceDisplayName().c_str());
++                break;
+             default: return MTP_RESPONSE_OPERATION_NOT_SUPPORTED; break;
+         }
+ 
+diff --git a/server/server.cpp b/server/server.cpp
+index 48efab8..88440c6 100644
+--- a/server/server.cpp
++++ b/server/server.cpp
+@@ -323,17 +323,13 @@ public:
+ 
+     void initStorage()
+     {
+-        char product_name[PROP_VALUE_MAX];
+-
+-        // Local storage
+-        property_get ("ro.product.model", product_name, "Droidian device");
+-
++        // Local storage: the home folder, named as on Android
+         std::string current_directory = userdata->pw_dir;
+ 
+         home_storage = new MtpStorage(
+             MTP_STORAGE_FIXED_RAM,
+             userdata->pw_dir,
+-	    product_name,
++            "Internal storage",
+             1024 * 1024 * 100,  /* 100 MB reserved space, to avoid filling the disk */
+             false,
+             0  /* Do not check sizes for internal storage */);
+diff --git a/src/MtpServer.cpp b/src/MtpServer.cpp
+index b2d9e9c..0aa0dfa 100644
+--- a/src/MtpServer.cpp
++++ b/src/MtpServer.cpp
+@@ -38,6 +38,7 @@
+ #include "MtpServer.h"
+ #include "MtpStorage.h"
+ #include "MtpStringBuffer.h"
++#include "MtpUtils.h"
+ 
+ #include <linux/usb/f_mtp.h>
+ 
+@@ -504,8 +505,7 @@ MtpResponseCode MtpServer::doGetDeviceInfo() {
+     string.set(prop_value);
+     mData.putString(string);   // Manufacturer
+ 
+-    property_get("ro.product.model", prop_value, "MTP Device");
+-    string.set(prop_value);
++    string.set(deviceDisplayName().c_str());
+     mData.putString(string);   // Model
+     string.set("1.0");
+     mData.putString(string);   // Device Version
+diff --git a/src/MtpUtils.cpp b/src/MtpUtils.cpp
+index ebf3601..73163b0 100644
+--- a/src/MtpUtils.cpp
++++ b/src/MtpUtils.cpp
+@@ -21,6 +21,9 @@
+ 
+ #include "MtpUtils.h"
+ 
++#include <fstream>
++#include <hybris/properties/properties.h>
++
+ namespace android {
+ 
+ /*
+@@ -78,4 +81,22 @@ void formatDateTime(time_t seconds, char* buffer, int bufferLength) {
+         tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+ }
+ 
++std::string deviceDisplayName() {
++    std::ifstream f("/etc/machine-info");
++    std::string line;
++    while (std::getline(f, line)) {
++        if (line.compare(0, 16, "PRETTY_HOSTNAME=") != 0)
++            continue;
++        std::string name = line.substr(16);
++        if (name.size() >= 2 && (name[0] == '"' || name[0] == '\'') &&
++            name[name.size() - 1] == name[0])
++            name = name.substr(1, name.size() - 2);
++        if (!name.empty())
++            return name;
++    }
++    char model[PROP_VALUE_MAX];
++    property_get("ro.product.model", model, "MTP Device");
++    return model;
++}
++
+ }  // namespace android
+-- 
+2.53.0
+
