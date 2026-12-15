@@ -872,6 +872,14 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 
 **Step:** carry `stone-ir`; the user tests with a TV. A remote app for phosh is a separate project.
 
+**Found (2026-12-14):**
+- `/dev/lirc0` is `root:video` 0660, and the default user is in `video`.
+- `stone-ir info` as the user: features `0x302` (send pulses, set carrier, set duty cycle), as on UT.
+
+**Fix:** `usr/bin/stone-ir`, stone-ut's (docstring adapted). No udev rule needed.
+
+**Result:** `stone-ir raw 38000 500 500 500` as the user sent a frame (no short write).
+
 ## 23. Vibration and haptics
 
 Not an item in stone-ut. Droidian: feedbackd on the vendor's AIDL `android.hardware.vibrator.IVibrator/default`; there is also `/sys/class/leds/vibrator`. Check: haptic feedback on the keyboard, and vibration for calls and notifications.
