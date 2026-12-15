@@ -804,6 +804,17 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 
 **Step:** carry the NetworkManager drop-in; the user checks the list in phosh.
 
+**Found (2026-12-14):**
+- The user saw two Wi-Fi adapters with the same network list, not one doubled list.
+- `iw dev` on `phy0`: `wlan0` and `wlan1` (managed), `p2p0` (P2P device), `wifi-aware0` (NAN). `wlan1` comes from the vendor's `gEnableConcurrentSTA=wlan1` (Android's dual-STA).
+- NetworkManager managed `wlan0`, `wlan1`, `p2p-dev-wlan0` and `p2p-dev-wlan1`, and `wpa_supplicant` scanned on both stations.
+
+**Fix:** `etc/NetworkManager/conf.d/stone-wlan1-unmanaged.conf` (stone-ut's, comment adapted), `[keyfile] unmanaged-devices=interface-name:wlan1`. stone-ut's Wake-on-WLAN file is not carried: this image does not suspend (item 16).
+
+**Result:**
+- Live (`nmcli general reload conf`): `wlan1` unmanaged, `wlan0` stayed connected.
+- After a reboot: NetworkManager has `wlan0` and `p2p-dev-wlan0` only (`p2p-dev-wlan1` is gone), and `wpa_supplicant` runs on `wlan0` alone.
+
 ## 20. Bluetooth LE keyboards and call volume
 
 **stone-ut** (`roadmap-hardware-2.md` item 13):
