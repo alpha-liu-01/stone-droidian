@@ -313,7 +313,7 @@ Causes and changes (deployed; not yet tested with the earbuds):
   - keeps SCO up by recording from the headset's hands-free source, so PulseAudio acquires the transport and ofono connects SCO;
   - after the call, puts the card back on its previous profile, and gives the default sink back to the Bluetooth sink that had it before the call, moving streams along.
   
-  Calls are narrowband (CVSD): PulseAudio 14's ofono agent offers no mSBC. Droidian's ofono has no `org.nemomobile.ofono.bluetooth.CallVolume`, so `call_volume.py` can't set the headset's call volume.
+  Calls are narrowband (CVSD): PulseAudio 14's ofono agent offers no mSBC. Droidian's ofono has no `org.nemomobile.ofono.bluetooth.CallVolume`, so `call_volume.py` can't set the headset's call volume. (Corrected in item 20: it has it while a headset is connected, and it works.)
 - **Reconnect (3, case 2).** `stone-bt-autoconnect.service` and `bt-autoconnect.py` from the carryover. On power-on, they connect the devices that were connected at power-off, or else the last one used: paired, trusted devices with an audio profile.
 
 **Second user test (2026-12-13).**
@@ -333,7 +333,7 @@ After installing the patched module (23:53), the hands-free profile stayed avail
 
 Open for Bluetooth:
 - Calls are narrowband (CVSD): PulseAudio 14's ofono agent offers no mSBC.
-- The call volume slider doesn't reach the headset (no `org.nemomobile.ofono.bluetooth.CallVolume` in Droidian's ofono); the earbuds' buttons do.
+- The call volume slider doesn't reach the headset (no `org.nemomobile.ofono.bluetooth.CallVolume` in Droidian's ofono); the earbuds' buttons do. **Corrected in item 20:** the interface exists while a headset is connected, and the volume keys set the headset's gain during calls.
 - The first-ever connection of a new headset starts at 100% (`module-device-restore` has nothing stored yet).
 - Not yet in the image: the +stone1 packages (`rootfs/build.sh` still installs Droidian's builds).
 
@@ -824,6 +824,20 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 **Survey:** `/dev/uhid` is `uhid:android_uhid` 0660. Droidian's ofono has no `org.nemomobile.ofono.bluetooth.CallVolume` (item 7).
 
 **Steps:** pair an LE keyboard and type; carry the uhid rule if needed. Call volume needs another route to `+VGS` (ofono's handsfree audio API or PulseAudio's HFP volume).
+
+**LE keyboard (2026-12-14):**
+- The keyboard (`BT5.0_3`) connected but typed nothing, as on UT before its fix. bluetoothd logged "input-hog profile accept failed".
+- `/dev/uhid` was `uhid:android_uhid` 0660, from Droidian's `70-droidian.rules` (Android's `ueventd.rc`), and `bluetooth.service` bounds bluetoothd to `CAP_NET_ADMIN` and `CAP_NET_BIND_SERVICE`.
+- Fix: `etc/udev/rules.d/71-stone-uhid.rules`, stone-ut's: root owns `/dev/uhid`, Android's group keeps its access.
+- After applying it to the existing node and reconnecting, the keyboard got its four input devices (Keyboard, Consumer Control, Mouse, System Control). The user confirmed it types.
+
+**Headset call volume (2026-12-14):**
+- The survey (and item 7) were wrong. `org.nemomobile.ofono.bluetooth.CallVolume` is in this ofono (`sailfish_bt`, built in), but it appears on the modem only while a hands-free headset is connected. Its only method is `SetProperty`, plus a `PropertyChanged` signal.
+- With the earbuds connected, `SetProperty SpeakerVolume` 7 and 9 went out as `+VGS:7` and `+VGS:9` (btmon).
+- `call_volume.py` and `call-audio-router.py` (item 7) already set it during a call on the Bluetooth port: the phone-role volume maps linearly to 0–15.
+- Call test: the user's volume keys changed the call volume in the earbuds. The router logged 56 %, 76 %, 96 % and back, giving gains 8, 11, 14, 11, 8, 5. btmon showed `+VGS:2` to `+VGS:14` for each step.
+- **Not done:** the phone does not follow volume changes made on the headset (`AT+VGS` from it; ofono's `PropertyChanged`). The user's earbuds have no volume controls to test it with.
+- **Seen after hang-up:** the router released SCO, reopened `source.fake.sco` for about half a second, then released it again. It looks harmless; not traced.
 
 ## 21. NFC: hide it on this SKU
 

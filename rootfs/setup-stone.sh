@@ -23,7 +23,7 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/udisks2/mount_options.conf \
          /usr/lib/stone /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
          /usr/share/stone /etc/systemd/user/pulseaudio.service.d /etc/udev/rules.d/71-stone-pulseaudio.rules \
-         /etc/udev/rules.d/71-stone-bluetooth.rules \
+         /etc/udev/rules.d/71-stone-bluetooth.rules /etc/udev/rules.d/71-stone-uhid.rules \
          /usr/share/glib-2.0/schemas/20_stone_mobile_power_saver.gschema.override \
          /etc/systemd/system/ModemManager.service.d /etc/systemd/system/phosh.service.d \
          /etc/systemd/user/stone-call-audio.service /etc/systemd/user/stone-bt-volume.service \
