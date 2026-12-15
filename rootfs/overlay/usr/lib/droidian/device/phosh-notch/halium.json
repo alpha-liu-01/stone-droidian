@@ -1,0 +1,14 @@
+{
+  "name": "Xiaomi Redmi Note 12 5G",
+  "x-res": 1080,
+  "y-res": 2400,
+  "width": 70,
+  "height": 154,
+  "border-radius": 102,
+  "cutouts": [
+    {
+      "name": "camera",
+      "path": "M 515 52 A 25 25 0 1 0 565 52 A 25 25 0 1 0 515 52 Z"
+    }
+  ]
+}

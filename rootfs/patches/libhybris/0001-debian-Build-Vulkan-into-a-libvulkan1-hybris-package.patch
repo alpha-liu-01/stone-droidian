@@ -1,0 +1,119 @@
+From 38021138a2b469e9ab3ea8ba43b04e9a1c58bb98 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 21:54:58 -0500
+Subject: [PATCH 1/2] debian: Build Vulkan into a libvulkan1-hybris package
+
+configure builds hybris/vulkan only when vulkan/vulkan.h is present, and
+nothing build-depended on libvulkan-dev, so the packages had no Vulkan.
+Build-depend on it, and ship libvulkan.so.1, its platform common library
+and the wayland and null plugins in libvulkan1-hybris, which takes the
+place of the Khronos loader (libvulkan1): the library wraps Android's own
+Vulkan loader, which uses the same slot of every Vulkan object for its
+dispatch table as the Khronos loader, so it cannot be a driver under it.
+The other packages keep Droidian's version; libvulkan1-hybris gets
++stone1.
+---
+ debian/changelog                 |  7 +++++++
+ debian/control                   | 16 ++++++++++++++++
+ debian/libvulkan1-hybris.install |  3 +++
+ debian/not-installed             |  3 +++
+ debian/rules                     | 10 ++++++++++
+ 5 files changed, 39 insertions(+)
+ create mode 100644 debian/libvulkan1-hybris.install
+
+diff --git a/debian/changelog b/debian/changelog
+index eabfe19..2ee572f 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,10 @@
++libhybris (0.0.5.53-1+droidian1+git20251214160434.9cfe3f5.next.libhybris.101) unstable; urgency=medium
++
++  * Build the Vulkan library (libvulkan-dev at build time) into a new
++    package, libvulkan1-hybris (stone-droidian).
++
++ -- stone-droidian <stone@localhost>  Mon, 14 Dec 2026 22:30:00 -0500
++
+ libhybris (0.1.0+git20200424-5) unstable; urgency=medium
+ 
+   * Rebuild
+diff --git a/debian/control b/debian/control
+index 36dab8f..d5e4a11 100644
+--- a/debian/control
++++ b/debian/control
+@@ -2,6 +2,7 @@ Source: libhybris
+ Priority: optional
+ Maintainer: Halium Developers <admin@halium.org>
+ Build-Depends: android-headers-30,
++               libvulkan-dev,
+                debhelper (>= 12),
+                libwayland-dev,
+                libwayland-egl-backend-dev,
+@@ -175,3 +176,18 @@ Description: libhybris extension for the org.freedesktop.Platform.GL runtime
+  This allows usage of libhybris inside flatpaks as well. Note that installing
+  this package won't enable the extension automatically.
+  Check the flatpak-hybris package for more details.
++
++Package: libvulkan1-hybris
++Architecture: arm64 armhf
++Depends: ${misc:Depends},
++         ${shlibs:Depends}
++Provides: libvulkan1 (= 1.4.309.0-1)
++Conflicts: libvulkan1
++Replaces: libvulkan1
++Description: Vulkan through the Android GPU driver, as the system Vulkan library
++ libhybris' libvulkan.so.1, which wraps the Android system's Vulkan loader
++ and the vendor's driver, with its Wayland and null window-system plugins.
++ It takes the place of the Khronos loader (libvulkan1): libhybris' library
++ relies on Android's loader for the window system, and both loaders keep
++ their dispatch table in the same place of every Vulkan object, so it
++ cannot sit under the Khronos loader as a driver.
+diff --git a/debian/libvulkan1-hybris.install b/debian/libvulkan1-hybris.install
+new file mode 100644
+index 0000000..7b605b5
+--- /dev/null
++++ b/debian/libvulkan1-hybris.install
+@@ -0,0 +1,3 @@
++usr/lib/*/libvulkan.so.1*
++usr/lib/*/libhybris-vulkanplatformcommon.so.*
++usr/lib/*/libhybris/vulkanplatform_*.so
+diff --git a/debian/not-installed b/debian/not-installed
+index 3825e1d..b870f35 100644
+--- a/debian/not-installed
++++ b/debian/not-installed
+@@ -17,3 +17,6 @@
+ /usr/lib/*/libGLESv2.so*
+ /usr/lib/*/libGLESv1_CM.so*
+ /usr/lib/*/libOpenCL.so*
++
++# libvulkan.so for building against: libvulkan-dev (the Khronos loader's)
++/usr/lib/*/libvulkan.so
+diff --git a/debian/rules b/debian/rules
+index 806d840..8f379b8 100755
+--- a/debian/rules
++++ b/debian/rules
+@@ -89,6 +89,10 @@ override_dh_auto_configure:
+ override_dh_install:
+ 	dh_install -O--sourcedirectory=hybris
+ 
++	# The Vulkan library and its plugins belong to libvulkan1-hybris only
++	rm -f $(CURDIR)/debian/$(PKG_driver)/$(libdir)/libhybris-vulkanplatformcommon.so.* \
++		$(CURDIR)/debian/$(PKG_driver)/$(libdir)/libhybris/vulkanplatform_*.so
++
+ 	# Create the flatpak extension
+ 	mkdir -p $(CURDIR)/debian/flatpak-extension-gl-hybris/$(FLATPAK_EXTENSION_TARGET)/$(FLATPAK_LIBDIR)
+ 	for pkg in $(PKG_driver) libhybris-common1 libhardware2; do \
+@@ -103,5 +107,11 @@ override_dh_install:
+ override_dh_shlibdeps:
+ 	dh_shlibdeps -l"$(CURDIR)/debian/$(PKG_driver)/$(PKG_libdir)"
+ 
++override_dh_gencontrol:
++	dh_gencontrol -Nlibvulkan1-hybris
++	# Our version for the one package we add; the others keep Droidian's,
++	# so libvulkan1-hybris depends on the libhybris already installed
++	dh_gencontrol -plibvulkan1-hybris -- -v$(DEB_VERSION)+stone1
++
+ %:
+ 	dh $@ --with autoreconf --sourcedirectory=hybris
+-- 
+2.53.0
+

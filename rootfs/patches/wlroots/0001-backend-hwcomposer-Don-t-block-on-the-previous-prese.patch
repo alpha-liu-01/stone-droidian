@@ -1,0 +1,48 @@
+From db357f17c6256c480d2f0235b38ffb86485c472c Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 20:57:32 -0500
+Subject: [PATCH] backend/hwcomposer: Don't block on the previous present fence
+
+hwcomposer2_present() presented frame N, then waited without a timeout
+for frame N-1's present fence. Qualcomm's composer signals it only when
+that frame is replaced on screen, so every frame cost an extra vsync:
+on a 120 Hz panel (Redmi Note 12 5G) the compositor and every GL client
+stayed below 60 fps (a GTK 4 test window: 45 fps).
+
+Close the previous fence without waiting. The present fence is still
+handed to the client target buffer (HWCNativeBufferSetFence), and the
+EGL platform waits on it before it reuses that buffer, so rendering
+cannot run ahead of the display. With the wait gone the test window
+rendered 90 fps at 120 Hz (114 with the GPU governor scaled), and 55-57
+fps at 60 Hz. Mir's Android platform had the same wait.
+---
+ backend/hwcomposer/hwcomposer2.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/backend/hwcomposer/hwcomposer2.c b/backend/hwcomposer/hwcomposer2.c
+index 2d6214b..3f49533 100644
+--- a/backend/hwcomposer/hwcomposer2.c
++++ b/backend/hwcomposer/hwcomposer2.c
+@@ -207,10 +207,16 @@ static void hwcomposer2_present(void *user_data, struct ANativeWindow *window,
+ 	int present_fence = -1;
+ 	hwc2_compat_display_present(hwc_display, &present_fence);
+ 
+-	if (hwc2_output->hwc2_last_present_fence != -1) {
+-		sync_wait(hwc2_output->hwc2_last_present_fence, -1);
++	/*
++	 * Don't wait for the previous frame's present fence. With Qualcomm's
++	 * composer it signals only when that frame leaves the screen, so the
++	 * wait cost a whole extra vsync per frame: phoc and every GL client
++	 * stayed below 60 fps on a 120 Hz panel. Back pressure still comes
++	 * from the present fence handed to the client target buffer below,
++	 * which the EGL platform waits on before reusing that buffer.
++	 */
++	if (hwc2_output->hwc2_last_present_fence != -1)
+ 		close(hwc2_output->hwc2_last_present_fence);
+-	}
+ 
+ 	hwc2_output->hwc2_last_present_fence = present_fence != -1 ? dup(present_fence) : -1;
+ 
+-- 
+2.53.0
+

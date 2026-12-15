@@ -1,0 +1,81 @@
+From 5b3bade71f9069f6a4b37af27cdcff51e0fe4f52 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:13:21 -0500
+Subject: [PATCH] render: Draw surfaces that declare themselves opaque without
+ blending
+
+A surface whose opaque region covers all of it was still blended by the
+alpha of its buffer. Buffers that come through libhybris' android_wlegl
+are always sampled with an alpha channel (libhybris reports BGRA_8888 as
+RGBA and every other format as external), so a client could not get an
+opaque surface without writing alpha 1 into every pixel.
+
+Draw such a surface with WLR_RENDER_BLEND_MODE_NONE when nothing fades it
+(alpha 1). Xwayland marks opaque (depth-24) X11 windows this way, which
+lets it hand an X11 program's own buffer to the compositor (a Present flip)
+instead of copying it into an opaque one.
+---
+ src/render.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/src/render.c b/src/render.c
+index 9c4a2e9..9b2afd9 100644
+--- a/src/render.c
++++ b/src/render.c
+@@ -138,6 +138,7 @@ render_texture (PhocOutput               *output,
+                 const struct wlr_box     *clip_box,
+                 enum wl_output_transform  surface_transform,
+                 float                     alpha,
++                enum wlr_render_blend_mode blend_mode,
+                 PhocRenderContext        *ctx)
+ {
+   pixman_region32_t damage;
+@@ -162,6 +163,7 @@ render_texture (PhocOutput               *output,
+       .alpha = &alpha,
+       .clip = &damage,
+       .filter_mode = phoc_output_get_texture_filter_mode (ctx->output),
++      .blend_mode = blend_mode,
+     });
+ 
+  buffer_damage_finish:
+@@ -180,6 +182,7 @@ render_surface_iterator (PhocOutput         *output,
+   struct wlr_output *wlr_output = output->wlr_output;
+   float alpha = ctx->alpha;
+   const struct wlr_alpha_modifier_surface_v1_state *alpha_modifier_state;
++  enum wlr_render_blend_mode blend_mode = WLR_RENDER_BLEND_MODE_PREMULTIPLIED;
+ 
+   struct wlr_texture *texture = wlr_surface_get_texture (surface);
+   if (!texture)
+@@ -200,6 +203,21 @@ render_surface_iterator (PhocOutput         *output,
+   if (alpha_modifier_state)
+     alpha *= (float)alpha_modifier_state->multiplier;
+ 
++  /* A surface whose opaque region covers all of it is drawn without
++   * blending, whatever alpha its buffer holds: the client has declared that
++   * alpha meaningless. Xwayland marks opaque (depth-24) X11 windows this way,
++   * and buffers that come through android_wlegl are always sampled with an
++   * alpha channel, so this is what keeps a flipped X11 buffer opaque. Only
++   * when nothing fades the surface. */
++  if (alpha == 1.0f) {
++    pixman_box32_t whole = {
++      0, 0, surface->current.width, surface->current.height
++    };
++
++    if (pixman_region32_contains_rectangle (&surface->opaque_region, &whole) == PIXMAN_REGION_IN)
++      blend_mode = WLR_RENDER_BLEND_MODE_NONE;
++  }
++
+   render_texture (output,
+                   texture,
+                   &src_box,
+@@ -207,6 +225,7 @@ render_surface_iterator (PhocOutput         *output,
+                   &clip_box,
+                   surface->current.transform,
+                   alpha,
++                  blend_mode,
+                   ctx);
+ 
+   wlr_presentation_surface_scanned_out_on_output (surface, wlr_output);
+-- 
+2.53.0
+

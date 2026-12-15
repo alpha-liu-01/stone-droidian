@@ -1,0 +1,26 @@
+mesa-vulkan-turnip-kgsl: Mesa's Turnip Vulkan driver for Adreno, built for
+Qualcomm's KGSL kernel driver (/dev/kgsl-3d0), as a Vulkan driver under
+Debian's loader (docs/roadmap-05-hardware.md item 26).
+
+Source: Mesa tag mesa-26.3.1 (commit fec8830e9c94b1d67f3d8469467d5529fb2978cd)
+with patches/*.patch, the patches of the user's Dolphin port (dolphin-ut,
+ut/mesa/patches), among them 0000: present through libhybris' android_wlegl
+gralloc buffers, since phoc's hwcomposer backend has no linux-dmabuf.
+wayland-protocols 1.50 (sha256 4460c20c...a48a5) is built into a private
+prefix during the build (Mesa 26.3 needs 1.49, Droidian has 1.44); only its
+XML is used, nothing of it ships.
+
+Build (on the phone): prepare.sh assembles mesa-src/ from a Mesa checkout at
+that commit, applies the patches, adds debian/ and the wayland-protocols
+tarball; then dpkg-buildpackage -b in it.
+
+X11 (26.3.1-1~stone2, docs/roadmap-05-hardware.md item 27): built with
+-Dplatforms=wayland,x11, plus UTDeck's patches 0009, 0011, 0013 and 0017
+(tools/mesa-build/patches-26.3; 0017 adapted to stand without UTDeck's 0012)
+and our 0019 (the pseudo-drm platform without zink, so that the X11
+swapchain has DRI3). It presents to Xwayland through DRI3, which needs
+the hybris glamor of rootfs/patches/xwayland.
+
+The driver and its manifest have their own names (libvulkan_turnip_kgsl.so,
+turnip_kgsl_icd.aarch64.json), so they do not clash with Debian's
+mesa-vulkan-drivers (Turnip for the mainline msm driver).

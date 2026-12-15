@@ -1,0 +1,126 @@
+From: UTDeck
+Subject: [PATCH] vulkan/wsi: dma-buf (DRM) images in pseudo-drm builds too
+
+UTDeck: docs/ut-deck/x11-with-the-gpu.md.
+
+Generated-by: LLM
+diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
+index 92098d9da3b..4d01d791171 100644
+--- a/src/vulkan/wsi/meson.build
++++ b/src/vulkan/wsi/meson.build
+@@ -5,8 +5,10 @@ files_vulkan_wsi = files('wsi_common.c')
+ links_vulkan_wsi = []
+ platform_deps = []
+ 
+-if dep_libdrm.found()
++c_args_vulkan_wsi = []
++if dep_libdrm.found() or with_dri_platform == 'pseudo-drm'
+   files_vulkan_wsi += files('wsi_common_drm.c')
++  c_args_vulkan_wsi += '-DHAVE_WSI_DRM_IMAGES'
+ endif
+ 
+ if with_platform_x11
+@@ -60,6 +62,7 @@ libvulkan_wsi = static_library(
+   'vulkan_wsi',
+   [files_vulkan_wsi, wsi_entrypoints],
+   include_directories : [inc_include, inc_src],
++  c_args : c_args_vulkan_wsi,
+   dependencies : [
+     vulkan_wsi_deps, dep_libdrm, dep_libudev, idep_vulkan_util_headers,
+     idep_vulkan_runtime_headers, idep_xmlconfig, idep_mesautil, platform_deps,
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 0f629fd2904..19091957b9e 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -408,7 +408,7 @@ get_blit_type(const struct wsi_device *wsi,
+       return wsi_cpu_image_needs_buffer_blit(wsi, cpu_params) ?
+          WSI_SWAPCHAIN_BUFFER_BLIT : WSI_SWAPCHAIN_NO_BLIT;
+    }
+-#ifdef HAVE_LIBDRM
++#ifdef HAVE_WSI_DRM_IMAGES
+    case WSI_IMAGE_TYPE_DRM: {
+       const struct wsi_drm_image_params *drm_params =
+          container_of(params, const struct wsi_drm_image_params, base);
+@@ -458,7 +458,7 @@ configure_image(const struct wsi_swapchain *chain,
+          container_of(params, const struct wsi_cpu_image_params, base);
+       return wsi_configure_cpu_image(chain, pCreateInfo, cpu_params, info);
+    }
+-#ifdef HAVE_LIBDRM
++#ifdef HAVE_WSI_DRM_IMAGES
+    case WSI_IMAGE_TYPE_DRM: {
+       const struct wsi_drm_image_params *drm_params =
+          container_of(params, const struct wsi_drm_image_params, base);
+diff --git a/src/vulkan/wsi/wsi_common_drm.c b/src/vulkan/wsi/wsi_common_drm.c
+index dbf65b2d423..a0e6518d19e 100644
+--- a/src/vulkan/wsi/wsi_common_drm.c
++++ b/src/vulkan/wsi/wsi_common_drm.c
+@@ -42,7 +42,22 @@
+ #include <unistd.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++#ifdef HAVE_LIBDRM
+ #include <xf86drm.h>
++#else
++#include <sys/ioctl.h>
++
++static int
++drmIoctl(int fd, unsigned long request, void *arg)
++{
++   int ret;
++
++   do {
++      ret = ioctl(fd, request, arg);
++   } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
++   return ret;
++}
++#endif
+ 
+ static VkResult
+ wsi_dma_buf_export_sync_file(int dma_buf_fd, int *sync_file_fd)
+@@ -501,6 +516,9 @@ done:
+ bool
+ wsi_common_drm_devices_equal(int fd_a, int fd_b)
+ {
++#ifndef HAVE_LIBDRM
++   return false;
++#else
+    drmDevicePtr device_a, device_b;
+    int ret;
+ 
+@@ -520,11 +538,15 @@ wsi_common_drm_devices_equal(int fd_a, int fd_b)
+    drmFreeDevice(&device_b);
+ 
+    return result;
++#endif
+ }
+ 
+ bool
+ wsi_device_matches_drm_fd(VkPhysicalDevice physicalDevice, int drm_fd)
+ {
++#ifndef HAVE_LIBDRM
++   return false;
++#else
+    VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
+    const struct wsi_device *wsi = pdevice->wsi_device;
+ 
+@@ -549,6 +571,7 @@ wsi_device_matches_drm_fd(VkPhysicalDevice physicalDevice, int drm_fd)
+    drmFreeDevice(&fd_device);
+ 
+    return match;
++#endif
+ }
+ 
+ static uint32_t
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 6e28ebf1a3e..488c9da1f92 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -479,7 +479,7 @@ wsi_swapchain_present_timing_update_refresh_rate(struct wsi_swapchain *chain,
+                                                  uint64_t refresh_duration, uint64_t refresh_interval,
+                                                  int minimum_delta_for_update);
+ 
+-#ifdef HAVE_LIBDRM
++#ifdef HAVE_WSI_DRM_IMAGES
+ VkResult
+ wsi_prepare_signal_dma_buf_from_semaphore(struct wsi_swapchain *chain,
+                                           const struct wsi_image *image);

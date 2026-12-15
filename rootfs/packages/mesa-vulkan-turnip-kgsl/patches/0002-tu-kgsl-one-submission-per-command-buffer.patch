@@ -1,0 +1,164 @@
+UTDeck: tu/kgsl: one KGSL submission per command buffer.
+
+Each command buffer of a vkQueueSubmit goes to KGSL as its own submission, as the vendor driver does.
+KGSL's hang detection (dispatch/drawobj_timeout, 2 s by default) restarts its timer whenever a
+submission retires; on the Adreno 619 (stone) several long command buffers merged into one submission
+ran past it (GPU timeouts, a frozen Lomiri). Stage 6.3 measured it on the Adreno 750 as well: in Stray
+it adds about 5 submissions a frame (13.5 against 8.7) and costs no measurable frame rate, so it stays on
+for every GPU. UTDECK_KGSL_SPLIT=0 turns it off (for tests), 1 or unset keeps it on.
+Rebased onto Mesa 26.3.1: 26.3 reworked the submit (one profiling object, a failed submission handled in place); the split keeps both.
+
+diff --git a/src/freedreno/vulkan/tu_knl_kgsl.cc b/src/freedreno/vulkan/tu_knl_kgsl.cc
+index 4475723a5e3..ca9a882a3a8 100644
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -7,6 +7,7 @@
+ #include <fcntl.h>
+ #include <linux/dma-heap.h>
+ #include <poll.h>
++#include <stdlib.h>
+ #include <stdint.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+@@ -1388,6 +1389,10 @@ const struct vk_sync_type vk_kgsl_sync_type = {
+ 
+ struct tu_kgsl_queue_submit {
+    struct util_dynarray commands;
++   /* Index one past the last command of each submit_add_entries call: one command buffer's
++    * stream, or one small extra stream. kgsl_queue_submit sends each as its own submission.
++    */
++   struct util_dynarray group_ends;
+    struct util_dynarray ranges;
+    struct util_dynarray bind_cmds;
+    struct tu_sparse_vma *cur_vma;
+@@ -1409,11 +1414,28 @@ kgsl_submit_finish(struct tu_device *device,
+       static_cast<struct tu_kgsl_queue_submit *>(_submit);
+ 
+    util_dynarray_fini(&submit->commands);
++   util_dynarray_fini(&submit->group_ends);
+    util_dynarray_fini(&submit->ranges);
+    util_dynarray_fini(&submit->bind_cmds);
+    vk_free(&device->vk.alloc, submit);
+ }
+ 
++/* UTDeck: whether each command buffer goes to KGSL as a submission of its own (see kgsl_queue_submit).
++ * Made for the Adreno 619 (stone), whose long command buffers, merged into one submission, ran past
++ * KGSL's 2 s hang detection. On for every GPU: on the Adreno 750 it costs no measurable frame rate
++ * (Stray, stage 6.3). UTDECK_KGSL_SPLIT=0 turns it off, for tests.
++ */
++static bool
++kgsl_split_submissions(void)
++{
++   static int split = -1; /* -1: not read yet */
++   if (split < 0) {
++      const char *v = getenv("UTDECK_KGSL_SPLIT");
++      split = !(v && v[0] == '0' && !v[1]);
++   }
++   return split;
++}
++
+ static void
+ kgsl_submit_add_entries(struct tu_device *device, void *_submit,
+                         struct tu_cs_entry *entries, unsigned num_entries)
+@@ -1433,6 +1455,9 @@ kgsl_submit_add_entries(struct tu_device *device, void *_submit,
+          .id = entries[i].bo->gem_handle,
+       };
+    }
++
++   uint32_t end = util_dynarray_num_elements(&submit->commands, struct kgsl_command_object);
++   util_dynarray_append_typed(&submit->group_ends, uint32_t, end);
+ }
+ 
+ static void
+@@ -1670,37 +1695,68 @@ kgsl_queue_submit(struct tu_queue *queue, void *_submit,
+    uint64_t gpu_offset = 0;
+ 
+    if (submit->bind_cmds.size == 0) {
+-      struct kgsl_gpu_command req = {
+-         .flags = KGSL_CMDBATCH_SUBMIT_IB_LIST,
+-         .cmdlist = reinterpret_cast<uintptr_t>(submit->commands.data),
+-         .cmdsize = sizeof(struct kgsl_command_object),
+-         .numcmds = util_dynarray_num_elements(&submit->commands,
+-                                               struct kgsl_command_object),
+-         .synclist = reinterpret_cast<uintptr_t>(&sync),
+-         .syncsize = sizeof(sync),
+-         .numsyncs = has_sync != 0 ? 1 : 0,
+-         .context_id = queue->msm_queue_id,
+-      };
++      /* Send each command buffer (each submit_add_entries call) as its own KGSL submission, as
++       * the vendor driver does. KGSL's hang detection (dispatch/drawobj_timeout, 2 s by default)
++       * restarts its timer whenever a submission retires, so several long command buffers in one
++       * vkQueueSubmit must not be merged into one submission that runs past the limit. All go to
++       * the same context, so their order is kept. The wait goes on the first submission; the
++       * profiling object and the timestamp the fences follow go on the last.
++       */
++      const struct kgsl_command_object *all =
++         (const struct kgsl_command_object *) submit->commands.data;
++      const uint32_t total = util_dynarray_num_elements(&submit->commands,
++                                                        struct kgsl_command_object);
++      /* Without the split, one group: every command of this vkQueueSubmit in one submission. */
++      const uint32_t ngroups = kgsl_split_submissions() ?
++         util_dynarray_num_elements(&submit->group_ends, uint32_t) : 0;
++      uint32_t start = 0;
++      int error = 0;
++      ret = 0;
++
++      for (uint32_t g = 0; g < MAX2(ngroups, 1u) && start < total; g++) {
++         uint32_t end = (g + 1 >= ngroups) ? total :
++            *util_dynarray_element(&submit->group_ends, uint32_t, g);
++         if (end <= start)
++            continue;
++         const bool first = start == 0, last = end == total;
+ 
+-      if (profiling_buffer) {
+-         req.flags |= KGSL_CMDBATCH_PROFILING;
+-         req.objlist = reinterpret_cast<uintptr_t>(&profile_obj);
+-         req.objsize = sizeof(profile_obj);
+-         req.numobjs = 1;
+-      }
++         struct kgsl_gpu_command req = {
++            .flags = KGSL_CMDBATCH_SUBMIT_IB_LIST,
++            .cmdlist = reinterpret_cast<uintptr_t>(all + start),
++            .cmdsize = sizeof(struct kgsl_command_object),
++            .numcmds = end - start,
++            .synclist = reinterpret_cast<uintptr_t>(&sync),
++            .syncsize = sizeof(sync),
++            .numsyncs = (first && has_sync) ? 1 : 0,
++            .context_id = queue->msm_queue_id,
++         };
+ 
+-      ret = safe_ioctl(queue->device->physical_device->local_fd,
+-                       IOCTL_KGSL_GPU_COMMAND, &req);
++         if (last && profiling_buffer) {
++            req.flags |= KGSL_CMDBATCH_PROFILING;
++            req.objlist = reinterpret_cast<uintptr_t>(&profile_obj);
++            req.objsize = sizeof(profile_obj);
++            req.numobjs = 1;
++         }
++
++         ret = safe_ioctl(queue->device->physical_device->local_fd,
++                          IOCTL_KGSL_GPU_COMMAND, &req);
++
++         error = errno;
++         /* EPROTO - Device faulted since the last check. */
++         if (last)
++            profiling_submitted = profiling_buffer && (ret == 0 || error == EPROTO);
++         if (ret)
++            break;
++
++         timestamp = req.timestamp;
++         start = end;
++      }
+ 
+-      const int error = errno;
+-      /* EPROTO - Device faulted since the last check. */
+-      profiling_submitted = profiling_buffer && (ret == 0 || error == EPROTO);
+       if (ret) {
+          kgsl_syncobj_destroy(&wait_sync);
+          result = vk_device_set_lost(&queue->device->vk, "submit failed: %s\n", strerror(error));
+          goto fail_submit;
+       }
+-      timestamp = req.timestamp;
+    } else {
+       /* kgsl doesn't support multiple bind commands at once */
+       uint32_t i = 0;

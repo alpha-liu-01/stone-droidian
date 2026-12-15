@@ -1,0 +1,65 @@
+From cc99c8cf5e6032e25866f34210f2fa10553baeed Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 21:59:43 -0500
+Subject: [PATCH 2/2] vulkan: Export X11 surface entry points that report no
+ X11
+
+There is no X11 platform, so libvulkan.so.1 did not export
+vkCreateXlibSurfaceKHR and friends. Programs linked with immediate
+binding fail to load when a symbol they import is missing: as the system
+libvulkan.so.1 (libvulkan1-hybris), GTK 4's libgtk-4.so.1 (BIND_NOW,
+imports vkCreateXlibSurfaceKHR) would have stopped every GTK 4 app.
+
+Export the Xlib and XCB surface creation and presentation support
+functions, returning VK_ERROR_EXTENSION_NOT_PRESENT and VK_FALSE, as a
+driver without those extensions would.
+---
+ hybris/vulkan/vulkan.c | 32 ++++++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/hybris/vulkan/vulkan.c b/hybris/vulkan/vulkan.c
+index 915ece6..f5d7ba7 100644
+--- a/hybris/vulkan/vulkan.c
++++ b/hybris/vulkan/vulkan.c
+@@ -105,6 +105,38 @@ VkResult vkEnumerateInstanceExtensionProperties(const char* pLayerName, uint32_t
+ }
+ 
+ #ifdef WANT_WAYLAND
++/*
++ * X11 surfaces: there is no X11 platform, but programs linked with
++ * immediate binding (GTK 4's libgtk-4.so.1 imports vkCreateXlibSurfaceKHR)
++ * fail to load if libvulkan.so.1 does not export the functions they
++ * import. Export them and report the extension as missing, as a driver
++ * without VK_KHR_xlib_surface / VK_KHR_xcb_surface would. The X11 types
++ * are kept opaque so that no X11 headers are needed.
++ */
++VkResult vkCreateXlibSurfaceKHR(VkInstance instance, const void *pCreateInfo,
++        const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface)
++{
++    return VK_ERROR_EXTENSION_NOT_PRESENT;
++}
++
++VkBool32 vkGetPhysicalDeviceXlibPresentationSupportKHR(VkPhysicalDevice physicalDevice,
++        uint32_t queueFamilyIndex, void *dpy, unsigned long visualID)
++{
++    return VK_FALSE;
++}
++
++VkResult vkCreateXcbSurfaceKHR(VkInstance instance, const void *pCreateInfo,
++        const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface)
++{
++    return VK_ERROR_EXTENSION_NOT_PRESENT;
++}
++
++VkBool32 vkGetPhysicalDeviceXcbPresentationSupportKHR(VkPhysicalDevice physicalDevice,
++        uint32_t queueFamilyIndex, void *connection, uint32_t visual_id)
++{
++    return VK_FALSE;
++}
++
+ VkResult vkCreateWaylandSurfaceKHR(VkInstance instance,
+         const VkWaylandSurfaceCreateInfoKHR* pCreateInfo,
+         const VkAllocationCallbacks* pAllocator,
+-- 
+2.53.0
+

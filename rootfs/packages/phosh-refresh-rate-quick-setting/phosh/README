@@ -1,0 +1,8 @@
+quick-setting.h, status-icon.h and status-page.h are phosh's own headers,
+copied unchanged from Droidian's phosh at commit cf38ab59 ("shell: Blank the
+screen instead of using a fader for calls", upstream 0.49.0 plus that
+commit), the phosh this image runs (0.49.0+git20250824213429.cf38ab5).
+phosh-dev ships only phosh-plugin.h; phosh's in-tree quick-setting plugins
+use these internal headers, and the phosh binary exports their functions.
+Copy them again from the phosh of a new version before rebuilding.
+SPDX-License-Identifier: GPL-3.0-or-later

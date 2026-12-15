@@ -1,0 +1,29 @@
+mesa-vulkan-turnip-kgsl (26.3.1-1~stone3) unstable; urgency=medium
+
+  * UTDeck's patches 0012 (the Wayland swapchain draws straight into the
+    compositor's android_wlegl gralloc buffers instead of copying into them;
+    UTDECK_WLEGL_DIRECT=0 keeps the copy) and 0018 (buffers as tall as the
+    driver's linear layout needs). 0017 is now UTDeck's own, as 0012 brings
+    the fields it uses.
+
+ -- stone-droidian <stone@localhost>  Mon, 14 Dec 2026 23:50:00 -0500
+
+mesa-vulkan-turnip-kgsl (26.3.1-1~stone2) unstable; urgency=medium
+
+  * The X11 platform (VK_KHR_xcb_surface, VK_KHR_xlib_surface), with
+    UTDeck's patches 0009 (wait for each frame under Xwayland on KGSL),
+    0011 (dma-buf images in pseudo-drm builds), 0013 (a swapchain smaller
+    than its window on Xwayland) and 0017 (linear images with the gralloc
+    row pitch on Xwayland; adapted, see the patch), and 0019: the
+    pseudo-drm platform for a Turnip on KGSL without zink, so that the X11
+    swapchain is built with DRI3 and Present.
+
+ -- stone-droidian <stone@localhost>  Mon, 14 Dec 2026 23:30:00 -0500
+
+mesa-vulkan-turnip-kgsl (26.3.1-1~stone1) unstable; urgency=medium
+
+  * Mesa 26.3.1's Turnip for KGSL, with dolphin-ut's patches (android_wlegl
+    presentation for phoc, KGSL queue priority, one submission per command
+    buffer, RGBA-only wlegl formats, calibrated GPU timestamps).
+
+ -- stone-droidian <stone@localhost>  Mon, 14 Dec 2026 23:00:00 -0500

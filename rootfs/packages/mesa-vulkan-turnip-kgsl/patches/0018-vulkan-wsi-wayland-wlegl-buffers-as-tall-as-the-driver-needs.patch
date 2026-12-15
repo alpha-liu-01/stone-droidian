@@ -1,0 +1,162 @@
+From: UTDeck
+Subject: [PATCH] vulkan/wsi/wayland: android_wlegl: buffers as tall as the driver needs
+
+UTDeck: docs/ut-deck/graphics-paths.md, "Heights that are not a multiple of 4".
+
+Generated-by: LLM
+diff --git a/src/vulkan/wsi/wsi_common_wayland.c b/src/vulkan/wsi/wsi_common_wayland.c
+index 449a761d837..da798f90fdd 100644
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -217,6 +217,7 @@ struct wsi_wl_swapchain {
+    VkFormat vk_format;
+    enum wsi_wl_buffer_type buffer_type;
+    bool wlegl_direct;
++   uint32_t wlegl_rows;
+    uint32_t drm_format;
+    enum wl_shm_format shm_format;
+ 
+@@ -3736,11 +3737,12 @@ wsi_wl_wlegl_alloc(struct wsi_wl_swapchain *chain, struct wsi_wl_image *image,
+ 
+    struct wsi_wl_wlegl_alloc alloc = { .image = image };
+    image->wlegl_num_fds = 0;
++   const uint32_t rows = chain->wlegl_direct ? chain->wlegl_rows : chain->extent.height;
+ 
+    struct android_wlegl_server_buffer_handle *handle =
+       android_wlegl_get_server_buffer_handle(display->android_wlegl,
+                                              chain->extent.width,
+-                                             chain->extent.height,
++                                             rows,
+                                              hal_format,
+                                              0x300 /* GRALLOC_USAGE_HW_TEXTURE |
+                                                       GRALLOC_USAGE_HW_RENDER */);
+@@ -3755,7 +3757,7 @@ wsi_wl_wlegl_alloc(struct wsi_wl_swapchain *chain, struct wsi_wl_image *image,
+    const uint32_t cpp = vk_format_get_blocksize(chain->vk_format);
+    const uint64_t row_pitch = (uint64_t)alloc.stride * cpp;
+    if (!alloc.buffer || size < 0 || alloc.stride < (int32_t)chain->extent.width ||
+-       (uint64_t)size < row_pitch * chain->extent.height) {
++       (uint64_t)size < row_pitch * rows) {
+       if (alloc.buffer)
+          wl_buffer_destroy(alloc.buffer);
+       wsi_wl_wlegl_free_fds(image);
+@@ -3859,9 +3861,70 @@ wsi_wl_create_wlegl_direct_image_mem(const struct wsi_swapchain *chain,
+    return VK_SUCCESS;
+ }
+ 
++static uint32_t
++wsi_wl_wlegl_direct_rows(const struct wsi_device *wsi_device, VkDevice device,
++                         const VkSwapchainCreateInfoKHR *pCreateInfo,
++                         const VkAllocationCallbacks *pAllocator)
++{
++   const uint32_t cpp = vk_format_get_blocksize(pCreateInfo->imageFormat);
++   const VkSubresourceLayout plane = {
++      .rowPitch = (uint64_t)ALIGN_POT(pCreateInfo->imageExtent.width, 64) * cpp,
++   };
++   const VkImageDrmFormatModifierExplicitCreateInfoEXT explicit_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
++      .drmFormatModifier = DRM_FORMAT_MOD_LINEAR,
++      .drmFormatModifierPlaneCount = 1,
++      .pPlaneLayouts = &plane,
++   };
++   const VkExternalMemoryImageCreateInfo ext_info = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++      .pNext = &explicit_info,
++      .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   const VkImageCreateInfo create_info = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++      .pNext = &ext_info,
++      .flags = VK_IMAGE_CREATE_ALIAS_BIT,
++      .imageType = VK_IMAGE_TYPE_2D,
++      .format = pCreateInfo->imageFormat,
++      .extent = {
++         .width = pCreateInfo->imageExtent.width,
++         .height = pCreateInfo->imageExtent.height,
++         .depth = 1,
++      },
++      .mipLevels = 1,
++      .arrayLayers = 1,
++      .samples = VK_SAMPLE_COUNT_1_BIT,
++      .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++      .usage = pCreateInfo->imageUsage,
++      .sharingMode = pCreateInfo->imageSharingMode,
++      .queueFamilyIndexCount = pCreateInfo->queueFamilyIndexCount,
++      .pQueueFamilyIndices = pCreateInfo->pQueueFamilyIndices,
++      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++   };
++   VkImage image;
++   if (pCreateInfo->imageArrayLayers != 1 || !cpp ||
++       wsi_device->CreateImage(device, &create_info, pAllocator, &image) != VK_SUCCESS)
++      return 0;
++
++   VkSubresourceLayout layout = { 0 };
++   wsi_device->GetImageSubresourceLayout(device, image,
++                                         &(VkImageSubresource) {
++                                            .aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT,
++                                            .mipLevel = 0,
++                                            .arrayLayer = 0,
++                                         }, &layout);
++   wsi_device->DestroyImage(device, image, pAllocator);
++   if (layout.offset != 0 || layout.rowPitch != plane.rowPitch)
++      return 0;
++   return DIV_ROUND_UP(layout.size, layout.rowPitch);
++}
++
+ static bool
+-wsi_wl_wlegl_direct_supported(const struct wsi_device *wsi_device,
+-                              const VkSwapchainCreateInfoKHR *pCreateInfo)
++wsi_wl_wlegl_direct_supported(const struct wsi_device *wsi_device, VkDevice device,
++                              const VkSwapchainCreateInfoKHR *pCreateInfo,
++                              const VkAllocationCallbacks *pAllocator,
++                              uint32_t *rows_out)
+ {
+    if (!debug_get_bool_option("UTDECK_WLEGL_DIRECT", true)) {
+       mesa_logi("UTDECK_WLEGL_DIRECT=0: %ux%u: copying into the compositor's buffers",
+@@ -3904,13 +3967,31 @@ wsi_wl_wlegl_direct_supported(const struct wsi_device *wsi_device,
+               VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
+              props.imageFormatProperties.maxExtent.width >= pCreateInfo->imageExtent.width &&
+              props.imageFormatProperties.maxExtent.height >= pCreateInfo->imageExtent.height;
++   const uint32_t height = pCreateInfo->imageExtent.height;
++   const uint32_t rows = ok ? wsi_wl_wlegl_direct_rows(wsi_device, device, pCreateInfo, pAllocator) : 0;
+ 
+-   mesa_logi("UTDECK_WLEGL_DIRECT: %ux%u format %d usage 0x%x: %s",
+-             pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height,
+-             pCreateInfo->imageFormat, pCreateInfo->imageUsage,
+-             ok ? "drawing straight into the compositor's buffers"
+-                : "not supported, copying as before");
+-   return ok;
++   if (!ok) {
++      mesa_logi("UTDECK_WLEGL_DIRECT: %ux%u format %d usage 0x%x: not supported, copying as before",
++                pCreateInfo->imageExtent.width, height,
++                pCreateInfo->imageFormat, pCreateInfo->imageUsage);
++      return false;
++   }
++   if (rows < height || rows > height + 15) {
++      mesa_logi("UTDECK_WLEGL_DIRECT: %ux%u format %d usage 0x%x: the driver's layout needs %u rows, copying as before",
++                pCreateInfo->imageExtent.width, height,
++                pCreateInfo->imageFormat, pCreateInfo->imageUsage, rows);
++      return false;
++   }
++   if (rows == height)
++      mesa_logi("UTDECK_WLEGL_DIRECT: %ux%u format %d usage 0x%x: drawing straight into the compositor's buffers",
++                pCreateInfo->imageExtent.width, height,
++                pCreateInfo->imageFormat, pCreateInfo->imageUsage);
++   else
++      mesa_logi("UTDECK_WLEGL_DIRECT: %ux%u format %d usage 0x%x: drawing straight into the compositor's buffers, %u rows tall for the driver's layout",
++                pCreateInfo->imageExtent.width, height,
++                pCreateInfo->imageFormat, pCreateInfo->imageUsage, rows);
++   *rows_out = rows;
++   return true;
+ }
+ 
+ static VkResult
+@@ -4269,7 +4350,8 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       /* Render into a private image, then blit on the GPU into a gralloc
+        * buffer the compositor allocated, so no CPU copy is involved.
+        */
+-      chain->wlegl_direct = wsi_wl_wlegl_direct_supported(wsi_device, pCreateInfo);
++      chain->wlegl_direct = wsi_wl_wlegl_direct_supported(wsi_device, device, pCreateInfo,
++                                                          pAllocator, &chain->wlegl_rows);
+       cpu_image_params = (struct wsi_cpu_image_params) {
+          .base.image_type = WSI_IMAGE_TYPE_CPU,
+          .no_blit = chain->wlegl_direct,

@@ -1,0 +1,66 @@
+From: UTDeck
+Subject: [PATCH] vulkan/wsi/x11: on Xwayland in pseudo-drm builds, linear images with the gralloc row pitch
+
+UTDeck: docs/ut-deck/stage8-roadmap.md, "Big Picture on the CPU after Steam started on the GPU screen".
+
+Generated-by: LLM
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -69,6 +69,7 @@
+    bool same_gpu;
+    /* See wsi_image_info.explicit_sync. */
+    bool explicit_sync;
++   bool gralloc_linear_pitch;
+ 
+    uint32_t num_modifier_lists;
+    const uint32_t *num_modifiers;
+--- a/src/vulkan/wsi/wsi_common_drm.c
++++ b/src/vulkan/wsi/wsi_common_drm.c
+@@ -33,6 +33,7 @@
+ #include "vk_physical_device.h"
+ #include "vk_log.h"
+ #include "vk_util.h"
++#include "vk_format.h"
+ #include "drm-uapi/drm_fourcc.h"
+ #include "drm-uapi/dma-buf.h"
+ #include "util/libsync.h"
+@@ -735,7 +736,26 @@
+             break;
+       }
+ 
+-      if (image_modifier_count > 0) {
++      if (image_modifier_count == 1 && params->gralloc_linear_pitch &&
++          image_modifiers[0] == DRM_FORMAT_MOD_LINEAR &&
++          vk_format_get_blocksize(pCreateInfo->imageFormat) == 4) {
++         uint32_t pitch = ALIGN_POT(pCreateInfo->imageExtent.width, 64);
++         if (pitch % 512 == 0)
++            pitch += 256;
++         vk_free(&chain->alloc, image_modifiers);
++         image_modifiers = NULL;
++         info->create.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++         info->drm_mod_plane = (VkSubresourceLayout) {
++            .rowPitch = (VkDeviceSize)pitch * 4,
++         };
++         info->drm_mod_explicit = (VkImageDrmFormatModifierExplicitCreateInfoEXT) {
++            .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
++            .drmFormatModifier = DRM_FORMAT_MOD_LINEAR,
++            .drmFormatModifierPlaneCount = 1,
++            .pPlaneLayouts = &info->drm_mod_plane,
++         };
++         __vk_append_struct(&info->create, &info->drm_mod_explicit);
++      } else if (image_modifier_count > 0) {
+          info->create.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
+          info->drm_mod_list = (VkImageDrmFormatModifierListCreateInfoEXT) {
+             .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -3249,6 +3249,9 @@
+       drm_image_params = (struct wsi_drm_image_params) {
+          .base.image_type = WSI_IMAGE_TYPE_DRM,
+          .same_gpu = wsi_x11_check_dri3_compatible(wsi_device, conn),
++#ifndef HAVE_LIBDRM
++         .gralloc_linear_pitch = wsi_conn->is_xwayland,
++#endif
+          .explicit_sync =
+ #ifdef HAVE_DRI3_EXPLICIT_SYNC
+             wsi_conn->has_dri3_explicit_sync &&

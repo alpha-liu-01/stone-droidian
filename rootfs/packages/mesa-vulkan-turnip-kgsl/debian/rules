@@ -1,0 +1,41 @@
+#!/usr/bin/make -f
+include /usr/share/dpkg/architecture.mk
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+LIBDIR := usr/lib/$(DEB_HOST_MULTIARCH)
+WP := $(CURDIR)/debian/wp
+
+%:
+	dh $@ --buildsystem=meson
+
+override_dh_auto_configure:
+	# wayland-protocols 1.50, build-time XML only (Droidian has 1.44)
+	rm -rf $(WP) debian/wp-src debian/wp-build
+	mkdir -p debian/wp-src
+	tar -xf wayland-protocols-1.50.tar.xz -C debian/wp-src --strip-components=1
+	meson setup debian/wp-build debian/wp-src --prefix=$(WP) -Dtests=false
+	meson install -C debian/wp-build
+	PKG_CONFIG_PATH=$(WP)/share/pkgconfig dh_auto_configure -- \
+		--buildtype release -Db_ndebug=true \
+		-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl -Dgallium-drivers= \
+		-Dplatforms=wayland,x11 -Dxlib-lease=disabled -Dopengl=false -Dgbm=disabled -Dglx=disabled -Degl=disabled \
+		-Dllvm=disabled -Dvulkan-layers= -Dtools= -Dvideo-codecs= -Dxmlconfig=disabled
+
+override_dh_auto_build:
+	dh_auto_build -- src/freedreno/vulkan/libvulkan_freedreno.so \
+		src/freedreno/vulkan/freedreno_icd.$(DEB_HOST_GNU_CPU).json
+
+override_dh_auto_test:
+
+override_dh_auto_install:
+	install -D -m 644 obj-$(DEB_HOST_GNU_TYPE)/src/freedreno/vulkan/libvulkan_freedreno.so \
+		debian/mesa-vulkan-turnip-kgsl/$(LIBDIR)/libvulkan_turnip_kgsl.so
+	mkdir -p debian/mesa-vulkan-turnip-kgsl/usr/share/vulkan/icd.d
+	# Mesa's own manifest, with the renamed library's absolute path
+	python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); m["ICD"]["library_path"] = sys.argv[2]; json.dump(m, open(sys.argv[3], "w"), indent=4)' \
+		obj-$(DEB_HOST_GNU_TYPE)/src/freedreno/vulkan/freedreno_icd.$(DEB_HOST_GNU_CPU).json \
+		/$(LIBDIR)/libvulkan_turnip_kgsl.so \
+		debian/mesa-vulkan-turnip-kgsl/usr/share/vulkan/icd.d/turnip_kgsl_icd.$(DEB_HOST_GNU_CPU).json
+
+override_dh_clean:
+	dh_clean
+	rm -rf debian/wp debian/wp-src debian/wp-build

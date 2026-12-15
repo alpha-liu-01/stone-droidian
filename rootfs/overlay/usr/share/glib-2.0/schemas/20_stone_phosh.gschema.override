@@ -1,0 +1,6 @@
+# stone: phosh's quick settings. An override replaces the whole list, so this
+# is Droidian's 10_droidian-phosh-default-settings list plus the refresh rate
+# tile (phosh-stone-refresh-rate-quick-setting; docs/roadmap-05-hardware.md
+# item 24).
+[sm.puri.phosh.plugins]
+quick-settings=['dark-mode-quick-setting', 'mobile-data-quick-setting', 'wifi-hotspot-quick-setting', 'stone-refresh-rate-quick-setting']

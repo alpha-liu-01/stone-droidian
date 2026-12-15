@@ -1,0 +1,13 @@
+phosh-stone-refresh-rate-quick-setting (2) unstable; urgency=medium
+
+  * Set the status icon through the "status-icon" property: phosh does not
+    export phosh_quick_setting_set_status_icon(), and version 1 stopped phosh
+    at load.
+
+ -- stone-droidian <stone@localhost>  Mon, 14 Dec 2026 21:20:00 -0500
+
+phosh-stone-refresh-rate-quick-setting (1) unstable; urgency=medium
+
+  * Initial release: a quick setting that switches between 120 Hz and 60 Hz.
+
+ -- stone-droidian <stone@localhost>  Mon, 14 Dec 2026 21:00:00 -0500

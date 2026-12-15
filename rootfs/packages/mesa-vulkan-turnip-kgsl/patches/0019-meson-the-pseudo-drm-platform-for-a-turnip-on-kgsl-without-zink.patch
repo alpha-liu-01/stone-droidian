@@ -1,0 +1,36 @@
+From 92d69f0efc2de2c87e142ba1fc2562f341be6530 Mon Sep 17 00:00:00 2001
+From: stone <stone@localhost>
+Date: Mon, 14 Dec 2026 23:07:55 -0500
+Subject: [PATCH] meson: the pseudo-drm platform for a Turnip on KGSL without
+ zink
+
+A Turnip built for KGSL alone turns system_has_kms_drm off (no libdrm), and
+the platform then became pseudo-drm only alongside zink, else none. With
+none, the X11 swapchain is built without HAVE_X11_DRM: no DRI3 and no
+Present, so an X11 window gets frames only through the CPU path
+(MESA_VK_WSI_DEBUG=sw). A Vulkan-only package of Turnip for KGSL now gets
+pseudo-drm too, and with UTDeck's patch 0011 its X11 swapchain hands
+dma-bufs to the X server through DRI3, as UTDeck's builds (which carry
+zink) already do. libdrm stays out: system_has_kms_drm is still off.
+
+Generated-by: LLM
+---
+ meson.build | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/meson.build b/meson.build
+index 59d30c8..729cf5e 100644
+--- a/meson.build
++++ b/meson.build
+@@ -435,7 +435,7 @@ elif ['windows', 'cygwin'].contains(host_machine.system())
+   with_dri_platform = 'windows'
+ elif system_has_kms_drm
+   with_dri_platform = 'drm'
+-elif host_machine.system() == 'gnu' or (freedreno_kmds.contains('kgsl') and with_gallium_zink)
++elif host_machine.system() == 'gnu' or (freedreno_kmds.contains('kgsl') and (with_gallium_zink or with_freedreno_vk))
+   with_dri_platform = 'pseudo-drm'
+ else
+   # FIXME: haiku doesn't use dri, probably should
+-- 
+2.53.0
+

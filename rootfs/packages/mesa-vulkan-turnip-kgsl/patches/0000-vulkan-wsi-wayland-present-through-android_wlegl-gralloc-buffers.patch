@@ -1,0 +1,577 @@
+From 7e5fad1af7ed2f9120200ecaf09d7631f87790c4 Mon Sep 17 00:00:00 2001
+From: panxiao81 <pan-xiao@live.cn>
+Date: Mon, 19 Oct 2026 19:21:12 +0900
+Subject: [PATCH] vulkan/wsi/wayland: present through android_wlegl gralloc
+ buffers
+
+Halium compositors (phoc on Droidian, via libhybris) render with the
+vendor's Android EGL, which cannot import dma-bufs, so they offer no
+zwp_linux_dmabuf_v1. Native Vulkan swapchains then fail with
+VK_ERROR_SURFACE_LOST_KHR unless MESA_VK_WSI_DEBUG=sw forces two CPU
+copies per frame.
+
+Those compositors do offer libhybris' android_wlegl protocol, whose
+get_server_buffer_handle request returns a gralloc buffer allocated by
+the compositor: its dma-buf fds, its stride, and a ready wl_buffer.
+Add a WSI_WL_BUFFER_WLEGL path that renders into a private image and
+GPU-blits into that buffer, imported as the blit destination's memory.
+
+The buffer is shared with no implicit or explicit sync (KGSL attaches
+no fences to dma-bufs), so the swapchain waits for the blit on the CPU
+before presenting, as the sw path already does.
+
+On an Adreno 650 (turnip/KGSL) at 1116x2463 FIFO: 59.4 fps both ways,
+with compositor + client CPU at 22.6% versus 79.1% for MESA_VK_WSI_DEBUG=sw.
+---
+ src/vulkan/wsi/meson.build          |   2 +
+ src/vulkan/wsi/wayland-android.xml  | 127 +++++++++++++++++
+ src/vulkan/wsi/wsi_common.c         |  24 +++-
+ src/vulkan/wsi/wsi_common_private.h |  11 ++
+ src/vulkan/wsi/wsi_common_wayland.c | 202 +++++++++++++++++++++++++++-
+ 5 files changed, 361 insertions(+), 5 deletions(-)
+ create mode 100644 src/vulkan/wsi/wayland-android.xml
+
+diff --git a/src/vulkan/wsi/meson.build b/src/vulkan/wsi/meson.build
+index bc23ebe8693..92098d9da3b 100644
+--- a/src/vulkan/wsi/meson.build
++++ b/src/vulkan/wsi/meson.build
+@@ -25,6 +25,8 @@ if with_platform_wayland
+   links_vulkan_wsi += libloader_wayland_helper
+   files_vulkan_wsi += wp_files['linux-drm-syncobj-v1']
+   files_vulkan_wsi += wp_files['color-management-v1']
++  # libhybris' gralloc buffer protocol, offered by Halium compositors
++  files_vulkan_wsi += mod_wl.scan_xml('wayland-android.xml', include_core_only : false)
+ endif
+ 
+ if with_platform_windows
+diff --git a/src/vulkan/wsi/wayland-android.xml b/src/vulkan/wsi/wayland-android.xml
+new file mode 100644
+index 00000000000..24ef7805a70
+--- /dev/null
++++ b/src/vulkan/wsi/wayland-android.xml
+@@ -0,0 +1,127 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="android">
++
++  <copyright>
++    Copyright © 2012 Collabora, Ltd.
++
++    Permission to use, copy, modify, distribute, and sell this
++    software and its documentation for any purpose is hereby granted
++    without fee, provided that the above copyright notice appear in
++    all copies and that both that copyright notice and this permission
++    notice appear in supporting documentation, and that the name of
++    the copyright holders not be used in advertising or publicity
++    pertaining to distribution of the software without specific,
++    written prior permission.  The copyright holders make no
++    representations about the suitability of this software for any
++    purpose.  It is provided "as is" without express or implied
++    warranty.
++
++    THE COPYRIGHT HOLDERS DISCLAIM ALL WARRANTIES WITH REGARD TO THIS
++    SOFTWARE, INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
++    FITNESS, IN NO EVENT SHALL THE COPYRIGHT HOLDERS BE LIABLE FOR ANY
++    SPECIAL, INDIRECT OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++    WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN
++    AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
++    ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
++    THIS SOFTWARE.
++  </copyright>
++
++  <interface name="android_wlegl" version="2">
++    <description summary="Android EGL graphics buffer support">
++      Interface used in the Android wrapper libEGL to share
++      graphics buffers between the server and the client.
++    </description>
++
++    <enum name="error">
++      <entry name="bad_handle" value="0" />
++      <entry name="bad_value" value="1" />
++    </enum>
++
++    <request name="create_handle">
++      <description summary="Create an Android native_handle_t object">
++        This creator method initialises the native_handle_t object
++        with everything except the file descriptors, which have to be
++        submitted separately.
++      </description>
++
++      <arg name="id" type="new_id" interface="android_wlegl_handle" />
++      <arg name="num_fds" type="int" />
++      <arg name="ints" type="array" summary="an array of int32_t" />
++    </request>
++
++    <request name="create_buffer">
++      <description summary="Create a wl_buffer from the native handle">
++        Pass the Android native_handle_t to the server and attach it
++        to the new wl_buffer object.
++
++        The android_wlegl_handle object must be destroyed immediately
++        after this request.
++      </description>
++
++      <arg name="id" type="new_id" interface="wl_buffer" />
++      <arg name="width" type="int" />
++      <arg name="height" type="int" />
++      <arg name="stride" type="int" />
++      <arg name="format" type="int" />
++      <arg name="usage" type="int" />
++      <arg name="native_handle" type="object" interface="android_wlegl_handle" />
++    </request>
++
++
++    <request name="get_server_buffer_handle" since="2">
++        <arg name="id" type="new_id" interface="android_wlegl_server_buffer_handle"/>
++        <arg name="width" type="int"/>
++        <arg name="height" type="int"/>
++        <arg name="format" type="int"/>
++        <arg name="usage" type="int"/>
++    </request>
++
++  </interface>
++
++  <interface name="android_wlegl_handle" version="1">
++    <description summary="An Android native_handle_t object">
++      The Android native_handle_t is a semi-opaque object, that
++      contains an EGL implementation specific number of int32
++      values and file descriptors.
++
++      We cannot send a variable size array of file descriptors
++      over the Wayland protocol, so we send them one by one.
++    </description>
++
++    <enum name="error">
++      <entry name="too_many_fds" value="0" />
++    </enum>
++
++    <request name="add_fd">
++      <arg name="fd" type="fd" />
++    </request>
++
++    <request name="destroy" type="destructor" />
++
++  </interface>
++
++
++  <interface name="android_wlegl_server_buffer_handle" version="1">
++      <description summary="a server allocated buffer">
++          On creation a server_side_buffer object will immediately send
++          the "buffer_fd" and "buffer_ints" events needed by the client to
++          reference the gralloc buffer, followed by the "buffer" event carrying
++          the wl_buffer object.
++      </description>
++      <event name="buffer_fd">
++          <arg name="fd" type="fd"/>
++      </event>
++      <event name="buffer_ints">
++          <arg name="ints" type="array"/>
++      </event>
++      <event name="buffer">
++          <description summary="the wl_buffer">
++              This event will be sent after the ints and all the fds have been sent
++          </description>
++          <arg name="buffer" type="new_id" interface="wl_buffer"/>
++          <arg name="format" type="int"/>
++          <arg name="stride" type="int"/>
++      </event>
++  </interface>
++
++</protocol>
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index f40f0784025..0f629fd2904 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -2886,7 +2886,7 @@ wsi_common_queue_present(const struct wsi_device *wsi,
+ #endif
+       }
+ 
+-      if (wsi->sw) {
++      if (wsi->sw || swapchain->wait_for_blit_before_present) {
+          wsi->WaitForFences(vk_device_to_handle(dev),
+                             1, &swapchain->fences[image_index], true, ~0ull);
+       }
+@@ -3100,6 +3100,11 @@ wsi_create_buffer_blit_context(const struct wsi_swapchain *chain,
+    const struct wsi_device *wsi = chain->wsi;
+    VkResult result;
+ 
++   const int import_fd =
++      info->blit_dst_dma_buf_fd ? info->blit_dst_dma_buf_fd(image) : -1;
++   if (import_fd >= 0)
++      handle_types = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++
+    const VkBufferUsageFlags create_flags =
+       (chain->create_flags & VK_SWAPCHAIN_CREATE_PROTECTED_BIT_KHR) ?
+       VK_BUFFER_CREATE_PROTECTED_BIT : 0;
+@@ -3152,7 +3157,17 @@ wsi_create_buffer_blit_context(const struct wsi_swapchain *chain,
+ 
+    VkExportMemoryAllocateInfo memory_export_info;
+    VkImportMemoryHostPointerInfoEXT host_ptr_info;
+-   if (sw_host_ptr != NULL) {
++   VkImportMemoryFdInfoKHR fd_import_info;
++   if (import_fd >= 0) {
++      image->blit.to_foreign_queue = true;
++      fd_import_info = (VkImportMemoryFdInfoKHR) {
++         .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++         .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++         /* A successful import takes ownership of this dup. */
++         .fd = os_dupfd_cloexec(import_fd),
++      };
++      __vk_append_struct(&buf_mem_info, &fd_import_info);
++   } else if (sw_host_ptr != NULL) {
+       image->blit.to_foreign_queue = true;
+       host_ptr_info = (VkImportMemoryHostPointerInfoEXT) {
+          .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
+@@ -3171,8 +3186,11 @@ wsi_create_buffer_blit_context(const struct wsi_swapchain *chain,
+ 
+    result = wsi->AllocateMemory(chain->device, &buf_mem_info,
+                                 &chain->alloc, &image->blit.memory);
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      if (import_fd >= 0)
++         close(fd_import_info.fd);
+       return result;
++   }
+ 
+    result = wsi->BindBufferMemory(chain->device, image->blit.buffer,
+                                   image->blit.memory, 0);
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 3d2cd7d2e51..6e28ebf1a3e 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -126,6 +126,12 @@ struct wsi_image_info {
+ 
+    uint8_t *(*alloc_shm)(struct wsi_image *image, unsigned size);
+ 
++   /* If set and it returns a dma-buf fd, the blit destination buffer imports
++    * that fd instead of allocating its own memory. The fd stays owned by the
++    * caller.
++    */
++   int (*blit_dst_dma_buf_fd)(struct wsi_image *image);
++
+    VkResult (*create_mem)(const struct wsi_swapchain *chain,
+                           const struct wsi_image_info *info,
+                           struct wsi_image *image);
+@@ -252,6 +258,11 @@ struct wsi_swapchain {
+    VkSemaphore dma_buf_semaphore;
+ 
+    struct wsi_image_info image_info;
++
++   /* Wait on the CPU for rendering to finish before handing an image to the
++    * compositor, for buffers shared without any implicit or explicit sync.
++    */
++   bool wait_for_blit_before_present;
+    uint32_t image_count;
+ 
+    uint64_t present_serial;
+diff --git a/src/vulkan/wsi/wsi_common_wayland.c b/src/vulkan/wsi/wsi_common_wayland.c
+index 8a1e86f432e..f0150a30b83 100644
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -49,6 +49,8 @@
+ #include "linux-drm-syncobj-v1-client-protocol.h"
+ #include "tearing-control-v1-client-protocol.h"
+ #include "color-management-v1-client-protocol.h"
++#include "wayland-android-client-protocol.h"
++#include "vk_format.h"
+ 
+ #include <util/cnd_monotonic.h>
+ #include <util/compiler.h>
+@@ -110,6 +112,7 @@ struct wsi_wl_display {
+    struct wl_shm *wl_shm;
+    struct zwp_linux_dmabuf_v1 *wl_dmabuf;
+    struct zwp_linux_dmabuf_feedback_v1 *wl_dmabuf_feedback;
++   struct android_wlegl *android_wlegl;
+    struct wp_tearing_control_manager_v1 *tearing_control_manager;
+    struct wp_linux_drm_syncobj_manager_v1 *wl_syncobj;
+ 
+@@ -166,6 +169,10 @@ struct wsi_wl_image {
+    void *shm_ptr;
+    unsigned shm_size;
+ 
++   /* WSI_WL_BUFFER_WLEGL: the compositor-allocated gralloc buffer's fds */
++   int wlegl_fds[2];
++   unsigned wlegl_num_fds;
++
+    struct wp_linux_drm_syncobj_timeline_v1 *wl_syncobj_timeline[WSI_ES_COUNT];
+ };
+ 
+@@ -173,6 +180,10 @@ enum wsi_wl_buffer_type {
+    WSI_WL_BUFFER_NATIVE,
+    WSI_WL_BUFFER_GPU_SHM,
+    WSI_WL_BUFFER_SHM_MEMCPY,
++   /* GPU blit into a gralloc buffer the compositor allocates for us over
++    * android_wlegl, for hybris compositors without linux-dmabuf.
++    */
++   WSI_WL_BUFFER_WLEGL,
+ };
+ 
+ struct wsi_wl_surface {
+@@ -1515,6 +1526,9 @@ registry_handle_global(void *data, struct wl_registry *registry,
+                              MIN2(version, ZWP_LINUX_BUFFER_PARAMS_V1_SET_SAMPLING_DEVICE_SINCE_VERSION));
+          zwp_linux_dmabuf_v1_add_listener(display->wl_dmabuf,
+                                           &dmabuf_listener, display);
++      } else if (strcmp(interface, android_wlegl_interface.name) == 0 && version >= 2) {
++         display->android_wlegl =
++            wl_registry_bind(registry, name, &android_wlegl_interface, 2);
+       } else if (strcmp(interface, wp_linux_drm_syncobj_manager_v1_interface.name) == 0) {
+          display->wl_syncobj =
+             wl_registry_bind(registry, name, &wp_linux_drm_syncobj_manager_v1_interface, 1);
+@@ -1599,6 +1613,8 @@ wsi_wl_display_finish(struct wsi_wl_display *display)
+       wp_linux_drm_syncobj_manager_v1_destroy(display->wl_syncobj);
+    if (display->wl_dmabuf)
+       zwp_linux_dmabuf_v1_destroy(display->wl_dmabuf);
++   if (display->android_wlegl)
++      android_wlegl_destroy(display->android_wlegl);
+    if (display->wp_presentation_notwrapped)
+       wp_presentation_destroy(display->wp_presentation_notwrapped);
+    if (display->fifo_manager)
+@@ -1661,7 +1677,7 @@ wsi_wl_display_init(struct wsi_wayland *wsi_wl,
+ 
+    /* Round-trip to get wl_shm and zwp_linux_dmabuf_v1 globals */
+    wl_display_roundtrip_queue(display->wl_display, display->queue);
+-   if (!display->wl_dmabuf && !display->wl_shm) {
++   if (!display->wl_dmabuf && !display->wl_shm && !display->android_wlegl) {
+       result = VK_ERROR_SURFACE_LOST_KHR;
+       goto fail_registry;
+    }
+@@ -1734,6 +1750,18 @@ wsi_wl_display_init(struct wsi_wayland *wsi_wl,
+    /* Round-trip again to get formats, modifiers and color properties */
+    wl_display_roundtrip_queue(display->wl_display, display->queue);
+ 
++   /* The gralloc formats wsi_wl_wlegl_hal_format() can map */
++   if (!display->sw && !display->wl_dmabuf && display->android_wlegl) {
++      static const uint32_t wlegl_formats[] = {
++         DRM_FORMAT_ABGR8888, DRM_FORMAT_XBGR8888,
++         DRM_FORMAT_ARGB8888, DRM_FORMAT_XRGB8888,
++      };
++      for (unsigned i = 0; i < ARRAY_SIZE(wlegl_formats); i++)
++         wsi_wl_display_add_drm_format_modifier(display, &display->formats,
++                                                wlegl_formats[i],
++                                                DRM_FORMAT_MOD_INVALID);
++   }
++
+    if (wsi_wl_display_determine_colorspaces(display) < 0) {
+       result = VK_ERROR_OUT_OF_HOST_MEMORY;
+       goto fail;
+@@ -3620,6 +3648,138 @@ wsi_wl_alloc_image_shm(struct wsi_image *imagew, unsigned size)
+    return ptr;
+ }
+ 
++/* HAL_PIXEL_FORMAT_* from Android's system/graphics.h */
++static int
++wsi_wl_wlegl_hal_format(enum wl_shm_format shm_format)
++{
++   switch (shm_format) {
++   case WL_SHM_FORMAT_ABGR8888:
++      return 1; /* RGBA_8888 */
++   case WL_SHM_FORMAT_XBGR8888:
++      return 2; /* RGBX_8888 */
++   case WL_SHM_FORMAT_ARGB8888:
++   case WL_SHM_FORMAT_XRGB8888:
++      return 5; /* BGRA_8888; Android has no BGRX */
++   default:
++      return 0;
++   }
++}
++
++struct wsi_wl_wlegl_alloc {
++   struct wsi_wl_image *image;
++   struct wl_buffer *buffer;
++   int32_t stride;
++};
++
++static void
++wlegl_buffer_fd(void *data, struct android_wlegl_server_buffer_handle *handle,
++                int32_t fd)
++{
++   struct wsi_wl_wlegl_alloc *alloc = data;
++   struct wsi_wl_image *image = alloc->image;
++
++   if (image->wlegl_num_fds < ARRAY_SIZE(image->wlegl_fds))
++      image->wlegl_fds[image->wlegl_num_fds++] = fd;
++   else
++      close(fd);
++}
++
++static void
++wlegl_buffer_ints(void *data, struct android_wlegl_server_buffer_handle *handle,
++                  struct wl_array *ints)
++{
++}
++
++static void
++wlegl_buffer(void *data, struct android_wlegl_server_buffer_handle *handle,
++             struct wl_buffer *buffer, int32_t format, int32_t stride)
++{
++   struct wsi_wl_wlegl_alloc *alloc = data;
++
++   alloc->buffer = buffer;
++   alloc->stride = stride;
++}
++
++static const struct android_wlegl_server_buffer_handle_listener wlegl_buffer_listener = {
++   wlegl_buffer_fd,
++   wlegl_buffer_ints,
++   wlegl_buffer,
++};
++
++static void
++wsi_wl_wlegl_free_fds(struct wsi_wl_image *image)
++{
++   for (unsigned i = 0; i < image->wlegl_num_fds; i++)
++      close(image->wlegl_fds[i]);
++   image->wlegl_num_fds = 0;
++}
++
++/* Ask the compositor for a gralloc buffer and size the blit to its layout.
++ * fds[0] is the pixel dma-buf; the rest is gralloc metadata.
++ */
++static VkResult
++wsi_wl_wlegl_alloc(struct wsi_wl_swapchain *chain, struct wsi_wl_image *image,
++                   struct wl_buffer **buffer_out)
++{
++   struct wsi_wl_display *display = chain->wsi_wl_surface->display;
++   const int hal_format = wsi_wl_wlegl_hal_format(chain->shm_format);
++   if (!hal_format)
++      return VK_ERROR_INITIALIZATION_FAILED;
++
++   struct wsi_wl_wlegl_alloc alloc = { .image = image };
++   image->wlegl_num_fds = 0;
++
++   struct android_wlegl_server_buffer_handle *handle =
++      android_wlegl_get_server_buffer_handle(display->android_wlegl,
++                                             chain->extent.width,
++                                             chain->extent.height,
++                                             hal_format,
++                                             0x300 /* GRALLOC_USAGE_HW_TEXTURE |
++                                                      GRALLOC_USAGE_HW_RENDER */);
++   android_wlegl_server_buffer_handle_add_listener(handle, &wlegl_buffer_listener,
++                                                   &alloc);
++   while (!alloc.buffer &&
++          wl_display_dispatch_queue(display->wl_display, display->queue) >= 0)
++      ;
++   wl_proxy_destroy((struct wl_proxy *)handle);
++
++   off_t size = image->wlegl_num_fds ? lseek(image->wlegl_fds[0], 0, SEEK_END) : -1;
++   const uint32_t cpp = vk_format_get_blocksize(chain->vk_format);
++   const uint64_t row_pitch = (uint64_t)alloc.stride * cpp;
++   if (!alloc.buffer || size < 0 || alloc.stride < (int32_t)chain->extent.width ||
++       (uint64_t)size < row_pitch * chain->extent.height) {
++      if (alloc.buffer)
++         wl_buffer_destroy(alloc.buffer);
++      wsi_wl_wlegl_free_fds(image);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++
++   /* Every image gets the same layout for the same size and format, so the
++    * per-swapchain blit parameters can follow the latest allocation.
++    */
++   chain->base.image_info.linear_stride = row_pitch;
++   chain->base.image_info.linear_size = size;
++
++   *buffer_out = alloc.buffer;
++   return VK_SUCCESS;
++}
++
++static int
++wsi_wl_wlegl_dma_buf_fd(struct wsi_image *image)
++{
++   struct wsi_wl_image *wl_image = container_of(image, struct wsi_wl_image, base);
++
++   return wl_image->wlegl_num_fds ? wl_image->wlegl_fds[0] : -1;
++}
++
++static VkResult
++wsi_wl_create_wlegl_image_mem(const struct wsi_swapchain *chain,
++                              const struct wsi_image_info *info,
++                              struct wsi_image *image)
++{
++   return wsi_create_buffer_blit_context(chain, info, image, 0);
++}
++
+ static VkResult
+ wsi_wl_image_init(struct wsi_wl_swapchain *chain,
+                   struct wsi_wl_image *image,
+@@ -3627,12 +3787,23 @@ wsi_wl_image_init(struct wsi_wl_swapchain *chain,
+                   const VkAllocationCallbacks* pAllocator)
+ {
+    struct wsi_wl_display *display = chain->wsi_wl_surface->display;
++   struct wl_buffer *wlegl_buffer = NULL;
+    VkResult result;
+ 
++   if (chain->buffer_type == WSI_WL_BUFFER_WLEGL) {
++      result = wsi_wl_wlegl_alloc(chain, image, &wlegl_buffer);
++      if (result != VK_SUCCESS)
++         return result;
++   }
++
+    result = wsi_create_image(&chain->base, &chain->base.image_info,
+                              &image->base);
+-   if (result != VK_SUCCESS)
++   if (result != VK_SUCCESS) {
++      if (wlegl_buffer)
++         wl_buffer_destroy(wlegl_buffer);
++      wsi_wl_wlegl_free_fds(image);
+       return result;
++   }
+ 
+    switch (chain->buffer_type) {
+    case WSI_WL_BUFFER_GPU_SHM:
+@@ -3709,6 +3880,10 @@ wsi_wl_image_init(struct wsi_wl_swapchain *chain,
+       break;
+    }
+ 
++   case WSI_WL_BUFFER_WLEGL:
++      loader_wayland_wrap_buffer(&image->wayland_buffer, wlegl_buffer);
++      break;
++
+    default:
+       UNREACHABLE("Invalid buffer type");
+    }
+@@ -3747,6 +3922,7 @@ wsi_wl_swapchain_images_free(struct wsi_wl_swapchain *chain)
+             close(chain->images[i].shm_fd);
+             munmap(chain->images[i].shm_ptr, chain->images[i].shm_size);
+          }
++         wsi_wl_wlegl_free_fds(&chain->images[i]);
+       }
+    }
+ }
+@@ -3955,6 +4131,16 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+          buffer_type = WSI_WL_BUFFER_SHM_MEMCPY;
+       }
+       image_params = &cpu_image_params.base;
++   } else if (!wsi_wl_surface->display->wl_dmabuf &&
++              wsi_wl_surface->display->android_wlegl) {
++      /* Render into a private image, then blit on the GPU into a gralloc
++       * buffer the compositor allocated, so no CPU copy is involved.
++       */
++      cpu_image_params = (struct wsi_cpu_image_params) {
++         .base.image_type = WSI_IMAGE_TYPE_CPU,
++      };
++      buffer_type = WSI_WL_BUFFER_WLEGL;
++      image_params = &cpu_image_params.base;
+    } else {
+       drm_image_params = (struct wsi_drm_image_params) {
+          .base.image_type = WSI_IMAGE_TYPE_DRM,
+@@ -3995,6 +4181,18 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
++   if (buffer_type == WSI_WL_BUFFER_WLEGL) {
++      assert(chain->base.blit.type == WSI_SWAPCHAIN_BUFFER_BLIT);
++      chain->base.image_info.blit_dst_dma_buf_fd = wsi_wl_wlegl_dma_buf_fd;
++      chain->base.image_info.create_mem = wsi_wl_create_wlegl_image_mem;
++      chain->base.image_info.select_blit_dst_memory_type =
++         chain->base.image_info.select_image_memory_type;
++      /* Nothing fences a dma-buf on KGSL, so the blit must be done before
++       * the compositor can sample the buffer.
++       */
++      chain->base.wait_for_blit_before_present = true;
++   }
++
+    bool alpha = pCreateInfo->compositeAlpha ==
+                       VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
+ 
+-- 
+2.53.0
+

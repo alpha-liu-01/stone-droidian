@@ -884,6 +884,15 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 
 Not an item in stone-ut. Droidian: feedbackd on the vendor's AIDL `android.hardware.vibrator.IVibrator/default`; there is also `/sys/class/leds/vibrator`. Check: haptic feedback on the keyboard, and vibration for calls and notifications.
 
+**Found (2026-12-14):**
+- The user felt the motor on a failed fingerprint scan.
+- feedbackd 0.8.1 (Droidian's hybris backend) uses the AIDL vibrator. Its log shows the HIDL vibrator, `vibratorfeature` and every light HAL missing (this phone has no notification LED), plus GLib assertion warnings (`g_udev_device_get_sysfs_path`) at start; harmless.
+- The kernel driver is `qcom,qpnp-vibrator-ldo-v2` (`/sys/class/leds/vibrator`). It stretches any vibration shorter than 50 ms to 50 ms (`QPNP_VIB_MIN_PLAY_MS`), and reading `duration` gives the time left.
+- `fbcli -E <event> -t 2` as the user, with `duration` sampled every 30 ms:
+  - `button-pressed` (the theme's 7 ms keyboard tap) gave a 50 ms vibration;
+  - `message-new-instant` and `phone-incoming-call` drove it with their patterns.
+- **Nothing to fix.** The 50 ms minimum is the driver's; Android goes through the same driver.
+
 ## 24. Display: refresh rate, cutout, GPU APIs
 
 **stone-ut** (`roadmap-hardware-2.md` items 10, 11, and `roadmap-release.md` items 16 and 21):
@@ -900,6 +909,104 @@ Not an item in stone-ut. Droidian: feedbackd on the vendor's AIDL `android.hardw
 3. Check that the top bar avoids the camera hole.
 4. Probe GLES, Vulkan and desktop GL for apps.
 
+**Refresh rate (2026-12-14).** The user: stuck at 120 Hz, and it must switch to 60 Hz and back with no reset or reboot.
+
+**Found:**
+- phoc runs wlroots' hwcomposer backend (`WLR_BACKENDS=hwcomposer,libinput`, `libhwc2` and Halium's `libhwc2_compat_layer.so`). libhwc2 can only read the active config (`hwc2_compat_display_get_active_config`), and Droidian's wlroots logs "Refresh rates are not supported". So the compositor, and Settings' display panel through phosh, see one mode.
+- The kernel's DSI connector lists four modes: 120 and 60 Hz, two pixel-clock variants each.
+- stone-ut's route, `vendor.display.config@2.0::IDisplayConfig` on hwbinder (`usr/lib/stone/display-mode.py`), lists configs `#0`/`#1` 120 Hz and `#2`/`#3` 60 Hz, active `#0`. It works as the user.
+- On Droidian the script failed. `python3-gbinder` 1.1.2's buffer calls (`append_hidl_vec` and the like) cast the Python object itself to `void*` (`<const void*>base`, fixed upstream later), so they sent the object's memory, and the composer answered `perform()` with `-22`. Reading the empty reply then crashed the binding.
+- Fix: `display-mode.py` talks to libgbinder 1.1.45 through ctypes instead.
+
+**Live switching works, both ways:**
+- `display-mode.py set 60` changes the composer's active config at once, and the panel switches at the composer's next commit. With a static screen nothing commits, and phoc ignores the composer's refresh request, so the first drawn frame (a notification, in the test) applies it.
+- The panel's vsync period, from `vsync_event` timestamps in `/sys/class/drm/sde-crtc-0`: 8.36 ms at 120, then 16.74 ms after one frame. The kernel sent the panel's 60 Hz command (`dsi_set_backlight_control: refresh_rate = 60`; kernel patch 0008's path).
+- Back to 120: 8.35 ms. No reset, and phosh and apps kept running.
+
+**The switch: a quick settings tile** (the user's choice):
+- `rootfs/packages/phosh-refresh-rate-quick-setting/`: package `phosh-stone-refresh-rate-quick-setting`, plugin `stone-refresh-rate-quick-setting`.
+- It shows "120 Hz" or "60 Hz" (active at 120), and a tap runs `display-mode.py set`. The tile redrawing is the frame that applies the new mode.
+- The choice is kept in `~/.config/stone/refresh-rate`. At phosh's start the plugin reads the composer's rate and, if the saved one differs, sets it again: the composer starts at 120, and restarts with phoc.
+- **Headers:** `phosh-dev` ships only `phosh-plugin.h`, so `quick-setting.h`, `status-icon.h` and `status-page.h` are copied from Droidian's phosh at the installed commit (`cf38ab59`, upstream 0.49.0 plus one commit). The package depends on `phosh (>= 0.49), phosh (<< 0.50)`.
+- **Version 1 stopped phosh:** it called `phosh_quick_setting_set_status_icon()`, which phosh does not export ("symbol lookup error"); phosh's own plugins set it in their UI templates. The tile was removed from the list and phosh restarted, and the shell came back.
+- **Version 2** sets the `status-icon` property instead. `debian/rules` fails the build if the plugin needs a `phosh_*` symbol that `/usr/libexec/phosh` does not export. It was installed with a watchdog that would have removed the tile again; phosh came up with the plugin loaded.
+- Enabled by `usr/share/glib-2.0/schemas/20_stone_phosh.gschema.override` (Droidian's three tiles plus this one). Phosh scans its plugins only at start, so a newly installed plugin needs a phosh restart; the image has it from the first boot.
+
+**Frame pacing (step 1), measured on the way** (a GTK 4 window redrawing every frame, its frame clock's intervals):
+- About 45 fps at 120 Hz (median interval 23 ms, p10 16.8 ms) and 41 fps at 60 Hz.
+- With the GPU governor's `mod_percent` at 200 (stone-ut's fix), the GPU reached 700 MHz but the rate only went to 48 fps, so the GPU clock is not the main limit here.
+
+**User (2026-12-14):** the swipe-up gesture and app switching are clearly smoother at 120 Hz than at 60. The Software app ran at about 20 fps.
+
+**GTK 4 renderers:**
+- Software uses the GPU: Adreno's GLES through libhybris, with GTK's `gl` renderer, which the session sets (`GSK_RENDERER=gl`, `GDK_GL=gles`).
+- The test window at 120 Hz: `gl` 47 fps, `ngl` 51, `vulkan` 50, `cairo` 79. The GPU renderers never presented two frames 8.3 ms apart (p10 16.4–16.7 ms); `cairo` did.
+- libhybris' Wayland EGL platform keeps 3 buffers and honours GTK's swap interval 0, so it was not the limit. The display committed as many frames as the client presented (43–45/s).
+
+**Cause: phoc waited on the previous frame's present fence.**
+- Droidian's wlroots (`backend/hwcomposer/hwcomposer2.c`, `hwcomposer2_present()`) presents frame N, then calls `sync_wait()` on frame N-1's present fence with no timeout. stone-ut found the same wait in Mir's Android platform.
+- **Live test:** a copy of `libwlroots.so.12a` with that call's timeout at 0 (`mov w1, w21` → `mov w1, #0` at `0x6b670`), bind-mounted over the original, then phosh restarted.
+  - The test window went to `gl` about 90 fps, `ngl` 107 and `cairo` 115 at 120 Hz, and `gl` 55 and `ngl` 57 at 60 Hz (median 16.68 ms).
+  - Once, right after the first restart, the test window got a single frame and the display committed none (not explained). After the next phosh restart, every test was normal.
+- User: Software scrolls much smoother (about 30 fps), no freezes.
+- **Fix:** libwlroots12a +stone1 (`rootfs/patches/wlroots/0001-…`) closes the previous fence without waiting. Back pressure stays: the present fence goes to the client target buffer (`HWCNativeBufferSetFence`), which the EGL platform waits on before reusing it.
+- The frame scheduler still predicts vsyncs from the refresh period read at start (`hwc_refresh`), so after a switch to 60 Hz it aims at a 120 Hz rhythm. It measured fine (55–57 fps at 60 Hz) and was left alone: the vsync callback runs on a binder thread, and the backend has no safe place to re-read the active config.
+
+**The GPU governor (stone-ut's "double load"), with phoc fixed:**
+- `mod_percent` 100: 86–92 fps, GPU at 266–390 MHz.
+- `mod_percent` 200: 113–114 fps (p90 8.5 ms), GPU at 700 MHz under load and back to 266 MHz when idle.
+- mobile-power-saver switched the GPU's devfreq governor to `powersave` with the screen off and back to `msm-adreno-tz` with it on. `mod_percent` exists only under `msm-adreno-tz` and comes back at 100 after each switch.
+- **Fix:**
+  - `5900000.qcom,kgsl-3d0` is in mobile-power-saver's `devfreq-blacklist` (`20_stone_mobile_power_saver.gschema.override`), so the GPU keeps `msm-adreno-tz` (idle at its lowest clock with the screen off).
+  - `stone-gpu-governor.service` (`usr/lib/stone/gpu-governor.sh`) sets `mod_percent` to 200 at boot.
+  - Tested: with the screen off the GPU stayed on `msm-adreno-tz` at 200 while UFS and the card went to `powersave`. With it on again, still 200.
+
+**With libwlroots12a +stone1 installed** (live patch removed, phosh restarted under a rollback watchdog; pinned), and `mod_percent` 200: the test window at 120 Hz did `gl` 111–113 fps, `ngl` 116, frames 8.3 ms apart (p90 8.5 ms). Same as the live patch.
+
+**Software, still about 27 fps** (user: smoother than before, not smooth; Firefox is smoother). Sampled every second during 20 s of scrolling:
+- Software's main thread about 40 % of a core (no other thread busy), phoc 11–15 %, GPU at 700 MHz, display 25–28 fps.
+- Neither the CPU nor the GPU is saturated: the frame's work runs in series.
+- libhybris' Wayland EGL platform, in `queueBuffer()` (inside the app's `eglSwapBuffers()`), waits for the buffer's render fence (`sync_wait(fenceFd, -1)`) before attaching it, since the compositor takes no fences. So the app's main thread blocks while the GPU draws every frame, and a frame takes the app's CPU time plus the GPU's (Software: about 15 + 20 ms).
+- Firefox renders on its own threads (its main thread does not wait on the GPU), and feels smoother.
+- Overlapping the two needs the fence passed to the compositor (Wayland explicit synchronization) through libhybris, wlroots and phoc. A project of its own; not started.
+- GTK's `ngl` renderer (faster in the test window) showed Software as a grey window with nothing drawn, which is probably why Droidian's session forces `GSK_RENDERER=gl`. It stays.
+- kgsl's `gpu_busy_percentage` read about 55 % even while idle, so it was not used.
+- **Big-core pinning test** (the user scrolled 40 s while Software's main thread was pinned to the A78 cores 6–7 and unpinned, alternating every 10 s):
+  - pinned: 33.2 fps on average over 44 s, main thread 37 %;
+  - unpinned: 29.9 fps over 48 s, 40 %, within the noise (single seconds ranged from 10 to 89 fps either way).
+  - Unpinned, the scheduler already ran it on cores 6 and 7 in every sample. Core placement is not a factor. The user saw no difference.
+- **Clock test** (the A78 cluster, `policy6`, held at its top clock through `scaling_min_freq` 2016 MHz, alternating every 10 s with the normal 691 MHz minimum and schedutil):
+  - top clock: 27.6 fps on average over 33 s, main thread 46 %;
+  - normal: 23.8 fps over 35 s, 50 %, at 1457 MHz on average.
+  - About 15 % more frames; the user felt no difference.
+  - At full clock the main thread still did about 17 ms of work per frame (46 % of a core at 27.6 fps). A foreground boost (as Android's) would buy little here.
+- **Where the limit is:**
+  - The app and toolkit, on any OS: GTK 4 does layout, styling and render-node building on one main thread, about 15 ms a frame for Software's pages, against 8.3 ms at 120 Hz.
+  - On Halium, on top, libhybris' wait on the render fence, so the GPU time adds to it instead of overlapping (Mesa on mainline orders that in the kernel).
+  - The compositor and the driver are no longer the limit.
+
+**Camera cutout (2026-12-14).** The user: the top bar is about the right height, but the clock sits right on the camera hole.
+- phosh lays out its top bar from gmobile's display-panel description. Droidian's libgmobile 0.4 reads it from `/usr/lib/droidian/device/phosh-notch/halium.json` (a device adaptation's) or `/var/lib/droidian/phosh-notch/halium.json` (generated), on top of its `<compatible>.json` lookup (this device tree is `qcom,blair-qrd`).
+- Droidian's `getcutout` package writes the generated file at first boot (a run-once script):
+  - `minui-getres` writes `width` and `height` into `/var/lib/droidian/phosh-notch/`;
+  - `getcutout` then reads Android's `config_mainBuiltInDisplayCutout` from the vendor's overlays with `getoverlay`.
+- Here `getoverlay` died (SIGSEGV) on `SystemUIOverlayStone.apk`, and `getcutout` does not catch that, so no `halium.json` was ever written. It also returned nothing at all from `FrameworksResOverlayStone.apk`.
+- That overlay's `resources.arsc` holds `M 0,0 H -25 V 77 H 25 V 0 H 0`: a 50 × 77 px rectangle at the top centre, crDroid 14's approximation. stone-ut (crDroid 16's overlay) had the camera as a 50 px circle centred at y 52, and a `rounded_corner_radius` of 102 px.
+- Fix: `usr/lib/droidian/device/phosh-notch/halium.json`:
+  - 1080 × 2400, 70 × 154 mm;
+  - `border-radius` 102 (libgmobile 0.4 knows only that key, not `corner-radii`);
+  - the camera as that circle (`M 515 52 A 25 25 0 1 0 565 52 A 25 25 0 1 0 515 52 Z`).
+- phosh restarted with it, no errors.
+- User: the clock moved to the side, clear of the camera.
+
+**GPU APIs for apps (step 4, 2026-12-14),** probed as the user in the session:
+- **GLES, hardware.** `eglinfo -p wayland`: EGL 1.5 "Android META-EGL" (libhybris, through glvnd's `10_libhybris.json`); `Adreno (TM) 619`, OpenGL ES 3.2 V@0530.0, GLSL ES 3.20. The only client API is `OpenGL_ES`. GTK, Firefox and most Wayland apps use this.
+- **Vulkan, none.**
+  - The Khronos loader (`libvulkan1` 1.4.309) is installed, but there is no ICD (`/etc/vulkan/icd.d` empty, no other ICD directory). GTK's Vulkan renderer fails with `VK_ERROR_INCOMPATIBLE_DRIVER` and falls back to `ngl`, so the earlier "vulkan" frame rates were `ngl`.
+  - The vendor has `vulkan.adreno.so`, and libhybris' source has Vulkan support (`hybris/vulkan`: a `libvulkan.so` that wraps the Android driver, with a Wayland platform), but Droidian's libhybris package does not ship it. stone-ut had hardware Vulkan 1.1 through UBports' `libvulkan1-hybris`, which replaces the loader.
+  - On Droidian that would mean replacing Debian's `libvulkan1`, or making libhybris' wrapper load as an ICD under the Khronos loader (it exports `vkGetInstanceProcAddr`, the loader's legacy ICD interface). A project of its own; not started.
+- **Desktop OpenGL, software.** Wayland EGL offers none (only `OpenGL_ES`). Through Xwayland (`DISPLAY=:0`), `glxinfo`: Mesa llvmpipe (LLVM 19.1.7), OpenGL 4.5 core, "Accelerated: no", as on stone-ut. Adreno has no desktop GL driver; hardware desktop GL would need Mesa's Zink over a Vulkan driver, so Vulkan first.
+
 ## 25. Checks with no known problem
 
 From stone-ut's feature lists (`roadmap-hardware-2.md` item 9, `roadmap-release.md` item 11):
@@ -910,3 +1017,149 @@ From stone-ut's feature lists (`roadmap-hardware-2.md` item 9, `roadmap-release.
 - wired headsets: 3.5 mm and USB (stone-ut `roadmap-hardware.md` item 6; the UCM profile has the ports);
 - other Bluetooth headsets.
 
+## 26. Vulkan
+
+Added 2026-12-14, after item 24's GPU API check found no Vulkan at all. Ubuntu Touch has hardware Vulkan 1.1 by default (UBports' `libvulkan1-hybris`), and the user's Dolphin port (`dolphin-ut`) uses it as its default backend.
+
+**Decision (the user, 2026-12-14):** in this stage. First the vendor's Android driver (`vulkan.adreno.so`) through libhybris' Vulkan, behind Debian's Khronos loader. Then Mesa Turnip system-wide (Vulkan 1.3, and Zink for hardware desktop OpenGL).
+
+**Found:**
+- Droidian's libhybris (`droidian/libhybris` `9cfe3f5`) has `hybris/vulkan` (a `libvulkan.so` wrapping the Android driver, with null and Wayland platforms). Its configure builds it only when `vulkan/vulkan.h` is present, and `debian/control` does not build-depend on `libvulkan-dev`, so the package has no Vulkan.
+- libhybris' Vulkan library does not load `vulkan.adreno.so` itself. It wraps Android's own Vulkan loader (the system image's `libvulkan.so`), which loads the driver and provides the window system (swapchains on an `ANativeWindow`).
+- Baseline: `vulkaninfo` "Found no drivers!".
+
+**Under the Khronos loader, as a driver: does not work.**
+- Built from `9cfe3f5` with `libvulkan-dev` present (`checking for vulkan/vulkan.h... yes`): `libvulkan.so.1.2.183`, `libhybris-vulkanplatformcommon.so.1`, `vulkanplatform_wayland.so` and `vulkanplatform_null.so`.
+- Tried as an ICD (`VK_DRIVER_FILES`, a manifest in `/opt/stone-vk`): the loader took it through the deprecated interface 0 (warnings LDP_DRIVER_7 and 8), and `vulkaninfo` died with SIGBUS in `vkCreateDevice`, jumping to `0x10aded040410aded`.
+- Both loaders keep their dispatch table in the first word of every dispatchable object. The Khronos loader overwrote the Android loader's, and the Android loader then jumped through it.
+- Making it a driver would need a shim that wraps every dispatchable handle, or one that drives `vulkan.adreno.so` directly and implements the swapchain on Wayland. Not done.
+
+**As the system `libvulkan.so.1`, as on Ubuntu Touch: works.**
+- With libhybris' library first on `LD_LIBRARY_PATH` (no loader in between), `vulkaninfo` showed:
+  - instance 1.3.304 with 13 extensions, among them `VK_KHR_surface` and `VK_KHR_wayland_surface`;
+  - GPU0 `Adreno (TM) 619`, apiVersion 1.1.128, driver 0.530.0, `DRIVER_ID_QUALCOMM_PROPRIETARY`, conformance 1.2.0.1.
+- `vkcube --wsi wayland --c 600`: 600 frames in 5.2 s, startup included (about the panel's 120 Hz).
+- **Package:** libhybris rebuilt at `9cfe3f5` with `rootfs/patches/libhybris/0001` (`libvulkan-dev` at build time, and a `libvulkan1-hybris` package that provides, conflicts with and replaces `libvulkan1`). Only it is installed, versioned `+stone1`; the source keeps Droidian's version, so it depends on Droidian's libhybris (`>= 0.0.5.53`). apt's simulation removed only `libvulkan1`; its reverse dependencies are satisfied through `Provides`.
+- **Before installing:** every ELF file under `/usr` that links `libvulkan.so.1` (12: libwlroots, GTK 4, WebKit and its processes, GStreamer's Vulkan, libplacebo, vkgears) was checked against the library's exports.
+  - GTK 4's `libgtk-4.so.1` imports `vkCreateXlibSurfaceKHR`, which libhybris did not export (no X11 platform). It is linked with `BIND_NOW`, so every GTK 4 app would have failed to load.
+  - `0002` exports the Xlib and XCB surface functions as stubs that report the extension missing.
+- **Installed as the system `libvulkan.so.1`: phosh did not come back.**
+  - apt swapped it for `libvulkan1` cleanly. After the phosh restart, `phosh.service` restarted every 5 s with nothing logged from phoc. The watchdog put `libvulkan1` back after 40 s, and phosh started.
+  - `phoc --version` with the library first on `LD_LIBRARY_PATH` dies with SIGSEGV at load, in glibc's malloc (a thread-local access through `tpidr_el0`). It is called from libhybris-common's `runtime_cache_init()` (`legacy_properties/runtime_cache.c:77`), which runs when the library loads. libwlroots links `libvulkan.so.1`, so libhybris-common becomes a dependency loaded at start.
+  - A GTK 4 app (`libgtk-4.so.1` also links `libvulkan.so.1`) dies in libhybris-common too, in a `std::set<void*>` insert (`_Rb_tree_decrement`), even though Python loads GTK with `dlopen`.
+  - Programs that open the library themselves (`vulkaninfo`, `vkcube`: no `libvulkan.so.1` in `NEEDED`) work.
+  - On Ubuntu Touch nothing in the session links `libvulkan.so.1`, which is likely why `libvulkan1-hybris` works there. On Droidian, wlroots, GTK 4, WebKit and GStreamer all do.
+  - Not fixed: the phone runs Debian's `libvulkan1` again. Test copies remain in `/opt/stone-vk`, `/opt/stone-vk-direct` and `/opt/stone-vk-dbg` (unstripped libhybris libraries).
+
+**Decision (the user):** Mesa Turnip system-wide now, instead of an opt-in libhybris Vulkan.
+
+**Turnip (Mesa's Vulkan driver for Adreno, built for KGSL):**
+- `/dev/kgsl-3d0` is `system:system` 0666, so apps can open the GPU directly.
+- dolphin-ut's build (`build-ut/turnip`): Mesa `mesa-26.3.1` (`fec8830e`) with its five patches, among them `0000`. phoc's hwcomposer backend renders with the vendor's EGL, which cannot import dma-bufs, so it offers no `zwp_linux_dmabuf_v1`. `0000` presents through libhybris' `android_wlegl` instead: gralloc buffers allocated by the compositor, which Turnip blits into. Written for "phoc on Droidian"; no libhybris on the client side.
+- As a driver under Debian's loader (`VK_DRIVER_FILES`): "Turnip Adreno (TM) 619", apiVersion 1.3.363, Mesa 26.3.1, `DRIVER_ID_MESA_TURNIP`, conformance 1.4.6.1.
+- `vkcube --wsi wayland --c 600`: 600 frames in 5.26 s, startup included (about 120 Hz).
+- GTK 4's Vulkan renderer runs on it: 110 fps on the test window, against 114 for its GL renderer.
+- phoc and GTK 4 keep Debian's `libvulkan.so.1`; only programs that create a Vulkan instance load Turnip.
+- (With windows hidden behind the overview after a phosh restart, both `vkcube` and the GTK control window got no frames; on the home screen both ran.)
+- **Package:** `rootfs/packages/mesa-vulkan-turnip-kgsl/`.
+  - `prepare.sh` assembles the source from a Mesa checkout at `fec8830e` with `patches/` (dolphin-ut's), and the wayland-protocols 1.50 tarball (sha256 checked; Mesa 26.3 needs 1.49, Droidian has 1.44; built into a private prefix during the build, nothing ships).
+  - Turnip only, with dolphin-ut's Mesa options (`-Dvulkan-drivers=freedreno -Dfreedreno-kmds=kgsl`, Wayland only, no GL, no LLVM).
+  - Installed as `libvulkan_turnip_kgsl.so` with Mesa's generated manifest as `/usr/share/vulkan/icd.d/turnip_kgsl_icd.aarch64.json`, so nothing clashes with Debian's `mesa-vulkan-drivers` (Turnip for the mainline msm driver).
+- **Installed** (`mesa-vulkan-turnip-kgsl` 26.3.1-1~stone1; apt added only it): with no environment set, `vulkaninfo` finds "Turnip Adreno (TM) 619", apiVersion 1.3.363, conformance 1.4.6.1. `vkcube --wsi wayland --c 600` took 5.26 s.
+- **Item 26, done:** apps get hardware Vulkan 1.3 through Debian's loader, with phoc and GTK 4 untouched.
+**Zink (hardware desktop OpenGL on Turnip, 2026-12-14):**
+- Debian's Mesa 25.0.7 already has Zink (`zink_dri.so`, with Kopper, its Vulkan presentation).
+- glvnd picks libhybris' EGL first, which offers only OpenGL ES, so the app is pointed at Mesa's vendor file (`__EGL_VENDOR_LIBRARY_FILENAMES=…/50_mesa.json`).
+- With `MESA_LOADER_DRIVER_OVERRIDE=zink` alone, Mesa's Wayland EGL still gave llvmpipe. phoc offers no linux-dmabuf, so Mesa's Wayland EGL takes its software path, where Gallium picks the driver from `GALLIUM_DRIVER`.
+- With `GALLIUM_DRIVER=zink` as well, `eglinfo -p wayland` shows "zink Vulkan 1.3(Turnip Adreno (TM) 619 (MESA_TURNIP))": OpenGL **4.6** core and compatibility, GLSL 4.60, and GLES 3.2.
+- **Presenting:** `eglgears_wayland` (desktop GL) ran with the display committing 119.5 frames a second. Zink presents through Turnip's Wayland swapchain, so `0000`'s `android_wlegl` path carries it.
+- **X11 (GLX through Xwayland): none at first.** `glxinfo` said "couldn't find RGB GLX visual or fbconfig": Turnip was built for Wayland only, so Kopper had no X11 surface. Done in item 27.
+- **`usr/bin/zink-run PROGRAM`** sets the three variables for one program. Set session-wide, they would move every GLES program (phosh, GTK) from the vendor driver onto Zink; not tried.
+
+- **Left open:**
+  - GTK 4's Vulkan renderer for heavy apps such as Software (item 24).
+  - The test copies in `/opt/stone-vk*` and `/opt/stone-turnip`.
+  - (Zink and Turnip for X11 programs: item 27.)
+
+## 27. X11 programs on the GPU (Turnip and Zink through Xwayland)
+
+Added 2026-12-14 (the user: "Add X11 support to Turnip and Zink"), with two documents from the user's UTDeck work as the starting point: `x11-with-the-gpu.md` (UTDeck, Mesa's side) and `stage6-port-items-for-giuliac-ut.md` (P7, the port's Xwayland).
+
+**Found:**
+- Droidian's Xwayland is Debian's `2:24.1.6-1`, started by phoc on demand (`Xwayland :0 -rootless -core -terminate 10 … -wm`). Its glamor (X11 drawing on the GPU) needs GBM with `wl_drm` or linux-dmabuf v4, which phoc lacks: "Xwayland glamor: GBM Wayland interfaces not available", "falling back to sw". So it draws on the CPU and offers **no DRI3**, the extension through which Mesa hands its GPU buffers to the X server. Mesa's X11 swapchain refuses to present without it, except through the CPU (`MESA_VK_WSI_DEBUG=sw`).
+- Turnip (item 26) was built for Wayland only: no `VK_KHR_xcb_surface`, so Zink's Kopper had no X11 surface either.
+- The kernel (5.4) has no `/dev/dma_heap`; it has ION (`/dev/ion`, mode 664). Turnip already falls back to ION for its shareable buffers (`tu_knl_kgsl.cc`).
+- **Gralloc's row length**, measured through libhybris for every width from 1 to 3000 (BGRA_8888 and RGBX_8888): the width padded to 64 pixels, plus 256 when that is a multiple of 512. The same rule as UTDeck's Adreno 750, so UTDeck's Mesa patch 0017 holds here unchanged.
+- phoc (Droidian's `98211ea`) gives `wlr_render_pass_add_texture` no blend mode, and wlroots' android renderer treats libhybris' "RGBA" and "external" buffers alike as having alpha. So every X11 window is blended by the alpha the driver samples, and a surface's opaque region changes nothing.
+
+**Xwayland with a glamor backend for libhybris** (`rootfs/patches/xwayland/`, `xwayland 2:24.1.6-1+stone1`):
+- 0001 is giuliac-ut's (GLES border clamp through the EXT extension or GLES 3.2). 0002 ports giuliac-ut's hybris backend (written for Xwayland 23.2.6) to 24.1, which removed the backend table it plugged into. The backend is chosen when the compositor offers `android_wlegl` but neither `wl_drm` nor linux-dmabuf v4. The GBM backend's entry points then hand over to it: window buffers, `wl_buffer`s, the DRI3 helpers, sync files and explicit sync points. A hybris pixmap is not GBM's `struct xwl_pixmap`.
+- Window and shared pixmaps are gralloc buffers (`eglHybrisCreateNativeBuffer`), drawn by glamor through an EGLImage and sent to phoc as `android_wlegl` buffers.
+- DRI3 1.2, LINEAR only. `PixmapFromBuffers` wraps a client's dma-buf in a gralloc handle, taking the handle's other parts from a gralloc template, and refuses any pitch but gralloc's. `DRI3Open` fails on purpose, so Mesa assumes the same GPU.
+- **No implicit sync, no flips:** android_wlegl carries no fence and KGSL attaches none. Xwayland waits for glamor (`glamor_finish`) before each commit, and every frame is one GPU copy into the window buffer.
+- **Opaque windows:** giuliac-ut's fix (its `xwayland-0003`, RGBX_8888 window buffers) does not work on 24.1. 24.1 swaps the window buffers into the windows, so programs upload into them, and this driver takes no `glTexSubImage2D` into an RGBX_8888 buffer in any byte order. With it, `glxgears` logged "pixel buffer format is not compatible with level format" for every frame. Instead the buffers stay BGRA_8888, and a depth-24 window's buffer gets alpha 1 on the GPU right before each commit: a clear with only alpha in the colour mask. X11 leaves a depth-24 drawable's alpha byte undefined.
+- **`EGL_PLATFORM`:** phoc runs with `EGL_PLATFORM=hwcomposer` and Xwayland inherits it. libhybris would then drive the display beside phoc. The backend switches `hwcomposer` and `fbdev` to libhybris' `null` platform before Xwayland's first EGL call; it needs no window system. Tested: "glamor hybris: EGL_PLATFORM hwcomposer -> null", phosh unaffected.
+- A test pitfall: the session's `LD_PRELOAD` contains Droidian's `libgtk6216workaround.so`, which overrides `epoxy_has_gl_extension`. Under it glamor failed with "GL_EXT_texture_format_BGRA8888 required" although the driver lists it. phoc's environment has no `LD_PRELOAD`, so its Xwayland is not affected; tests run with `env -u LD_PRELOAD`.
+
+**Turnip with X11** (`mesa-vulkan-turnip-kgsl 26.3.1-1~stone2`):
+- `-Dplatforms=wayland,x11 -Dxlib-lease=disabled`, and UTDeck's patches:
+  - 0009: wait for each frame on the present thread before it goes to Xwayland, as KGSL has no implicit sync;
+  - 0011: dma-buf swapchain images without libdrm;
+  - 0013: a swapchain smaller than its window (`UTDECK_X11_ANY_EXTENT=1`), and a log line per swapchain;
+  - 0017: X11 images with the gralloc row length. Adapted: it adds the two `wsi_image_info` fields UTDeck's 0012 would add; 0012 changes the Wayland path and is not carried.
+- The first build had `VK_KHR_xcb_surface` but no DRI3 in it (no `xcb_dri3` import): a KGSL-only Turnip turns `system_has_kms_drm` off, and Mesa gives the pseudo-drm platform (which builds the X11 swapchain's DRI3 path) only to builds with Zink. Ours, 0019, gives it to a Vulkan-only KGSL Turnip too (meson `Platform: pseudo-drm`, 23 `xcb_dri3`/`xcb_present` imports).
+- Zink stays Debian's (Mesa 25.0.7): its GLX is a full DRM build and picks Zink with Kopper by itself when `DRI3Open` gives no device.
+
+**Tested** (on a rootful test Xwayland first, then on phoc's `:0` after a phosh restart, with a rollback watchdog; X11 clients run with `env -u LD_PRELOAD`):
+- Server: extensions include DRI3, Present and GLX; "GLX: Initialized glamor GL provider"; 35 KGSL mappings in phoc's Xwayland. No refusals, no glamor errors, no GPU faults.
+- `vkcube --wsi xcb` (Turnip, DRI3): 600 frames in 5.13 s, about 117 fps at the 120 Hz panel, in a 500x500 window (a width where the driver adds 256 pixels to the row: accepted).
+- `glxinfo -B`: direct rendering, "zink Vulkan 1.3(Turnip Adreno (TM) 619 (MESA_TURNIP))", OpenGL 4.6 core, accelerated, with no environment set. `glxgears`: 580-600 fps on the test server, 283 on `:0`.
+- EGL on X11: glvnd gives it to libhybris (its own X11 platform, GLES). Through `zink-run`, `eglinfo -p x11` shows Zink with OpenGL 4.6 core and compatibility, and `es2gears_x11` runs at about 950 fps (no vsync).
+- `es2gears_x11` crashed under both vendors, in `wl_proxy_*`: the session's `EGL_PLATFORM=wayland` made both take its X11 display for a Wayland one. `zink-run` now unsets `EGL_PLATFORM`, and Mesa tells the two apart. Zink on Wayland is unchanged (`es2gears_wayland` 119.6 fps).
+- Software (CPU) rendering into the new server: `LIBGL_ALWAYS_SOFTWARE=1 glxgears` 273-300 fps (143-156 with the RGBX buffers, whose uploads failed).
+- On `:0` right after the phosh restart, at the lock screen, `vkcube` (FIFO) got no frames, as Wayland windows did behind the overview (item 26).
+- On `:0`, unlocked on the home screen: `vkcube --wsi xcb --c 1200` in 10.28 s (about 117 fps), swapchain 360x753 (phosh's scale 3: rootless Xwayland draws at the logical size and phoc scales the window up). **The user saw the cube in the right colours on a solid background, the wallpaper not showing through** (vkcube clears with alpha 0.2), so the depth-24 alpha fix works. phoc's X window manager logged three BadWindow errors as the window closed (properties of a window already gone; harmless).
+
+**Installed:** `xwayland 2:24.1.6-1+stone1` and `mesa-vulkan-turnip-kgsl 26.3.1-1~stone2` (apt's simulation: one package upgraded each, nothing removed), pinned in `50-stone-next`. Debian's package is kept in `/root/xwl-orig/` for a rollback.
+
+**Item 27, done (2026-12-14):** X11 programs get Vulkan (Turnip) and OpenGL 4.6 (Zink, GLX by itself, EGL through `zink-run`) on the GPU through phoc's Xwayland.
+
+**Left open:**
+- X11 windows are drawn at phosh's logical size and scaled up by phoc (scale 3), so they look softer than Wayland ones.
+- Flips (no copy for a fullscreen game) would need implicit or explicit sync in Xwayland's sense.
+- Session-wide, X11 programs inherit `EGL_PLATFORM=wayland` and `LD_PRELOAD` from the session; those that call `eglGetDisplay()` with an X11 display need `zink-run` or an unset `EGL_PLATFORM`.
+
+## 28. Zero-copy paths
+
+Added 2026-12-15 (the user: "Now we dive in the zero-copy path"), with UTDeck's `graphics-paths.md` as the starting point. Its two changes that apply here:
+- **A**: on Wayland, Turnip draws straight into phoc's `android_wlegl` gralloc buffers, instead of drawing into a private image and copying (UTDeck's Mesa 0012, made the default there, and 0018).
+- **C**: on X11, opaque windows flipped, with no copy.
+
+UTDeck measured A on the Adreno 750 as never slower, with 54-70 MB less GPU memory per game.
+
+**A, built** (`mesa-vulkan-turnip-kgsl 26.3.1-1~stone3`, installed and pinned):
+- UTDeck's 0012 and 0018 added. 0017 is now UTDeck's own, as 0012 brings the fields it uses.
+- Direct is the default. `UTDECK_WLEGL_DIRECT=0` keeps the copy, and Mesa logs which path each swapchain takes.
+- Correct on phoc: "drawing straight into the compositor's buffers". 0018 made a 753-row window's buffers 756 rows tall for Turnip's layout, and a 2259-row one 2260. No GPU fault; the frame rate held everywhere.
+
+**Measured** (alternating runs of 12-15 s; the GPU's busy share from KGSL's `gpubusy`, whole GPU including phoc; the same `~stone3` binary both ways; `tools/stone-gpumeasure.py`):
+
+| Workload | Copy | Direct | Frame rate |
+|---|---|---|---|
+| GTK 4's Vulkan renderer, 1080x2259 (frame test) | 25.3-25.4 % at 287 MHz | **8.2-9.3 %** | 114 → 118 fps, p90 9.0 → 8.44 ms |
+| `vkcube --wsi wayland`, 360x753 | 47.8-48.7 % at 700 MHz | 58.2-62.3 % | 117 both |
+| `es2gears_wayland` through Zink, 360x753 | 38.9-39.0 % | 59.1-59.3 % | 119.5 both |
+
+- **Why small 3D windows cost more:** those passes have fewer than 5 draws, and Turnip's autotune then does not tune: it draws them straight to memory ("sysmem"), its safe default. With the copy, the target is Turnip's compressed (UBWC) private image; with the direct path, a linear one, so every pixel drawn costs full memory traffic. With `TU_DEBUG=gmem` (tile memory forced) the direct path cost 46 % for vkcube and 39 % for es2gears, as much as the copy or less. With `TU_DEBUG=sysmem` the copy path rose to 59 %.
+- **Why GTK gains:** at full resolution (1080x2259, scale 3) the copy itself is the big cost (about 10 MB read and written per frame at 118 fps).
+- **A rule tried and dropped:** tile memory for any pass drawing into a linear colour image. It did not reach vkcube (an earlier check sends its pass to memory: "too many tiles and no hardware binning"), and it made GTK (12.7 %) and X11 vkcube (64 %) worse. Not kept.
+- Today GTK runs on GL (`GSK_RENDERER=gl`, through libhybris, not Turnip), so the GTK row matters only for apps on GTK's Vulkan renderer, and for full-screen Vulkan programs whose last pass alone draws into the swapchain image (DXVK, emulators).
+
+**C, X11 flips (2026-12-15):**
+- **phoc** (`rootfs/patches/phoc/0001`, `phoc …+stone1`): a surface whose opaque region covers all of it is drawn without blending (`WLR_RENDER_BLEND_MODE_NONE`) when nothing fades it. wlroots then disables blending; the sampled alpha still goes into phoc's output buffer, and the hardware composer showed it correctly (it does not use the client target's alpha).
+- **Xwayland** (`rootfs/patches/xwayland/0003`, `xwayland 2:24.1.6-1+stone2`), after giuliac-ut's `xwayland-0004`: each rootless depth-24 window gets an opaque region of its whole surface (24.1's surface window, with its border), set before each attach and sent again only when the size changes, and taken back if the surface window changes to one with alpha. Present may flip with the hybris backend: it has no implicit or explicit sync, but the buffers it flips are DRI3 buffers whose client waited for its drawing (Mesa's 0009).
+- The window buffers' alpha clear (item 27) stays: it keeps X11 windows opaque on a compositor that ignores the region.
+- **Installed** (apt's simulation: two packages upgraded, nothing removed; pinned), with a phosh restart under a watchdog that would have put Droidian's phoc and Xwayland `+stone1` back. The session came back.
+- **Counted** with `tools/stone-presentwatch.py` (Present's CompleteNotify modes on every top-level X11 window, read only): `vkcube --wsi xcb` on `:0`, **1679 of 1679 presentations flipped**, none copied (Xwayland `+stone1`: 567 of 567 copied). GPU busy 45.2 %, against 48.8-49.0 % with the copy, for a 360x753 window; a full-screen window saves a full-size copy per frame.
+- **Seen (the user):** the cube in the right colours, a solid background (vkcube's own buffer, alpha 0.2, now on screen unblended), no tearing.
+- A flip needs a client buffer the window's size; a smaller swapchain (`UTDECK_X11_ANY_EXTENT=1`, 0013) is still copied.

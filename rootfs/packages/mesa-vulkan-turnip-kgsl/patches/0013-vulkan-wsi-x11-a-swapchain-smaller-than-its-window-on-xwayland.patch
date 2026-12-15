@@ -1,0 +1,70 @@
+From: UTDeck
+Subject: [PATCH] vulkan/wsi/x11: a swapchain smaller than its window on Xwayland
+
+UTDeck: docs/ut-deck/x11-with-the-gpu.md, a swapchain smaller than its window. UTDECK_X11_ANY_EXTENT=1 leaves
+currentExtent undefined, except for zink.
+
+Generated-by: LLM
+diff --git a/src/vulkan/wsi/wsi_common_x11.c b/src/vulkan/wsi/wsi_common_x11.c
+--- a/src/vulkan/wsi/wsi_common_x11.c
++++ b/src/vulkan/wsi/wsi_common_x11.c
+@@ -794,6 +794,14 @@
+       caps->surfaceCapabilities.currentExtent = extent;
+       caps->surfaceCapabilities.minImageExtent = extent;
+       caps->surfaceCapabilities.maxImageExtent = extent;
++      if (wsi_conn && wsi_conn->is_xwayland) {
++         VK_FROM_HANDLE(vk_physical_device, any_pdevice, wsi_device->pdevice);
++         const char *engine = any_pdevice->instance->app_info.engine_name;
++         caps->surfaceCapabilities.minImageExtent = (VkExtent2D) { 1, 1 };
++         if (debug_get_bool_option("UTDECK_X11_ANY_EXTENT", false) &&
++             !(engine && strcmp(engine, "mesa zink") == 0))
++            caps->surfaceCapabilities.currentExtent = (VkExtent2D) { UINT32_MAX, UINT32_MAX };
++      }
+    }
+    free(err);
+    free(geom);
+@@ -1287,6 +1295,8 @@
+ 
+    atomic_int                                   status;
+    bool                                         copy_is_suboptimal;
++   bool                                         on_xwayland;
++   uint16_t                                     window_width, window_height;
+    struct wsi_queue                             present_queue;
+    struct wsi_queue                             acquire_queue;
+    thrd_t                                       queue_manager;
+@@ -1639,8 +1649,10 @@
+ 
+       struct wsi_device *wsi_device = (struct wsi_device *)chain->base.wsi;
+       if (!wsi_device->x11.ignore_suboptimal) {
+-         if (config->width != chain->extent.width ||
+-             config->height != chain->extent.height)
++         if (chain->on_xwayland ?
++             (config->width != chain->window_width || config->height != chain->window_height ||
++              config->width < chain->extent.width || config->height < chain->extent.height) :
++             (config->width != chain->extent.width || config->height != chain->extent.height))
+             return VK_SUBOPTIMAL_KHR;
+       }
+ 
+@@ -3299,13 +3311,21 @@
+    chain->has_mit_shm = wsi_conn->has_mit_shm;
+    chain->has_async_may_tear = present_caps & XCB_PRESENT_CAPABILITY_ASYNC_MAY_TEAR;
+    chain->has_reliable_msc = !wsi_conn->is_xwayland;
++   chain->on_xwayland = wsi_conn->is_xwayland;
++   chain->window_width = cur_width;
++   chain->window_height = cur_height;
+ 
+    /* When images in the swapchain don't fit the window, X can still present them, but it won't
+     * happen by flip, only by copy. So this is a suboptimal copy, because if the client would change
+     * the chain extents X may be able to flip
+     */
++   if (chain->on_xwayland)
++      fprintf(stderr, "MESA: info: UTDeck: X11 swapchain %ux%u for a %ux%u window (Xwayland)\n",
++              chain->extent.width, chain->extent.height, cur_width, cur_height);
+    if (!wsi_device->x11.ignore_suboptimal) {
+-      if (chain->extent.width != cur_width || chain->extent.height != cur_height)
++      if (chain->on_xwayland ?
++          (chain->extent.width > cur_width || chain->extent.height > cur_height) :
++          (chain->extent.width != cur_width || chain->extent.height != cur_height))
+          chain->status = VK_SUBOPTIMAL_KHR;
+    }
+ 

@@ -1,0 +1,243 @@
+From: UTDeck
+Subject: [PATCH] vulkan/wsi/wayland: android_wlegl: draw straight into the gralloc buffers
+
+UTDeck: docs/ut-deck/graphics-paths.md, optimization A. On by default; UTDECK_WLEGL_DIRECT=0 keeps the copy.
+
+Generated-by: LLM
+diff --git a/src/vulkan/wsi/wsi_common.c b/src/vulkan/wsi/wsi_common.c
+index 19091957b9e..f211650fef7 100644
+--- a/src/vulkan/wsi/wsi_common.c
++++ b/src/vulkan/wsi/wsi_common.c
+@@ -3620,6 +3620,9 @@ wsi_cpu_image_needs_buffer_blit(const struct wsi_device *wsi,
+    if (WSI_DEBUG & WSI_DEBUG_BUFFER)
+       return true;
+ 
++   if (params->no_blit)
++      return false;
++
+    if (wsi->wants_linear)
+       return false;
+ 
+diff --git a/src/vulkan/wsi/wsi_common_private.h b/src/vulkan/wsi/wsi_common_private.h
+index 488c9da1f92..6495db3f1ce 100644
+--- a/src/vulkan/wsi/wsi_common_private.h
++++ b/src/vulkan/wsi/wsi_common_private.h
+@@ -59,6 +59,8 @@ struct wsi_cpu_image_params {
+    struct wsi_base_image_params base;
+ 
+    uint8_t *(*alloc_shm)(struct wsi_image *image, unsigned size);
++
++   bool no_blit;
+ };
+ 
+ struct wsi_drm_image_params {
+@@ -88,6 +90,8 @@ struct wsi_image_info {
+    VkExternalMemoryImageCreateInfo ext_mem;
+    VkImageFormatListCreateInfo format_list;
+    VkImageDrmFormatModifierListCreateInfoEXT drm_mod_list;
++   VkImageDrmFormatModifierExplicitCreateInfoEXT drm_mod_explicit;
++   VkSubresourceLayout drm_mod_plane;
+    VkImageCompressionControlEXT img_compr_ctrl;
+    VkColorSpaceKHR color_space;
+ 
+diff --git a/src/vulkan/wsi/wsi_common_wayland.c b/src/vulkan/wsi/wsi_common_wayland.c
+index 8b9a881cfef..449a761d837 100644
+--- a/src/vulkan/wsi/wsi_common_wayland.c
++++ b/src/vulkan/wsi/wsi_common_wayland.c
+@@ -40,6 +40,8 @@
+ #include "vk_device.h"
+ #include "vk_physical_device.h"
+ #include "vk_util.h"
++#include "util/u_debug.h"
++#include "util/os_file.h"
+ #include "wsi_common_entrypoints.h"
+ #include "wsi_common_private.h"
+ #include "fifo-v1-client-protocol.h"
+@@ -214,6 +216,7 @@ struct wsi_wl_swapchain {
+    VkExtent2D extent;
+    VkFormat vk_format;
+    enum wsi_wl_buffer_type buffer_type;
++   bool wlegl_direct;
+    uint32_t drm_format;
+    enum wl_shm_format shm_format;
+ 
+@@ -3764,6 +3767,7 @@ wsi_wl_wlegl_alloc(struct wsi_wl_swapchain *chain, struct wsi_wl_image *image,
+     */
+    chain->base.image_info.linear_stride = row_pitch;
+    chain->base.image_info.linear_size = size;
++   chain->base.image_info.drm_mod_plane.rowPitch = row_pitch;
+ 
+    *buffer_out = alloc.buffer;
+    return VK_SUCCESS;
+@@ -3785,6 +3789,130 @@ wsi_wl_create_wlegl_image_mem(const struct wsi_swapchain *chain,
+    return wsi_create_buffer_blit_context(chain, info, image, 0);
+ }
+ 
++static VkResult
++wsi_wl_create_wlegl_direct_image_mem(const struct wsi_swapchain *chain,
++                                     const struct wsi_image_info *info,
++                                     struct wsi_image *image)
++{
++   const struct wsi_device *wsi = chain->wsi;
++   struct wsi_wl_image *wl_image = container_of(image, struct wsi_wl_image, base);
++
++   if (!wl_image->wlegl_num_fds)
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++
++   VkMemoryRequirements reqs;
++   wsi->GetImageMemoryRequirements(chain->device, image->image, &reqs);
++
++   VkSubresourceLayout layout;
++   wsi->GetImageSubresourceLayout(chain->device, image->image,
++                                  &(VkImageSubresource) {
++                                     .aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT,
++                                     .mipLevel = 0,
++                                     .arrayLayer = 0,
++                                  }, &layout);
++   if (layout.offset != 0 || layout.rowPitch != info->drm_mod_plane.rowPitch ||
++       reqs.size > info->linear_size) {
++      mesa_loge("UTDECK_WLEGL_DIRECT: layout mismatch: offset %" PRIu64 ", row %" PRIu64
++                " (buffer %" PRIu64 "), size %" PRIu64 " (buffer %" PRIu64 ")",
++                (uint64_t)layout.offset, (uint64_t)layout.rowPitch,
++                (uint64_t)info->drm_mod_plane.rowPitch, (uint64_t)reqs.size,
++                (uint64_t)info->linear_size);
++      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
++   }
++
++   const int fd = os_dupfd_cloexec(wl_image->wlegl_fds[0]);
++   if (fd < 0)
++      return VK_ERROR_OUT_OF_HOST_MEMORY;
++
++   const VkImportMemoryFdInfoKHR fd_import_info = {
++      .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++      .fd = fd,
++   };
++   const VkMemoryDedicatedAllocateInfo memory_dedicated_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++      .pNext = &fd_import_info,
++      .image = image->image,
++      .buffer = VK_NULL_HANDLE,
++   };
++   const VkMemoryAllocateInfo memory_info = {
++      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++      .pNext = &memory_dedicated_info,
++      .allocationSize = reqs.size,
++      .memoryTypeIndex =
++         wsi_select_device_memory_type(wsi, reqs.memoryTypeBits),
++   };
++   VkResult result = wsi->AllocateMemory(chain->device, &memory_info,
++                                         &chain->alloc, &image->memory);
++   if (result != VK_SUCCESS) {
++      mesa_loge("UTDECK_WLEGL_DIRECT: importing the compositor's buffer failed (%d)", result);
++      close(fd);
++      return result;
++   }
++
++   image->num_planes = 1;
++   image->sizes[0] = reqs.size;
++   image->row_pitches[0] = layout.rowPitch;
++   image->offsets[0] = 0;
++   image->drm_modifier = DRM_FORMAT_MOD_LINEAR;
++
++   return VK_SUCCESS;
++}
++
++static bool
++wsi_wl_wlegl_direct_supported(const struct wsi_device *wsi_device,
++                              const VkSwapchainCreateInfoKHR *pCreateInfo)
++{
++   if (!debug_get_bool_option("UTDECK_WLEGL_DIRECT", true)) {
++      mesa_logi("UTDECK_WLEGL_DIRECT=0: %ux%u: copying into the compositor's buffers",
++                pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height);
++      return false;
++   }
++
++   const VkPhysicalDeviceImageDrmFormatModifierInfoEXT mod_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
++      .drmFormatModifier = DRM_FORMAT_MOD_LINEAR,
++      .sharingMode = pCreateInfo->imageSharingMode,
++      .queueFamilyIndexCount = pCreateInfo->queueFamilyIndexCount,
++      .pQueueFamilyIndices = pCreateInfo->pQueueFamilyIndices,
++   };
++   const VkPhysicalDeviceExternalImageFormatInfo ext_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
++      .pNext = &mod_info,
++      .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++   };
++   const VkPhysicalDeviceImageFormatInfo2 format_info = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++      .pNext = &ext_info,
++      .format = pCreateInfo->imageFormat,
++      .type = VK_IMAGE_TYPE_2D,
++      .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++      .usage = pCreateInfo->imageUsage,
++      .flags = VK_IMAGE_CREATE_ALIAS_BIT,
++   };
++   VkExternalImageFormatProperties ext_props = {
++      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
++   };
++   VkImageFormatProperties2 props = {
++      .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++      .pNext = &ext_props,
++   };
++   bool ok = wsi_device->GetPhysicalDeviceImageFormatProperties2(wsi_device->pdevice,
++                                                                &format_info,
++                                                                &props) == VK_SUCCESS &&
++             (ext_props.externalMemoryProperties.externalMemoryFeatures &
++              VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) &&
++             props.imageFormatProperties.maxExtent.width >= pCreateInfo->imageExtent.width &&
++             props.imageFormatProperties.maxExtent.height >= pCreateInfo->imageExtent.height;
++
++   mesa_logi("UTDECK_WLEGL_DIRECT: %ux%u format %d usage 0x%x: %s",
++             pCreateInfo->imageExtent.width, pCreateInfo->imageExtent.height,
++             pCreateInfo->imageFormat, pCreateInfo->imageUsage,
++             ok ? "drawing straight into the compositor's buffers"
++                : "not supported, copying as before");
++   return ok;
++}
++
+ static VkResult
+ wsi_wl_image_init(struct wsi_wl_swapchain *chain,
+                   struct wsi_wl_image *image,
+@@ -4141,8 +4269,10 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+       /* Render into a private image, then blit on the GPU into a gralloc
+        * buffer the compositor allocated, so no CPU copy is involved.
+        */
++      chain->wlegl_direct = wsi_wl_wlegl_direct_supported(wsi_device, pCreateInfo);
+       cpu_image_params = (struct wsi_cpu_image_params) {
+          .base.image_type = WSI_IMAGE_TYPE_CPU,
++         .no_blit = chain->wlegl_direct,
+       };
+       buffer_type = WSI_WL_BUFFER_WLEGL;
+       image_params = &cpu_image_params.base;
+@@ -4186,7 +4316,28 @@ wsi_wl_surface_create_swapchain(VkIcdSurfaceBase *icd_surface,
+    if (result != VK_SUCCESS)
+       goto fail;
+ 
+-   if (buffer_type == WSI_WL_BUFFER_WLEGL) {
++   if (buffer_type == WSI_WL_BUFFER_WLEGL && chain->wlegl_direct) {
++      struct wsi_image_info *info = &chain->base.image_info;
++      assert(chain->base.blit.type == WSI_SWAPCHAIN_NO_BLIT);
++      info->create.tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT;
++      if (!info->ext_mem.sType) {
++         info->ext_mem = (VkExternalMemoryImageCreateInfo) {
++            .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++         };
++         __vk_append_struct(&info->create, &info->ext_mem);
++      }
++      info->ext_mem.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
++      info->drm_mod_plane = (VkSubresourceLayout) { 0 };
++      info->drm_mod_explicit = (VkImageDrmFormatModifierExplicitCreateInfoEXT) {
++         .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
++         .drmFormatModifier = DRM_FORMAT_MOD_LINEAR,
++         .drmFormatModifierPlaneCount = 1,
++         .pPlaneLayouts = &info->drm_mod_plane,
++      };
++      __vk_append_struct(&info->create, &info->drm_mod_explicit);
++      info->create_mem = wsi_wl_create_wlegl_direct_image_mem;
++      chain->base.wait_for_blit_before_present = true;
++   } else if (buffer_type == WSI_WL_BUFFER_WLEGL) {
+       assert(chain->base.blit.type == WSI_SWAPCHAIN_BUFFER_BLIT);
+       chain->base.image_info.blit_dst_dma_buf_fd = wsi_wl_wlegl_dma_buf_fd;
+       chain->base.image_info.create_mem = wsi_wl_create_wlegl_image_mem;

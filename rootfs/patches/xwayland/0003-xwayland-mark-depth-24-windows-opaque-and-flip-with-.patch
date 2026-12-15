@@ -1,0 +1,143 @@
+From c05b58191872b2ac0d6c57a488d02c5ee048db69 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:14:05 -0500
+Subject: [PATCH] xwayland: mark depth-24 windows opaque and flip with the
+ hybris glamor
+
+A depth-24 window's alpha byte is undefined, so a compositor that blends
+by the buffer's alpha shows what is behind it. Each rootless depth-24
+window now gets an opaque region of its whole surface, set before the
+buffer it comes with is attached (the window buffers' path and Present's
+flips) and sent again only when the size changes; it is taken back if the
+surface window changes to one with alpha. phoc (with stone-droidian's
+patch) draws a surface its opaque region covers without blending.
+
+Present flipped only with implicit or explicit sync, which the hybris
+glamor has neither of. The buffers it would flip are DRI3 buffers from
+clients that waited for their drawing before presenting (Mesa's X11
+swapchain does on KGSL, which attaches no fences), so flips are allowed
+with it: a fullscreen X11 program's own buffer goes to the compositor
+with no copy.
+
+Based on giuliac-ut's xwayland-0004 (Xwayland 23.2.6, for Mir).
+---
+ hw/xwayland/xwayland-present.c |  8 +++++-
+ hw/xwayland/xwayland-window.c  | 46 ++++++++++++++++++++++++++++++++++
+ hw/xwayland/xwayland-window.h  |  3 +++
+ 3 files changed, 56 insertions(+), 1 deletion(-)
+
+diff --git a/hw/xwayland/xwayland-present.c b/hw/xwayland/xwayland-present.c
+index 7b9a4ac..27a927a 100644
+--- a/hw/xwayland/xwayland-present.c
++++ b/hw/xwayland/xwayland-present.c
+@@ -793,8 +793,13 @@ xwl_present_check_flip(RRCrtcPtr crtc,
+         return FALSE;
+ 
+ #ifdef XWL_HAS_GLAMOR
++    /* The hybris glamor has neither, but the buffers it flips are DRI3
++     * buffers whose client waited for its drawing before presenting them
++     * (KGSL attaches no fences; Mesa's X11 swapchain waits there), so they
++     * are complete when they reach the compositor. */
+     if (!xwl_glamor_supports_implicit_sync(xwl_window->xwl_screen) &&
+-        !xwl_window->xwl_screen->explicit_sync)
++        !xwl_window->xwl_screen->explicit_sync &&
++        !xwl_window->xwl_screen->hybris)
+         return FALSE;
+ 
+     if (xwl_window->xwl_screen->glamor &&
+@@ -914,6 +919,7 @@ xwl_present_flip(present_vblank_ptr vblank, RegionPtr damage)
+     }
+ 
+     /* We can flip directly to the main surface (full screen window without clips) */
++    xwl_window_update_opaque_region(xwl_window);
+     wl_surface_attach(xwl_window->surface, buffer, 0, 0);
+ 
+     if (xorg_list_is_empty(&xwl_present_window->frame_callback_list)) {
+diff --git a/hw/xwayland/xwayland-window.c b/hw/xwayland/xwayland-window.c
+index ca9eaaa..7d21c5f 100644
+--- a/hw/xwayland/xwayland-window.c
++++ b/hw/xwayland/xwayland-window.c
+@@ -1964,6 +1964,51 @@ xwl_destroy_window(WindowPtr window)
+     return ret;
+ }
+ 
++/* A depth-24 window has no alpha: its pixels' fourth byte is undefined.
++ * Marking the whole surface opaque lets the compositor draw it without
++ * blending, whatever that byte holds, and so lets Present flip a depth-24
++ * client buffer. Set before each attach, as the region is double-buffered
++ * surface state that goes with the buffer; sent only when the size changed.
++ * Rootful mode marks its root surface opaque already
++ * (xwl_create_root_surface()). */
++void
++xwl_window_update_opaque_region(struct xwl_window *xwl_window)
++{
++    struct xwl_screen *xwl_screen = xwl_window->xwl_screen;
++    WindowPtr window = xwl_window->surface_window;
++    struct wl_region *region;
++    int width, height;
++
++    if (!xwl_screen->rootless)
++        return;
++
++    if (window->drawable.depth != 24) {
++        /* The surface window may have changed to one with alpha. */
++        if (xwl_window->opaque_width || xwl_window->opaque_height) {
++            wl_surface_set_opaque_region(xwl_window->surface, NULL);
++            xwl_window->opaque_width = xwl_window->opaque_height = 0;
++        }
++        return;
++    }
++
++    width = window->drawable.width + 2 * window->borderWidth;
++    height = window->drawable.height + 2 * window->borderWidth;
++    if (xwl_window->opaque_width == width &&
++        xwl_window->opaque_height == height)
++        return;
++
++    region = wl_compositor_create_region(xwl_screen->compositor);
++    if (region == NULL)
++        return;
++
++    wl_region_add(region, 0, 0, width, height);
++    wl_surface_set_opaque_region(xwl_window->surface, region);
++    wl_region_destroy(region);
++
++    xwl_window->opaque_width = width;
++    xwl_window->opaque_height = height;
++}
++
+ static Bool
+ xwl_window_attach_buffer(struct xwl_window *xwl_window)
+ {
+@@ -1983,6 +2028,7 @@ xwl_window_attach_buffer(struct xwl_window *xwl_window)
+         return FALSE;
+     }
+ 
++    xwl_window_update_opaque_region(xwl_window);
+     wl_surface_attach(xwl_window->surface, buffer, 0, 0);
+ 
+     /* Arbitrary limit to try to avoid flooding the Wayland
+diff --git a/hw/xwayland/xwayland-window.h b/hw/xwayland/xwayland-window.h
+index 30d49c6..bdfac5e 100644
+--- a/hw/xwayland/xwayland-window.h
++++ b/hw/xwayland/xwayland-window.h
+@@ -103,6 +103,8 @@ struct xwl_window {
+     /* If TRUE, the window buffer format supports scanout with implicit modifier */
+     Bool has_implicit_scanout_support;
+     struct wp_tearing_control_v1 *tearing_control;
++    /* The opaque region last set (rootless depth-24 windows), 0x0 if none */
++    int opaque_width, opaque_height;
+     struct wp_fractional_scale_v1 *fractional_scale;
+     int fractional_scale_numerator;
+     struct wp_linux_drm_syncobj_surface_v1 *surface_sync;
+@@ -145,6 +147,7 @@ void xwl_move_window(WindowPtr window,
+                      VTKind kind);
+ Bool xwl_destroy_window(WindowPtr window);
+ void xwl_window_post_damage(struct xwl_window *xwl_window);
++void xwl_window_update_opaque_region(struct xwl_window *xwl_window);
+ void xwl_window_create_frame_callback(struct xwl_window *xwl_window);
+ void xwl_window_surface_do_destroy(struct xwl_wl_surface *xwl_wl_surface);
+ void xwl_window_set_input_region(struct xwl_window *xwl_window, RegionPtr input_shape);
+-- 
+2.53.0
+
