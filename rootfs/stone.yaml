@@ -85,6 +85,20 @@ actions:
     packages:
       - droidian-extras
 
+  - action: overlay
+    description: stone's own builds (+stone, rootfs/stone-debs.lock) and the final apt pins
+    source: stone-debs
+    destination: /var/tmp/stone-own
+
+  - action: run
+    description: install stone's own builds over Droidian's, and pin them
+    chroot: true
+    command: >-
+      export DEBIAN_FRONTEND=noninteractive &&
+      install -m 644 /var/tmp/stone-own/50-stone-next /etc/apt/preferences.d/50-stone-next &&
+      apt-get install -y /var/tmp/stone-own/*.deb &&
+      rm -rf /var/tmp/stone-own
+
   - action: run
     description: clean droidian-phosh (upstream)
     chroot: true

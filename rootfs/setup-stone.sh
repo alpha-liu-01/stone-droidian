@@ -126,5 +126,7 @@ mkdir -p /usr/share/stone
         ofono-binder-plugin ofono-binder-plugin-ext-qti python3-gbinder \
         bluebinder phosh phoc libwlroots12a sensorfw-qt6 openssh-server e2fsprogs \
         2>/dev/null
+    echo "stone's own builds (rootfs/stone-debs.lock):"
+    dpkg-query -W -f '${Package} ${Version}\n' | grep -E '(stone|^mesa-vulkan-turnip-kgsl )'
 } > /usr/share/stone/build-info.txt
 cat /usr/share/stone/build-info.txt

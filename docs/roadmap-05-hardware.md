@@ -1017,6 +1017,19 @@ From stone-ut's feature lists (`roadmap-hardware-2.md` item 9, `roadmap-release.
 - wired headsets: 3.5 mm and USB (stone-ut `roadmap-hardware.md` item 6; the UCM profile has the ports);
 - other Bluetooth headsets.
 
+**Checked (2026-12-15):**
+- **Wired headsets:** tested by the user, working.
+- **Other Bluetooth headsets:** none at hand; not checked.
+- **Flight mode:** on and off from quick settings, working (the user).
+- **Hotspot:** quick settings' tile; NetworkManager's `Hotspot` connection (AP mode, which the Wi-Fi chip lists), SSID "Redmi Note 12 5G", 2.4 GHz channel 13, WPA-PSK, shared mode (10.42.0.1/24, dnsmasq DHCP, MASQUERADE out through `rmnet_data1`). The user's iPhone played a YouTube video through it: 2.6 Mbit/s over 10 s on both the hotspot and the mobile side (LTE, signal 1 %). Clients get IPv4 only (`ipv6.method auto`); enough for it.
+  - **With the screen off** (3-minute logger outside mobile-power-saver's reach): the screen off at 01:56:31, apps and services frozen 01:57:04-01:58:49. Traffic went on through the freeze in YouTube's bursts (10.2 and 7.6 Mbit/s), the iPhone stayed associated, NetworkManager was never frozen, and the video did not stop (the user).
+- **Wall clock (how):** the PMIC's RTC (`rtc-pm8xxx`, pmk8350) counts from 1970 and cannot be set (4069078 s on 2026-12-15). Droidian's `timekeeper.service` stores the offset to real time in `/userdata/android-data/time/timekeep` at shutdown (`timekeeper store`) and restores it at start. stone's init sets RTC + offset before systemd (`boot/init`; this boot: "clock set to 1797294993 (RTC 4048648 + timekeep offset 1793246345)"). `systemd-timesyncd` syncs from the network after that. The vendor's `time_daemon` stays off (`init.time_daemon_disabled.rc` in the vendor overlay).
+- **Offline charging, tested (the user, 2026-12-15):** shut down from the power menu, charger plugged in while off. The user saw the Redmi logo, a logo for a second (the bootloader's; Plymouth's theme here is `text`), then a green battery at 100 %. `boot-modes.log`: `mode=charger … pon=Triggered from CBL (External Power Supply)`. `boot/init` treats it as a normal boot (not recovery); in the Android container, Halium's `init.halium.rc` and the vendor's rc files start `charger`, `vendor.charger` and the charger monitor on the `charger` trigger, and Android's charger draws the battery. phoc never started in that boot, so nothing competed for the display. The power key reached the charger, which shut down (`sys.powerctl='shutdown'`, 46 s into the boot), and the phone then booted normally (`pon=Triggered from Hard Reset`). The battery reported 100 %, Charging, afterwards.
+- **Clock after the shutdown and the charger boot:** `stone-init: clock set to 1797318640 (RTC 4072296 + timekeep offset 1793246344)`; `systemd-timesyncd`'s first sync, 33 s into the boot, moved the clock by +1.75 s (the journal's realtime minus monotonic, before and after). No 1970 clock, as stone-ut had with the vendor's `time_daemon`.
+- **Second SIM: not checked** (no second SIM card). The image runs single SIM on purpose (item 2: ofono2mm exports every ofono modem at `ModemManager1/Modem/0`, and with both slots on, the empty one was the one ModemManager got; Droidian's `10-binder-dual-sim.conf` is set aside). A second SIM would need ofono2mm to export one ModemManager modem per ofono modem first.
+
+**Item 25, done (2026-12-15):** hotspot, flight mode, offline charging and the clock after shutdown work; wired headsets tested by the user. Not checked: other Bluetooth headsets and the second SIM (no hardware).
+
 ## 26. Vulkan
 
 Added 2026-12-14, after item 24's GPU API check found no Vulkan at all. Ubuntu Touch has hardware Vulkan 1.1 by default (UBports' `libvulkan1-hybris`), and the user's Dolphin port (`dolphin-ut`) uses it as its default backend.

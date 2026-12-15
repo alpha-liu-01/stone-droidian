@@ -67,6 +67,28 @@ if [ "$MODE" = stone ]; then
         echo "# Droidian's 10-droidian pins o=Droidian at 1002; this keeps these versions."
         awk '!/^#/ {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1003\n", $1, $2}' "$HERE/next-debs.lock"
     } > "$P/50-stone-next"
+    # stone's own builds (+stone, rootfs/patches/README.md) from the build
+    # drive, checked against rootfs/stone-debs.lock. stone.yaml installs them
+    # after Droidian's packages, with the final pin file: the next pins
+    # above, except for packages a +stone build replaces, then the +stone
+    # versions. (Until then the next pins hold, so the later apt steps
+    # cannot move the next packages.)
+    O=$SRC/stone/stone-debs
+    mkdir -p "$O"
+    awk '!/^#/ {print $3 "  " $4}' "$HERE/stone-debs.lock" | (cd "$W/debs-stone" && sha256sum -c --quiet -)
+    for f in $(awk '!/^#/ {print $4}' "$HERE/stone-debs.lock"); do
+        cp "$W/debs-stone/$f" "$O/"
+    done
+    {
+        echo "# stone: packages from Droidian's next snapshot (rootfs/next-debs.lock)."
+        echo "# Droidian's 10-droidian pins o=Droidian at 1002; this keeps these versions."
+        awk 'NR == FNR { if (!/^#/) own[$1] = 1; next }
+             !/^#/ && !($1 in own) {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1003\n", $1, $2}' \
+            "$HERE/stone-debs.lock" "$HERE/next-debs.lock"
+        echo
+        echo "# stone's own builds (rootfs/stone-debs.lock, rootfs/patches/README.md)."
+        awk '!/^#/ {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1003\n", $1, $2}' "$HERE/stone-debs.lock"
+    } > "$O/50-stone-next"
     RECIPE=stone/stone.yaml
 else
     RECIPE=generated/droidian.yaml
