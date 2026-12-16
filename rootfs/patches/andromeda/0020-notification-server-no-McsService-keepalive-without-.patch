@@ -1,0 +1,58 @@
+From 90d6dff4245a06b11220ef79e68904a8e67159ea Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:33:24 -0500
+Subject: [PATCH 20/21] notification server: no McsService keepalive without
+ microG
+
+The server started microG's McsService every two minutes (an lxc-attach and am startservice each time) and logged 'Failed to start McsService ... Not found' on images without microG, such as Waydroid's. Check once per session for com.google.android.gms and skip the keepalive if it is not there; the check runs again after the rootfs is unmounted.
+---
+ tools/actions/notification_server.py | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/tools/actions/notification_server.py b/tools/actions/notification_server.py
+index c0a8551..9f07d9b 100644
+--- a/tools/actions/notification_server.py
++++ b/tools/actions/notification_server.py
+@@ -299,6 +299,10 @@ def notifications_equal(a: dict, b: dict) -> bool:
+     )
+     return all(a.get(k) == b.get(k) for k in keys)
+ 
++# No microG in the image: no keepalive this session (checked again after the rootfs is
++# unmounted, so a microG installed later is picked up by the next session)
++mcs_unavailable = False
++
+ def run_mcs_service_once():
+     if not is_mounted(ROOTFS_PATH):
+         return
+@@ -318,6 +322,13 @@ def mcs_service_loop():
+         if not running or mcs_stop_event.is_set():
+             return
+ 
++        rc, _, _ = run_in_android_shell("pm path com.google.android.gms")
++        if rc != 0:
++            global mcs_unavailable
++            mcs_unavailable = True
++            logging.info("No com.google.android.gms (microG) in Android: no McsService keepalive")
++            return
++
+         run_mcs_service_once()
+ 
+         while running and not mcs_stop_event.is_set():
+@@ -340,6 +351,8 @@ def mcs_service_loop():
+ 
+ def ensure_mcs_scheduler_started():
+     global mcs_thread, mcs_started
++    if mcs_unavailable:
++        return
+     with mcs_lock:
+         if mcs_started:
+             if mcs_thread is not None and mcs_thread.is_alive():
+@@ -381,6 +394,8 @@ def poll_notifications_loop():
+ 
+     while running:
+         if not is_mounted(ROOTFS_PATH):
++            global mcs_unavailable
++            mcs_unavailable = False
+             mcs_stop_event.set()
+             monitor_mounts()
+ 

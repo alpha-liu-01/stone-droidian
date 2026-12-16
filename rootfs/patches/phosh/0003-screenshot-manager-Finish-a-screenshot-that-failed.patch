@@ -1,0 +1,40 @@
+From 9644d2117efc8c849065b59150eaffa0ffe32c12 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 15:45:15 -0500
+Subject: [PATCH 3/4] screenshot-manager: Finish a screenshot that failed
+
+When copying an output failed, the screenshot's frames were kept, so
+every later screenshot was refused as already in progress until phosh
+restarted. Taking one with the screen blank (power + volume down) is
+enough to get there. Free them, and complete the D-Bus call only when
+there is one: screenshots from the power menu or keys have none.
+---
+ src/screenshot-manager.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/src/screenshot-manager.c b/src/screenshot-manager.c
+index 2dfb433..3c17cee 100644
+--- a/src/screenshot-manager.c
++++ b/src/screenshot-manager.c
+@@ -729,10 +729,14 @@ maybe_screencopy_done (PhoshScreenshotManager *self)
+ 
+   /* With a failure no need to merge pixbufs */
+   if (failed) {
+-    phosh_dbus_screenshot_complete_screenshot (PHOSH_DBUS_SCREENSHOT (self),
+-                                               self->frames->invocation,
+-                                               FALSE,
+-                                               self->frames->filename ?: "");
++    if (self->frames->invocation) {
++      phosh_dbus_screenshot_complete_screenshot (PHOSH_DBUS_SCREENSHOT (self),
++                                                 self->frames->invocation,
++                                                 FALSE,
++                                                 self->frames->filename ?: "");
++    }
++    /* Done with this screenshot, or every later one is refused as in progress */
++    g_clear_pointer (&self->frames, screencopy_frames_dispose);
+     return;
+   }
+ 
+-- 
+2.53.0
+

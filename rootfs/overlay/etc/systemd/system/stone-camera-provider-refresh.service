@@ -1,0 +1,10 @@
+[Unit]
+Description=Restart the camera provider after the display composer (re)starts
+Documentation=file:///usr/lib/stone/camera-provider-refresh.sh
+# Started by android-service@hwcomposer.service (its drop-in 30-stone-camera-provider.conf)
+# each time the composer starts; not before phosh, so the desktop doesn't wait for it.
+After=android-service@hwcomposer.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /usr/lib/stone/camera-provider-refresh.sh

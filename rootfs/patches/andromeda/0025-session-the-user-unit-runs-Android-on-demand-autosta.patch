@@ -1,0 +1,157 @@
+From e4b89fa72d84e52f60fe9ca0aa19871a3e25f626 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:06:32 -0500
+Subject: [PATCH 25/30] session: the user unit runs Android on demand,
+ autostart in its own unit
+
+andromeda-session.service started only when ~/.android_enable existed,
+so nothing else could start it: Settings' Android panel and phosh's
+Android quick setting ran `andromeda session start` themselves, and an
+Android app's launcher started the session inline when Android was off.
+The session then lived in that program's cgroup; an app's scope is
+frozen while the screen is off (mobile-power-saver), and with it the
+sensors bridge Android's boot waits for.
+
+- andromeda-session.service has no condition and no 15 s wait: it is the
+  session, started by whatever wants Android.
+- andromeda-autostart.service (in gnome-session.target.wants instead)
+  starts it 15 s after login when ~/.android_enable exists. Its start
+  returns at once, so gnome-session.target no longer waits for those
+  15 s.
+- An app launched while Android is off starts the unit, says so in a
+  notification, and launches the app once furios.android.userunlocked is
+  true (at most 180 s). Without a unit the old ways remain.
+---
+ Makefile                            |  1 +
+ debian/links                        |  2 +-
+ systemd/andromeda-autostart.service | 10 ++++++
+ systemd/andromeda-session.service   |  8 ++---
+ tools/actions/app_manager.py        | 50 ++++++++++++++++++++++++++++-
+ 5 files changed, 65 insertions(+), 6 deletions(-)
+ create mode 100644 systemd/andromeda-autostart.service
+
+diff --git a/Makefile b/Makefile
+index 192777f..9830c7c 100644
+--- a/Makefile
++++ b/Makefile
+@@ -57,6 +57,7 @@ install:
+ 		cp systemd/andromeda-notification-server.service $(INSTALL_SYSD_DIR); \
+ 		cp systemd/andromeda-statechange-server.service $(INSTALL_SYSD_DIR); \
+ 		cp systemd/andromeda-session.service $(INSTALL_SYSD_USER_DIR); \
++		cp systemd/andromeda-autostart.service $(INSTALL_SYSD_USER_DIR); \
+ 	fi
+ 	if [ $(USE_NFTABLES) = 1 ]; then \
+ 		sed '/LXC_USE_NFT=/ s/false/true/' -i $(INSTALL_ANDROMEDA_DIR)/data/scripts/andromeda-net.sh; \
+diff --git a/debian/links b/debian/links
+index f32ed78..0837162 100644
+--- a/debian/links
++++ b/debian/links
+@@ -1 +1 @@
+-/usr/lib/systemd/user/andromeda-session.service /usr/lib/systemd/user/gnome-session.target.wants/andromeda-session.service
++/usr/lib/systemd/user/andromeda-autostart.service /usr/lib/systemd/user/gnome-session.target.wants/andromeda-autostart.service
+diff --git a/systemd/andromeda-autostart.service b/systemd/andromeda-autostart.service
+new file mode 100644
+index 0000000..ea3b26b
+--- /dev/null
++++ b/systemd/andromeda-autostart.service
+@@ -0,0 +1,10 @@
++[Unit]
++Description=Android session autostart
++ConditionPathExists=%h/.android_enable
++After=sm.puri.Phosh.service
++
++# A short-lived unit, so that gnome-session.target does not wait the 15 s for the
++# desktop to settle
++[Service]
++Type=simple
++ExecStart=/bin/sh -c 'sleep 15 && exec /usr/bin/systemctl --user start --no-block andromeda-session.service'
+diff --git a/systemd/andromeda-session.service b/systemd/andromeda-session.service
+index bb22f24..9ee92c1 100644
+--- a/systemd/andromeda-session.service
++++ b/systemd/andromeda-session.service
+@@ -1,12 +1,12 @@
+ [Unit]
+-Description=Android session autostart
++Description=Android session
+ After=sm.puri.Phosh.service
+-ConditionPathExists=|/home/droidian/.android_enable
+-ConditionPathExists=|/home/furios/.android_enable
+ 
++# Started at login by andromeda-autostart.service when ~/.android_enable exists, and on
++# demand: Settings' Android panel, the Android quick setting, an Android app's launcher.
+ [Service]
+ Type=simple
+ ExecStartPre=-/usr/bin/andromeda session stop
+ ExecStartPre=-/usr/bin/gdbus wait -e org.gnome.SessionManager
+-ExecStartPre=/usr/bin/sleep 15
+ ExecStart=-/usr/bin/andromeda session start
++TimeoutStopSec=30
+diff --git a/tools/actions/app_manager.py b/tools/actions/app_manager.py
+index 71153c5..e4c7bf7 100644
+--- a/tools/actions/app_manager.py
++++ b/tools/actions/app_manager.py
+@@ -84,12 +84,60 @@ def maybeLaunchLater(args, launchNow):
+             logging.error("Failed to unfreeze container. Trying to launch anyways...")
+         launchNow()
+     except dbus.DBusException:
+-        if shutil.which("dex") is not None and os.path.exists("/usr/share/applications/gnome-andromeda-panel.desktop"):
++        if startSessionUnit():
++            if waitForUnlock(SESSION_START_TIMEOUT_SEC):
++                launchNow()
++            else:
++                logging.error("Android did not come up in {} s".format(SESSION_START_TIMEOUT_SEC))
++                notify("Android did not start", "Try again, or see 'andromeda log'.")
++        elif shutil.which("dex") is not None and os.path.exists("/usr/share/applications/gnome-andromeda-panel.desktop"):
+             subprocess.run(["dex", "/usr/share/applications/gnome-andromeda-panel.desktop"], stdout=subprocess.PIPE)
+         else:
+             logging.error("Starting andromeda session")
+             tools.actions.session_manager.start(args, launchNow, background=False)
+ 
++SESSION_UNIT = "andromeda-session.service"
++SESSION_START_TIMEOUT_SEC = 180
++
++def notify(summary, body):
++    try:
++        bus = dbus.SessionBus()
++        notifications = dbus.Interface(
++            bus.get_object("org.freedesktop.Notifications", "/org/freedesktop/Notifications"),
++            "org.freedesktop.Notifications")
++        notifications.Notify("Android", 0, "andromeda", summary, body, [],
++                             {"urgency": dbus.Byte(0)}, 5000)
++    except dbus.DBusException as e:
++        logging.debug("No notification: {}".format(e))
++
++# Android runs in the systemd user unit, so that the session is the unit's and not the
++# launching app's (an app's scope is frozen while the screen is off). Start the unit when
++# there is one, and wait for Android's user to be unlocked before launching.
++def startSessionUnit():
++    if shutil.which("systemctl") is None:
++        return False
++    loaded = subprocess.run(["systemctl", "--user", "show", "-P", "LoadState", SESSION_UNIT],
++                            capture_output=True, text=True, check=False)
++    if loaded.stdout.strip() != "loaded":
++        return False
++    logging.info("Starting {}".format(SESSION_UNIT))
++    notify("Starting Android", "The app opens once Android is up.")
++    started = subprocess.run(["systemctl", "--user", "start", "--no-block", SESSION_UNIT],
++                             check=False)
++    return started.returncode == 0
++
++def waitForUnlock(timeout):
++    deadline = time.monotonic() + timeout
++    while time.monotonic() < deadline:
++        try:
++            tools.helpers.ipc.DBusSessionService().Ping()
++            if tools.helpers.ipc.DBusContainerService().Getprop("furios.android.userunlocked") == "true":
++                return True
++        except dbus.DBusException:
++            pass
++        time.sleep(1)
++    return False
++
+ def launch(args):
+     def justLaunch():
+         platformService = IPlatform.get_service(args)
+-- 
+2.53.0
+

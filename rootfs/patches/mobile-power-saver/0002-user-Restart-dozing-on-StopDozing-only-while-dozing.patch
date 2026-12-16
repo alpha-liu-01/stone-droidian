@@ -1,0 +1,113 @@
+From a45beec11f910777f7252604909332d2743c5e1f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:08:29 -0500
+Subject: [PATCH] user: Restart dozing on StopDozing only while dozing
+
+StopDozing stops dozing and starts it again, to wake the apps while
+the screen is off. headphone-manager calls it when a Bluetooth device
+connects, also with the screen on, when dozing does not run: the
+restart then froze every app and service 30 s later (DOZING_PRE_SLEEP),
+screen on, and set the CPU governors to powersave, until the screen
+went off and on again. Seen with a Bluetooth gamepad connecting while a
+game ran: the game froze, and the shell could not close it.
+
+Track whether dozing runs (dozing_start() to dozing_stop()) and
+ignore StopDozing outside it. A second dozing_start() without a stop
+now stops first, so the apps frozen from the old list are thawed
+before the list is replaced.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ user/bus.c    |  9 +++++++++
+ user/dozing.c | 23 +++++++++++++++++++++++
+ user/dozing.h |  1 +
+ 3 files changed, 33 insertions(+)
+
+diff --git a/user/bus.c b/user/bus.c
+index 727c8a6..c8fdd45 100644
+--- a/user/bus.c
++++ b/user/bus.c
+@@ -54,6 +54,15 @@ on_mps_proxy_signal (GDBusProxy  *proxy,
+     } else if (g_strcmp0 (signal_name, "StopDozing") == 0) {
+         Dozing *dozing = dozing_get_default ();
+ 
++        /* StopDozing restarts dozing, to wake the apps while the screen is off
++         * (headphone-manager calls it when a Bluetooth device connects). With the
++         * screen on, dozing does not run: restarting it froze every app and
++         * service 30 s later, screen on, until the screen went off and on again. */
++        if (!dozing_is_active (dozing)) {
++            g_message ("StopDozing: not dozing (screen on), nothing to restart");
++            return;
++        }
++
+         bus_set_value (self,
+                        "little-cluster-powersave",
+                        g_variant_new ("b", FALSE));
+diff --git a/user/dozing.c b/user/dozing.c
+index 055832b..61998f8 100644
+--- a/user/dozing.c
++++ b/user/dozing.c
+@@ -59,6 +59,9 @@ struct _DozingPrivate {
+     guint type;
+     guint timeout_id;
+ 
++    /* Between dozing_start() and dozing_stop(): the screen is off. */
++    gboolean active;
++
+     gboolean radio_power_saving;
+ 
+     guint modem_timeout_id;
+@@ -442,7 +445,13 @@ dozing_get_default (void)
+ void
+ dozing_start (Dozing  *self)
+ {
++    /* Started again without a stop (two screen-off signals): stop first, so the apps
++     * frozen from the old list are thawed before the list is replaced. */
++    if (self->priv->active)
++        dozing_stop (self);
++
+     g_clear_handle_id (&self->priv->timeout_id, g_source_remove);
++    self->priv->active = TRUE;
+ 
+     self->priv->apps = get_applications();
+ 
+@@ -468,6 +477,7 @@ dozing_stop (Dozing  *self)
+ {
+     const char *app;
+ 
++    self->priv->active = FALSE;
+     g_clear_handle_id (&self->priv->timeout_id, g_source_remove);
+ 
+     powersave_modem (self, FALSE);
+@@ -484,3 +494,16 @@ dozing_stop (Dozing  *self)
+     g_list_free_full (self->priv->apps, g_free);
+     self->priv->apps = NULL;
+ }
++
++/**
++ * dozing_is_active:
++ *
++ * Whether dozing runs: between dozing_start() (screen off) and dozing_stop().
++ *
++ * @param #Dozing
++ */
++gboolean
++dozing_is_active (Dozing  *self)
++{
++    return self->priv->active;
++}
+diff --git a/user/dozing.h b/user/dozing.h
+index 3d8fb19..10b0b3f 100644
+--- a/user/dozing.h
++++ b/user/dozing.h
+@@ -49,6 +49,7 @@ GObject*        dozing_new                 (void);
+ Dozing         *dozing_get_default         (void);
+ void            dozing_start               (Dozing  *dozing);
+ void            dozing_stop                (Dozing  *dozing);
++gboolean        dozing_is_active           (Dozing  *dozing);
+ G_END_DECLS
+ 
+ #endif
+-- 
+2.53.0
+

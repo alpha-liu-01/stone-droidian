@@ -1,0 +1,123 @@
+From 8a6ef3528841bb2aba3827024b62e2d94a1f671a Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 08:41:43 -0500
+Subject: [PATCH] propwatch: wait on a property without polling, for Andromeda
+
+Andromeda's statechange server runs `propwatch NAME` through lxc-attach
+and reads one line: the property's value after its next change. Without
+the binary every call returned at once and its watchers spun, starting
+lxc-attach back to back (13% of a core and 3% in lxc-start on stone).
+
+propwatch uses __system_property_wait, so it sleeps on the property
+area's futex until the property changes or is created.
+
+propwatch.rc sets furios.android.userunlocked=true once user 0's
+credential-encrypted storage is available: the statechange server waits
+on it for the unlock, and the shared folder mount checks it.
+---
+ product.mk              |  5 +++++
+ propwatch/Android.bp    |  9 ++++++++
+ propwatch/propwatch.cpp | 48 +++++++++++++++++++++++++++++++++++++++++
+ propwatch/propwatch.rc  |  3 +++
+ 4 files changed, 65 insertions(+)
+ create mode 100644 propwatch/Android.bp
+ create mode 100644 propwatch/propwatch.cpp
+ create mode 100644 propwatch/propwatch.rc
+
+diff --git a/product.mk b/product.mk
+index a5ae9e3..362caa1 100644
+--- a/product.mk
++++ b/product.mk
+@@ -32,6 +32,11 @@ PRODUCT_COPY_FILES += \
+ PRODUCT_PACKAGES += \
+     init.waydroid.rc
+ 
++# propwatch, for the Andromeda host tools: waits on a property without polling, and
++# furios.android.userunlocked once user 0's credential storage is unlocked
++PRODUCT_PACKAGES += \
++    propwatch
++
+ # Dummy libnfc-nci.conf
+ PRODUCT_PACKAGES += \
+     libnfc-nci.conf
+diff --git a/propwatch/Android.bp b/propwatch/Android.bp
+new file mode 100644
+index 0000000..aae7212
+--- /dev/null
++++ b/propwatch/Android.bp
+@@ -0,0 +1,9 @@
++// propwatch: blocks until an Android property changes and prints its new value.
++// The Andromeda host tools (statechange server) run it through lxc-attach to wait
++// for a property without polling.
++cc_binary {
++    name: "propwatch",
++    srcs: ["propwatch.cpp"],
++    init_rc: ["propwatch.rc"],
++    cflags: ["-Wall", "-Werror"],
++}
+diff --git a/propwatch/propwatch.cpp b/propwatch/propwatch.cpp
+new file mode 100644
+index 0000000..609f8b1
+--- /dev/null
++++ b/propwatch/propwatch.cpp
+@@ -0,0 +1,48 @@
++/*
++ * propwatch NAME
++ *
++ * Waits until the property NAME changes (or is created) and prints its new value.
++ * Uses the property area's futex wait: no polling while it waits.
++ * Exit status: 0 after printing, 2 on bad usage.
++ */
++#include <stdint.h>
++#include <stdio.h>
++#include <string.h>
++#include <sys/system_properties.h>
++
++static void print_value(const prop_info* pi) {
++    __system_property_read_callback(
++            pi,
++            [](void*, const char*, const char* value, uint32_t) {
++                printf("%s\n", value);
++                fflush(stdout);
++            },
++            nullptr);
++}
++
++int main(int argc, char** argv) {
++    if (argc != 2 || argv[1][0] == '\0') {
++        fprintf(stderr, "usage: propwatch NAME\n");
++        return 2;
++    }
++    const char* name = argv[1];
++
++    const prop_info* pi = __system_property_find(name);
++    if (pi == nullptr) {
++        // Not set yet: wait on the global serial until it appears.
++        uint32_t global = __system_property_area_serial();
++        while ((pi = __system_property_find(name)) == nullptr) {
++            __system_property_wait(nullptr, global, &global, nullptr);
++        }
++        print_value(pi);
++        return 0;
++    }
++
++    uint32_t serial = __system_property_serial(pi);
++    uint32_t new_serial = serial;
++    while (new_serial == serial) {
++        __system_property_wait(pi, serial, &new_serial, nullptr);
++    }
++    print_value(pi);
++    return 0;
++}
+diff --git a/propwatch/propwatch.rc b/propwatch/propwatch.rc
+new file mode 100644
+index 0000000..f4ee1fc
+--- /dev/null
++++ b/propwatch/propwatch.rc
+@@ -0,0 +1,3 @@
++# Properties the Andromeda host tools wait on with propwatch.
++on property:sys.user.0.ce_available=true
++    setprop furios.android.userunlocked true
+-- 
+2.53.0
+

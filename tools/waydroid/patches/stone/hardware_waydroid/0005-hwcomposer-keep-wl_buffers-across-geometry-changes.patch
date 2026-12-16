@@ -1,0 +1,128 @@
+From b8ed415dcd5285e636ccd63fcdc0e868c8449b07 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 16:52:18 -0500
+Subject: [PATCH 5/5] hwcomposer: keep wl_buffers across geometry changes
+
+Android 16's SurfaceFlinger flags most frames as geometry changes, and
+each one emptied the buffer map: every layer of every frame got a new
+wl_buffer, and the compositor a new gralloc import (76 a second for one
+app window while a video played). Keep the map; a cached buffer is reused
+only while its handle still has the same metadata and the same allocation
+(the first fd's file), and buffers left unpresented for about two seconds
+are dropped.
+---
+ hwcomposer/hwcomposer.cpp | 48 +++++++++++++++++++++++++++++++++++----
+ hwcomposer/wayland-hwc.h  |  6 +++++
+ 2 files changed, 49 insertions(+), 5 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 01f0223..06db311 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -23,6 +23,7 @@
+ #include <stdlib.h>
+ #include <sys/time.h>
+ #include <sys/resource.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #include <wayland-client.h>
+ #include <sys/socket.h>
+@@ -88,13 +89,46 @@ namespace {
+         return src;
+     }
+ 
++    /* The allocation behind a handle: its first fd's file. A handle address
++     * can come back for a new buffer once the old one is freed; its dma-buf
++     * is then a different file. */
++    bool handle_identity(buffer_handle_t handle, dev_t *dev, ino_t *ino) {
++        struct stat st;
++        if (!handle || handle->numFds < 1 || fstat(handle->data[0], &st) != 0)
++            return false;
++        *dev = st.st_dev;
++        *ino = st.st_ino;
++        return true;
++    }
++
++    /* Frames a cached wl_buffer may go unpresented before it is dropped:
++     * about two seconds. Android 16's SurfaceFlinger flags most frames as
++     * geometry changes, so clearing the map on each of those (as on Android
++     * 13) made a wl_buffer, and a gralloc import in the compositor, for
++     * every layer of every frame. */
++    constexpr uint64_t kBufferIdleFrames = 240;
++    uint64_t frame_counter = 0;
++
++    void evict_idle_buffers(waydroid_hwc_composer_device_1 *pdev) {
++        auto &map = pdev->display->ctl->buffer_map;
++        for (auto it = map.begin(); it != map.end();) {
++            if (frame_counter - it->second->last_used > kBufferIdleFrames)
++                it = map.erase(it);
++            else
++                ++it;
++        }
++    }
++
+     std::shared_ptr<buffer> find_cached_buffer(waydroid_hwc_composer_device_1 *pdev, const buffer_metadata &metadata, buffer_handle_t handle) {
+         auto it = pdev->display->ctl->buffer_map.find(handle);
+         if (it != pdev->display->ctl->buffer_map.end()) {
+-            /* FIXME We can't be sure that our cached buffer actually refers to the buffer corresponding to the given handle
+-             * It's possible that a new buffer got the same handle after the old one was destroyed
+-             * At least check for the metadata to match. This way this situation is hopefully unlikely */
+-            if (it->second->metadata != metadata) {
++            /* A new buffer can get the handle of one destroyed: check that the
++             * metadata and the allocation are still the same. */
++            dev_t dev = 0;
++            ino_t ino = 0;
++            bool same_allocation = !handle_identity(handle, &dev, &ino) ||
++                    (dev == it->second->fd_dev && ino == it->second->fd_ino);
++            if (it->second->metadata != metadata || !same_allocation) {
+                 pdev->display->ctl->buffer_map.erase(it);
+             } else {
+                 return it->second;
+@@ -130,6 +164,7 @@ namespace {
+                 ALOGE("failed to create a wayland buffer");
+                 return nullptr;
+             }
++            handle_identity(layer->handle, &result->fd_dev, &result->fd_ino);
+             auto emplace_result = pdev->display->ctl->buffer_map.emplace(layer->handle, std::shared_ptr<buffer>(std::move(result)));
+             assert(emplace_result.second);
+             buf = emplace_result.first->second;
+@@ -140,6 +175,7 @@ namespace {
+                       creates, pdev->display->ctl->buffer_map.size());
+         }
+ 
++        buf->last_used = frame_counter;
+         if (buf->isShm)
+             gralloc_handler.update_shm_buffer(pdev->display, buf.get());
+         return buf;
+@@ -877,8 +913,10 @@ static int hwc_set(struct hwc_composer_device_1* dev,size_t numDisplays,
+             ALOGI("geometry changed #%u with same layer set: %s (map=%zu)",
+                   geom_count, names.c_str(), pdev->display->ctl->buffer_map.size());
+         }
+-        pdev->display->ctl->buffer_map.clear();
+     }
++    frame_counter++;
++    if (frame_counter % 60 == 0)
++        evict_idle_buffers(pdev);
+ 
+     auto& mode = pdev->selected_mode;
+     mode->setup_set(pdev, contents);
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index 79009b4..ecae78a 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -146,6 +146,12 @@ struct buffer {
+ 
+     buffer_handle_t handle = nullptr;
+     buffer_metadata metadata {};
++    /* Identity of the gralloc allocation behind handle (its first fd), so a
++     * handle address reused for a new buffer is not taken for the old one,
++     * and the frame it was last presented in, for evicting it from the map. */
++    dev_t fd_dev = 0;
++    ino_t fd_ino = 0;
++    uint64_t last_used = 0;
+ 
+     bool isShm = false;
+     void *shm_data = nullptr;
+-- 
+2.53.0
+

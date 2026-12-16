@@ -1,0 +1,41 @@
+From 9f9733f55c6765bca53a99497e53cd3b3382b189 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:13:48 -0500
+Subject: [PATCH 06/21] container: run waydroid-sensord when it is installed
+
+Upstream Waydroid starts waydroid-sensord (SensorFW sensors for Android, Droidian's waydroid-sensors package) with the container and stops it with it. Andromeda dropped that for its own andromeda-sensors service; bring it back for hosts that have waydroid-sensors instead.
+---
+ tools/actions/container_manager.py | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 9f20b55..d4f5ddf 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -374,6 +374,11 @@ def do_start(args, session):
+                "/data/scripts/andromeda-net.sh", "start"]
+     tools.helpers.run.user(args, command)
+ 
++    # Sensors: Waydroid's SensorFW bridge, when installed in place of andromeda-sensors
++    if which("waydroid-sensord") and not os.path.exists("/usr/libexec/andromeda-sensors"):
++        tools.helpers.run.user(
++            args, ["waydroid-sensord", "/dev/" + args.HWBINDER_DRIVER], output="background")
++
+     # Cgroup hacks
+     if os.path.ismount("/sys/fs/cgroup/schedtune"):
+         command = ["umount", "-l", "/sys/fs/cgroup/schedtune"]
+@@ -426,6 +431,14 @@ def stop(args, quit_session=True):
+                    "/data/scripts/andromeda-net.sh", "stop"]
+         tools.helpers.run.user(args, command, check=False)
+ 
++        # Sensors
++        if which("waydroid-sensord"):
++            command = ["pidof", "waydroid-sensord"]
++            pid = tools.helpers.run.user(args, command, check=False, output_return=True).strip()
++            if pid:
++                command = ["kill", "-9"] + pid.split()
++                tools.helpers.run.user(args, command, check=False)
++
+         # Umount rootfs
+         helpers.images.umount_rootfs(args)
+ 

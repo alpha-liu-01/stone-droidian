@@ -1,0 +1,211 @@
+From 44192c688e59584e855caa957f02869ec91c4b9c Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 08:45:44 -0500
+Subject: [PATCH 22/24] notification server: read notifications when Android
+ logs a change
+
+The server polled every 3 seconds: one lxc-attach for `cmd notification
+list` and one more for `cmd notification get` of every notification
+shown, also those from the "android" package it then skipped.
+
+Android's event log has an entry for every posted, updated and removed
+notification (notification_enqueue, notification_canceled,
+notification_cancel_all, notification_unsnooze). A logcat filtered to
+those tags now runs in the container, and the server reads the
+notifications only when it prints, after 0.3 s for a burst to settle,
+and every 5 minutes in case the tags miss something.
+
+A read is one lxc-attach: a shell loop prints each key and its `get`,
+leaving out the "android" package. While the logcat is down (Android
+starting, logd gone) the server polls every 3 seconds as before, and the
+logcat is restarted with a growing delay when it keeps exiting at once.
+---
+ tools/actions/notification_server.py | 131 ++++++++++++++++++++++++++-
+ 1 file changed, 126 insertions(+), 5 deletions(-)
+
+diff --git a/tools/actions/notification_server.py b/tools/actions/notification_server.py
+index 9f07d9b..dac6807 100644
+--- a/tools/actions/notification_server.py
++++ b/tools/actions/notification_server.py
+@@ -22,6 +22,32 @@ LXC_NAME = "andromeda"
+ 
+ POLL_INTERVAL_SEC = 3
+ 
++# Android's event log has an entry for every posted, updated and removed notification.
++# A logcat filtered to those tags runs in the container, and the notifications are read
++# again only when it prints. A slow full read catches anything the tags miss.
++EVENT_TAGS = (
++    "notification_enqueue",
++    "notification_canceled",
++    "notification_cancel_all",
++    "notification_unsnooze",
++)
++EVENT_SETTLE_SEC = 0.3
++FALLBACK_SWEEP_SEC = 300
++EVENT_WATCH_MIN_UPTIME_SEC = 10
++EVENT_WATCH_BACKOFF_MAX_SEC = 60
++
++KEY_MARKER = "@@andromeda-notification-key@@"
++# One lxc-attach for the whole read: the keys, then `get` for each key that is not from
++# the "android" package (skipped below anyway)
++SWEEP_SCRIPT = (
++    'keys=$(cmd notification list) || exit 1; '
++    'printf "%s\\n" "$keys" | while IFS= read -r k; do '
++    '[ -n "$k" ] || continue; '
++    'p=${k#*"|"}; p=${p%%"|"*}; [ "$p" = android ] && continue; '
++    'echo "' + KEY_MARKER + '$k"; cmd notification get "$k"; '
++    'done; exit 0'
++)
++
+ MCS_SERVICE_COMPONENT = "com.google.android.gms/org.microg.gms.gcm.McsService"
+ MCS_SERVICE_INTERVAL_SEC = 120
+ 
+@@ -182,6 +208,88 @@ def cmd_notification_get(notification_key: str) -> str:
+         raise RuntimeError(f"cmd notification get failed key={notification_key} rc={rc}: {err.strip()}")
+     return out
+ 
++def cmd_notification_sweep() -> dict[str, str]:
++    rc, out, err = run_in_android_shell(SWEEP_SCRIPT)
++    if rc != 0:
++        raise RuntimeError(f"notification sweep failed rc={rc}: {err.strip()}")
++    result: dict[str, str] = {}
++    key = None
++    lines: list[str] = []
++    for line in out.splitlines():
++        if line.startswith(KEY_MARKER):
++            if key is not None:
++                result[key] = "\n".join(lines)
++            key = line[len(KEY_MARKER):].strip()
++            lines = []
++        elif key is not None:
++            lines.append(line)
++    if key is not None:
++        result[key] = "\n".join(lines)
++    return result
++
++event_wakeup = threading.Event()
++event_watch_ok = False
++event_watch_proc = None
++event_watch_thread = None
++
++def event_watch_loop():
++    global event_watch_proc, event_watch_ok
++    cmd = [
++        "lxc-attach", "-P", LXC_PATH, "-n", LXC_NAME, "--clear-env", "--",
++        "/system/bin/logcat", "-b", "events", "-T", "1", "-v", "brief", "-s",
++    ] + [f"{tag}:I" for tag in EVENT_TAGS]
++    backoff = 1
++    while running:
++        if not is_mounted(ROOTFS_PATH):
++            event_watch_ok = False
++            time.sleep(2)
++            continue
++        started = time.monotonic()
++        try:
++            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
++                                    text=True, errors="replace")
++        except OSError as e:
++            logging.warning(f"Failed to start the notification event watch: {e}")
++            proc = None
++        if proc is not None:
++            event_watch_proc = proc
++            event_watch_ok = True
++            for line in proc.stdout:
++                if not running:
++                    break
++                if line.startswith("-"):
++                    continue
++                event_wakeup.set()
++            try:
++                proc.kill()
++            except OSError:
++                pass
++            proc.wait()
++            event_watch_proc = None
++        event_watch_ok = False
++        if not running:
++            break
++        # Back off when logcat keeps exiting at once (no Android yet, no logd)
++        if time.monotonic() - started >= EVENT_WATCH_MIN_UPTIME_SEC:
++            backoff = 1
++        else:
++            backoff = min(backoff * 2, EVENT_WATCH_BACKOFF_MAX_SEC)
++        logging.debug(f"notification event watch ended, restarting in {backoff}s")
++        waited = 0
++        while running and waited < backoff:
++            time.sleep(1)
++            waited += 1
++        # Notifications may have changed while nothing watched
++        event_wakeup.set()
++
++def wait_for_change():
++    # Polls every POLL_INTERVAL_SEC only while the event watch is down
++    timeout = FALLBACK_SWEEP_SEC if event_watch_ok else POLL_INTERVAL_SEC
++    if event_wakeup.wait(timeout):
++        # let a burst of posts settle into one read
++        time.sleep(EVENT_SETTLE_SEC)
++    event_wakeup.clear()
++
+ def strip_wrapped_parens(s: str) -> str:
+     s2 = s.rstrip()
+     if s2.endswith(")"):
+@@ -400,20 +508,19 @@ def poll_notifications_loop():
+             monitor_mounts()
+ 
+         try:
+-            keys = cmd_notification_list()
++            records = cmd_notification_sweep()
+             ensure_mcs_scheduler_started()
+         except Exception as e:
+             logging.error(f"Failed to list notifications: {e}")
+-            time.sleep(POLL_INTERVAL_SEC)
++            wait_for_change()
+             continue
+ 
+         notifications: dict[str, dict] = {}
+         mpris: dict[str, dict] = {}
+ 
+         # analyse and send notifications
+-        for key in keys:
++        for key, out in records.items():
+             try:
+-                out = cmd_notification_get(key)
+                 n = parse_notification_get_output(out, key)
+ 
+                 # skip system-generated notifications from the Android system package
+@@ -508,7 +615,9 @@ def poll_notifications_loop():
+ 
+         old_notifications = notifications
+         old_mpris = mpris
+-        time.sleep(POLL_INTERVAL_SEC)
++        if not running:
++            break
++        wait_for_change()
+ 
+ def start(_args):
+     global running, loop_thread, mainloop_thread
+@@ -523,9 +632,21 @@ def start(_args):
+     loop_thread = threading.Thread(target=poll_notifications_loop, name="notification-poll")
+     loop_thread.start()
+ 
++    global event_watch_thread
++    event_watch_thread = threading.Thread(target=event_watch_loop, name="notification-events",
++                                          daemon=True)
++    event_watch_thread.start()
++
+ def stop(_args):
+     global running, loop_thread, mainloop, mainloop_thread, mcs_thread, mcs_started, dbus_interface_obj
+     running = False
++    event_wakeup.set()
++    proc = event_watch_proc
++    if proc is not None:
++        try:
++            proc.kill()
++        except OSError:
++            pass
+ 
+     if loop_thread is not None:
+         loop_thread.join()
+-- 
+2.53.0
+

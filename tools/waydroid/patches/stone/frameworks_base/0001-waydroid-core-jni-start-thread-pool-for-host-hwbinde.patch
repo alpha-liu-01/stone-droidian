@@ -1,0 +1,27 @@
+From 3629f4aea5be4ae9014a521f2e12f7ee8c357e3c Mon Sep 17 00:00:00 2001
+From: Asriel Dreemurr <asriel.danctnix@gmail.com>
+Date: Tue, 15 Dec 2026 23:06:59 -0500
+Subject: [PATCH] (waydroid) core/jni: start thread pool for host hwbinder when
+ needed
+
+Change-Id: I8cf3c9134821df7a253bc9dcbce2320ae24d7bc6
+---
+ core/jni/android_os_HwBinder.cpp | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/core/jni/android_os_HwBinder.cpp b/core/jni/android_os_HwBinder.cpp
+index 8060e6232..ce3e834af 100644
+--- a/core/jni/android_os_HwBinder.cpp
++++ b/core/jni/android_os_HwBinder.cpp
+@@ -372,8 +372,9 @@ static jobject JHwBinder_native_getService(
+         return nullptr;
+     }
+ 
+-    LOG(INFO) << "HwBinder: Starting thread pool for getting: " << ifaceName << "/" << serviceName;
+-    ::android::hardware::ProcessState::self()->startThreadPool();
++    bool useHostHwBinder = service->isHostHwBinder();
++    LOG(INFO) << "HwBinder: Starting " << (useHostHwBinder ? "host_hwbinder" : "hwbinder") << "thread pool for getting: " << ifaceName << "/" << serviceName;
++    ::android::hardware::ProcessState::self(useHostHwBinder)->startThreadPool();
+ 
+     return JHwRemoteBinder::NewObject(env, service);
+ }

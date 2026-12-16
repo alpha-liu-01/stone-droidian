@@ -1,0 +1,28 @@
+From ca909bcbfa65e7be2aa02c30e456ff464ffa1d42 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:55:30 -0500
+Subject: [PATCH 29/30] app launch: wait up to 5 minutes for Android
+
+With the screen off (slow RCU grace periods under mobile-power-saver)
+and the phone busy, Android took about 4 minutes to unlock its user on
+stone; 180 s gave up before. With the screen on it takes 30-40 s.
+---
+ tools/actions/app_manager.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/tools/actions/app_manager.py b/tools/actions/app_manager.py
+index f50a412..e120d62 100644
+--- a/tools/actions/app_manager.py
++++ b/tools/actions/app_manager.py
+@@ -97,7 +97,7 @@ def maybeLaunchLater(args, launchNow):
+             tools.actions.session_manager.start(args, launchNow, background=False)
+ 
+ SESSION_UNIT = "andromeda-session.service"
+-SESSION_START_TIMEOUT_SEC = 180
++SESSION_START_TIMEOUT_SEC = 300
+ 
+ def notify(summary, body):
+     try:
+-- 
+2.53.0
+

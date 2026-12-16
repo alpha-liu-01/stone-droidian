@@ -1,0 +1,27 @@
+From 2c22cb570b436288b935c15d5a374d4ab318d37b Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:08:20 -0500
+Subject: [PATCH] WayDroidService: no DMA-BUF warning when ION is there
+
+Codec2 uses ION when /dev/ion exists and /dev/dma_heap/system does not (frameworks/av C2Store.cpp, using_ion()), so a Halium host with a 5.4 kernel and ION plays video, but got the "Missing DMA-BUF support" notification at every boot.
+
+Change-Id: I208b935f4fdc242a5120fab319cd9cedf7c231cf
+---
+ .../java/org/lineageos/platform/internal/WayDroidService.java | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+index c771bcf..dc31078 100644
+--- a/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
++++ b/lineage/lib/main/java/org/lineageos/platform/internal/WayDroidService.java
+@@ -199,7 +199,9 @@ public class WayDroidService extends LineageSystemService {
+                 );
+             }
+ 
+-            if (!new File("/dev/dma_heap/system").exists()) {
++            // Codec2 falls back to ION when there is no system heap (C2Store.cpp, using_ion()),
++            // as on Halium hosts with a 5.4 kernel: only warn when neither exists.
++            if (!new File("/dev/dma_heap/system").exists() && !new File("/dev/ion").exists()) {
+                 Log.w(TAG, "DMA-BUF system heap is missing");
+                 showNotification(
+                     DMABUF_WARN_ID,

@@ -1,0 +1,83 @@
+From 08252d53327bb0a8b0246a6c106e4635d929c21c Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:54:23 -0500
+Subject: [PATCH 17/21] init at the first boot when installed in an image build
+
+The postinst runs andromeda init, which on a Halium host reads the host's props and checks for its graphics allocator; in an image build's chroot there are neither, and it would set the image up as a mainline host. Skip it in a chroot or container, and run it from andromeda-init.service at the first boot instead (while there is no andromeda.cfg, before andromeda-container), after waiting up to three minutes for the host's allocator, as FuriOS's first-boot script does with binder-wait.
+---
+ Makefile                            |  1 +
+ data/scripts/andromeda-firstboot.sh | 15 +++++++++++++++
+ debian/postinst                     |  5 +++++
+ systemd/andromeda-init.service      | 13 +++++++++++++
+ 4 files changed, 34 insertions(+)
+ create mode 100755 data/scripts/andromeda-firstboot.sh
+ create mode 100644 systemd/andromeda-init.service
+
+diff --git a/Makefile b/Makefile
+index ed04c36..192777f 100644
+--- a/Makefile
++++ b/Makefile
+@@ -53,6 +53,7 @@ install:
+ 	if [ $(USE_SYSTEMD) = 1 ]; then \
+ 		install -d $(INSTALL_SYSD_DIR) $(INSTALL_SYSD_USER_DIR); \
+ 		cp systemd/andromeda-container.service $(INSTALL_SYSD_DIR); \
++		cp systemd/andromeda-init.service $(INSTALL_SYSD_DIR); \
+ 		cp systemd/andromeda-notification-server.service $(INSTALL_SYSD_DIR); \
+ 		cp systemd/andromeda-statechange-server.service $(INSTALL_SYSD_DIR); \
+ 		cp systemd/andromeda-session.service $(INSTALL_SYSD_USER_DIR); \
+diff --git a/data/scripts/andromeda-firstboot.sh b/data/scripts/andromeda-firstboot.sh
+new file mode 100755
+index 0000000..e4a41dd
+--- /dev/null
++++ b/data/scripts/andromeda-firstboot.sh
+@@ -0,0 +1,15 @@
++#!/bin/sh
++# Andromeda's first initialisation, at the first boot of an image that has it installed (the
++# package's postinst skips it in a chroot). On a Halium host, init reads the host's props and
++# checks for its graphics allocator to pick the host's gralloc; before the host's Android
++# services are up it would fall back to SwiftShader. So wait for the allocator first (HIDL on
++# /dev/hwbinder, or AIDL on /dev/binder), at most three minutes.
++if [ -e /dev/hwbinder ] && command -v binder-wait >/dev/null; then
++	i=0
++	while [ $i -lt 90 ]; do
++		timeout 2 binder-wait -q android.hardware.graphics.allocator@4.0::IAllocator/default && break
++		timeout 2 binder-wait -q -d /dev/binder android.hardware.graphics.allocator.IAllocator/default && break
++		i=$((i + 1))
++	done
++fi
++exec /usr/bin/andromeda init
+diff --git a/debian/postinst b/debian/postinst
+index 81bb3c7..418acec 100755
+--- a/debian/postinst
++++ b/debian/postinst
+@@ -2,6 +2,11 @@
+ set -e
+ 
+ configure() {
++    # Not in an image build (a chroot or container): andromeda-init.service does it at the
++    # first boot, once the host's services are up
++    if ischroot || systemd-detect-virt -q --container; then
++        return
++    fi
+     # If there is no supplied image don't do anything as
+     # we expect the user to do that manually
+     if [ -e /usr/share/andromeda-images/system.img ]; then
+diff --git a/systemd/andromeda-init.service b/systemd/andromeda-init.service
+new file mode 100644
+index 0000000..44ec102
+--- /dev/null
++++ b/systemd/andromeda-init.service
+@@ -0,0 +1,13 @@
++[Unit]
++Description=Andromeda first initialisation
++ConditionPathExists=!/var/lib/andromeda/andromeda.cfg
++After=lxc@android.service
++Before=andromeda-container.service
++
++[Service]
++Type=oneshot
++ExecStart=/usr/lib/andromeda/data/scripts/andromeda-firstboot.sh
++TimeoutStartSec=300
++
++[Install]
++WantedBy=multi-user.target

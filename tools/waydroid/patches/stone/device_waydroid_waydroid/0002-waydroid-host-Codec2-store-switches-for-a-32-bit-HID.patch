@@ -1,0 +1,102 @@
+From 6636fd4e342aa9a02c71f20d4d6a6a942e75fe81 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:17:36 -0500
+Subject: [PATCH] waydroid: host Codec2 store switches for a 32-bit, HIDL 1.0
+ store
+
+The host Codec2 switch (WAYDROID_HOST_QTI_C2) was written for a 64-bit
+store declaring android.hardware.media.c2@1.2. Older Qualcomm vendors
+ship vendor.qti.media.c2@1.0-service as a 32-bit build (an Android 11
+binary on stone's Android 14 vendor) that declares @1.0 and reads the
+-arm seccomp policies.
+
+- WAYDROID_HOST_QTI_C2_ARCH=arm: init.host_qti_c2_arm.rc binds the host's
+  codec2.vendor.{base,ext}-arm.policy over -arm placeholders.
+- WAYDROID_HOST_QTI_C2_HIDL_VERSION=1.0: the manifest declares
+  @1.0::IComponentStore/default.
+
+Without them the defaults stay as before.
+---
+ configs/init.host_qti_c2_arm.rc       | 16 ++++++++++++++++
+ configs/manifest_host_qti_c2_v1.0.xml | 10 ++++++++++
+ device.mk                             | 23 +++++++++++++++++++----
+ 3 files changed, 45 insertions(+), 4 deletions(-)
+ create mode 100644 configs/init.host_qti_c2_arm.rc
+ create mode 100644 configs/manifest_host_qti_c2_v1.0.xml
+
+diff --git a/configs/init.host_qti_c2_arm.rc b/configs/init.host_qti_c2_arm.rc
+new file mode 100644
+index 0000000..eafb60d
+--- /dev/null
++++ b/configs/init.host_qti_c2_arm.rc
+@@ -0,0 +1,16 @@
++# Qualcomm's Codec2 store from the host's vendor partition (/vendor_extra), run in the container,
++# a 32-bit build (WAYDROID_HOST_QTI_C2_ARCH=arm: its seccomp policies are the -arm ones),
++# on its own hwbinder: the video devices (/dev/video32, /dev/video33) and the DMA heaps are
++# already passed in. As the host's own vendor.qti.media.c2@1.0-service.rc.
++
++# Its seccomp policies, read with O_NOFOLLOW: the host's files over the image's empty placeholders
++on post-fs
++    mount none /vendor_extra/etc/seccomp_policy/codec2.vendor.base-arm.policy /vendor/etc/seccomp_policy/codec2.vendor.base-arm.policy bind
++    mount none /vendor_extra/etc/seccomp_policy/codec2.vendor.ext-arm.policy /vendor/etc/seccomp_policy/codec2.vendor.ext-arm.policy bind
++
++service vendor.host-qti-media-c2 /vendor_extra/bin/hw/vendor.qti.media.c2@1.0-service
++    class hal
++    user mediacodec
++    group mediadrm camera drmrpc system
++    ioprio rt 4
++    task_profiles ProcessCapacityHigh HighPerformance
+diff --git a/configs/manifest_host_qti_c2_v1.0.xml b/configs/manifest_host_qti_c2_v1.0.xml
+new file mode 100644
+index 0000000..23eaefb
+--- /dev/null
++++ b/configs/manifest_host_qti_c2_v1.0.xml
+@@ -0,0 +1,10 @@
++<manifest version="1.0" type="device">
++    <!-- Qualcomm's Codec2 store, the host's vendor.qti.media.c2@1.0-service run inside the
++         container from /vendor_extra (init.host_qti_c2*.rc), on a vendor whose store is
++         HIDL 1.0 (WAYDROID_HOST_QTI_C2_HIDL_VERSION=1.0) -->
++    <hal format="hidl">
++        <name>android.hardware.media.c2</name>
++        <transport>hwbinder</transport>
++        <fqname>@1.0::IComponentStore/default</fqname>
++    </hal>
++</manifest>
+diff --git a/device.mk b/device.mk
+index eda0069..bc301ce 100644
+--- a/device.mk
++++ b/device.mk
+@@ -325,11 +325,26 @@ endif
+ # (WAYDROID_HOST_QTI_C2_CODECS, the file in the host's /vendor/etc, linked as media_codecs_c2.xml;
+ # Android.mk). ffmpeg's video codecs rank after it, as fallbacks
+ ifeq ($(WAYDROID_HOST_QTI_C2),true)
++# A host whose store is a 32-bit build reads the -arm seccomp policies
++# (WAYDROID_HOST_QTI_C2_ARCH=arm), and an older one declares HIDL 1.0
++# (WAYDROID_HOST_QTI_C2_HIDL_VERSION=1.0); the defaults are a 64-bit 1.2 store
++ifeq ($(WAYDROID_HOST_QTI_C2_ARCH),arm)
++C2_QTI_RC := init.host_qti_c2_arm.rc
++C2_QTI_POLICY_ARCH := arm
++else
++C2_QTI_RC := init.host_qti_c2.rc
++C2_QTI_POLICY_ARCH := arm64
++endif
++ifeq ($(WAYDROID_HOST_QTI_C2_HIDL_VERSION),1.0)
++C2_QTI_MANIFEST := manifest_host_qti_c2_v1.0.xml
++else
++C2_QTI_MANIFEST := manifest_host_qti_c2.xml
++endif
+ PRODUCT_COPY_FILES += \
+-    $(LOCAL_PATH)/configs/manifest_host_qti_c2.xml:$(TARGET_COPY_OUT_VENDOR)/etc/vintf/manifest/manifest_host_qti_c2.xml \
+-    $(LOCAL_PATH)/configs/init.host_qti_c2.rc:$(TARGET_COPY_OUT_VENDOR)/etc/init/init.host_qti_c2.rc \
+-    $(LOCAL_PATH)/configs/empty_seccomp_policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/codec2.vendor.base-arm64.policy \
+-    $(LOCAL_PATH)/configs/empty_seccomp_policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/codec2.vendor.ext-arm64.policy
++    $(LOCAL_PATH)/configs/$(C2_QTI_MANIFEST):$(TARGET_COPY_OUT_VENDOR)/etc/vintf/manifest/manifest_host_qti_c2.xml \
++    $(LOCAL_PATH)/configs/$(C2_QTI_RC):$(TARGET_COPY_OUT_VENDOR)/etc/init/init.host_qti_c2.rc \
++    $(LOCAL_PATH)/configs/empty_seccomp_policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/codec2.vendor.base-$(C2_QTI_POLICY_ARCH).policy \
++    $(LOCAL_PATH)/configs/empty_seccomp_policy:$(TARGET_COPY_OUT_VENDOR)/etc/seccomp_policy/codec2.vendor.ext-$(C2_QTI_POLICY_ARCH).policy
+ PRODUCT_PRODUCT_PROPERTIES += \
+     debug.ffmpeg-codec2.rank.video=0x200
+ # The host's target variant (its vendor.media.target_variant): without it the store runs on
+-- 
+2.53.0
+

@@ -1,0 +1,23 @@
+From e1d9af506ff2c282f9cda631e195c1a8488d43c4 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:14:19 -0500
+Subject: [PATCH] debian: stone-droidian's build
+
+A changelog (the repository has none) for 0~git20261206.c3312ad+stone1.
+---
+ debian/changelog | 6 ++++++
+ 1 file changed, 6 insertions(+)
+ create mode 100644 debian/changelog
+
+diff --git a/debian/changelog b/debian/changelog
+new file mode 100644
+index 0000000..f62cb76
+--- /dev/null
++++ b/debian/changelog
+@@ -0,0 +1,6 @@
++andromedafs (0~git20261206.c3312ad+stone1) unstable; urgency=medium
++
++  * stone-droidian's build of FuriLabs' andromedafs (c3312ad), unchanged.
++  * debian/changelog: new (the repository has none).
++
++ -- stone-droidian <stone@localhost>  Tue, 15 Dec 2026 23:30:00 -0500

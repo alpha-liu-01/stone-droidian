@@ -1,0 +1,72 @@
+From e46c7474782d80845b100dbb4de12e1de85343e3 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 15:45:08 -0500
+Subject: [PATCH] screencopy: Copy before the commit with the Android
+ renderer
+
+The hwcomposer backend swaps the output's EGL surface in its commit, so
+reading the output after the commit read the surface's next back buffer:
+a frame from a few swaps ago. phosh's screenshots then showed what was
+on screen a moment earlier, such as the power menu that the screenshot
+was taken from. Copy at precommit instead, when the frame has been drawn
+but not swapped yet.
+---
+ types/wlr_screencopy_v1.c | 28 +++++++++++++++++++++++++---
+ 1 file changed, 25 insertions(+), 3 deletions(-)
+
+diff --git a/types/wlr_screencopy_v1.c b/types/wlr_screencopy_v1.c
+index 491894e4..b23216e9 100644
+--- a/types/wlr_screencopy_v1.c
++++ b/types/wlr_screencopy_v1.c
+@@ -270,7 +270,7 @@ static void frame_handle_output_commit(struct wl_listener *listener,
+ 		void *data) {
+ 	struct wlr_screencopy_frame_v1 *frame =
+ 		wl_container_of(listener, frame, output_commit);
+-	struct wlr_output_event_commit *event = data;
++	const struct wlr_output_event_commit *event = data;
+ 	struct wlr_output *output = frame->output;
+ 	struct wlr_renderer *renderer = output->renderer;
+ 	assert(renderer);
+@@ -328,6 +328,23 @@ err:
+ 	frame_destroy(frame);
+ }
+ 
++/*
++ * The hwcomposer backend swaps the output's EGL surface in its commit, so
++ * after the commit the surface's back buffer is the next one to draw into,
++ * holding a frame from a few swaps ago. With the Android renderer, copy the
++ * frame before the commit, when it has been drawn but not swapped yet.
++ */
++static void frame_handle_output_precommit(struct wl_listener *listener,
++		void *data) {
++	const struct wlr_output_event_precommit *pre_event = data;
++	struct wlr_output_event_commit event = {
++		.output = pre_event->output,
++		.when = pre_event->when,
++		.state = pre_event->state,
++	};
++	frame_handle_output_commit(listener, &event);
++}
++
+ static void frame_handle_output_enable(struct wl_listener *listener,
+ 		void *data) {
+ 	struct wlr_screencopy_frame_v1 *frame =
+@@ -426,8 +443,13 @@ static void frame_handle_copy(struct wl_client *wl_client,
+ 	frame->buffer = buffer;
+ 	frame->buffer_cap = cap;
+ 
+-	wl_signal_add(&output->events.commit, &frame->output_commit);
+-	frame->output_commit.notify = frame_handle_output_commit;
++	if (wlr_renderer_is_android(output->renderer)) {
++		wl_signal_add(&output->events.precommit, &frame->output_commit);
++		frame->output_commit.notify = frame_handle_output_precommit;
++	} else {
++		wl_signal_add(&output->events.commit, &frame->output_commit);
++		frame->output_commit.notify = frame_handle_output_commit;
++	}
+ 
+ 	wl_signal_add(&output->events.destroy, &frame->output_enable);
+ 	frame->output_enable.notify = frame_handle_output_enable;
+-- 
+2.53.0
+

@@ -1,0 +1,30 @@
+From 27fa76d6e7a6816551ca8cb80e012b159f57af1f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:08:38 -0500
+Subject: [PATCH] init.rc: a tmpfs on /metadata for aconfigd
+
+In Waydroid's container /metadata is a read-only folder of the system image. aconfigd cannot create /metadata/aconfig, every aconfig flag reads as unset, and system_server stops in AppOpsService with "Missing permission definition for permission android.permission.RANGING" (seen on a Halium 14 host). Mount a tmpfs there first thing in early-init, before aconfigd.rc's early-init mkdirs.
+
+Change-Id: Ia1ecb472e628549be1a8b44e1a9655b89a70383a
+---
+ rootdir/init.rc | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/rootdir/init.rc b/rootdir/init.rc
+index 4305d9c..6a68b5d 100644
+--- a/rootdir/init.rc
++++ b/rootdir/init.rc
+@@ -13,6 +13,13 @@ import /system/etc/init/hw/init.${ro.zygote}.rc
+ 
+ # Cgroups are mounted right before early-init using list from /etc/cgroups.json
+ on early-init
++    # Waydroid: /metadata is a read-only folder of the system image here, with no partition
++    # behind it. A tmpfs lets aconfigd build its flag storage at every start (its early-init
++    # actions come after this file's); without it every aconfig flag reads as unset and
++    # system_server stops ("Missing permission definition for permission
++    # android.permission.RANGING").
++    mount tmpfs tmpfs /metadata nosuid nodev noexec mode=0755
++
+     # Disable sysrq from keyboard
+     write /proc/sys/kernel/sysrq 0
+ 

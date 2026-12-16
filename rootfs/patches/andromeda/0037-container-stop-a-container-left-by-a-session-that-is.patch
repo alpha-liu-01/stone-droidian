@@ -1,0 +1,48 @@
+From f0276ce5c8229fbb108731991187a9eaff3aacd1 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 15:59:02 -0500
+Subject: [PATCH 37/38] container: stop a container left by a session that is
+ gone
+
+When the desktop session ended (phosh restarted), andromeda-session's
+process went with it but the container kept running. The next Start
+dropped the dead session, then tried to mount the rootfs again under the
+running container: umount of vendor/lib64/egl failed (busy), and Android
+couldn't be started again until the container manager was restarted.
+Unmount the dead session's andromedafs mounts and stop the container
+first.
+---
+ tools/actions/container_manager.py | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index fb7e228..62f8bf6 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -385,10 +385,23 @@ def do_start(args, session):
+     # stopped through this service; it must not block every later session
+     if "session" in args and not session_alive(args.session):
+         logging.info("Dropping session {} whose process is gone".format(args.session.get("pid")))
++        stale = args.session
++        for side in ("andromedafs-guest", "andromedafs-host"):
++            try:
++                andromedafs.umount_andromedafs(
++                    args, os.path.join(tools.config.defaults["work"], side), stale["andromeda_data"])
++            except Exception as e:
++                logging.warning(f"Failed to unconfigure andromedafs mounts: {e}")
+         del args.session
+     if "session" in args:
+         raise RuntimeError("Already tracking a session")
+ 
++    # A container left running by a session that is gone (its session unit was killed with the
++    # desktop session) still has the rootfs mounted: stop it before mounting the rootfs again
++    if helpers.lxc.status(args) != "STOPPED":
++        logging.info("Stopping the container left by an earlier session")
++        stop(args, quit_session=False)
++
+     # Networking
+     command = [tools.config.tools_src +
+                "/data/scripts/andromeda-net.sh", "start"]
+-- 
+2.53.0
+

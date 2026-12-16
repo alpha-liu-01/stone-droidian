@@ -1,0 +1,125 @@
+From 1670990a616ef2b7692ad43998c1cb26f06d7334 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 16:39:53 -0500
+Subject: [PATCH] render/gles2: a program of its own for YUV external textures
+
+Android's buffers (android_wlegl) are all drawn as external textures.
+With a video or camera buffer (YUV) among them, Qualcomm's driver applied
+the YUV colour conversion to the RGBA buffers drawn with the same
+program: Android windows turned green and pink while a video played.
+YUV buffers, which libhybris reports as EGL_TEXTURE_EXTERNAL_WL, now get
+a second program linked from the same source.
+---
+ include/render/gles2.h    |  9 +++++++++
+ render/android/renderer.c |  4 ++++
+ render/gles2/pass.c       |  2 +-
+ render/gles2/renderer.c   | 15 ++++++++++++++-
+ 4 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/include/render/gles2.h b/include/render/gles2.h
+index 992cc220..11a5ad94 100644
+--- a/include/render/gles2.h
++++ b/include/render/gles2.h
+@@ -82,6 +82,8 @@ struct wlr_gles2_renderer {
+ 		struct wlr_gles2_tex_shader tex_rgba;
+ 		struct wlr_gles2_tex_shader tex_rgbx;
+ 		struct wlr_gles2_tex_shader tex_ext;
++		// The same program again, for YUV buffers only (see the texture's yuv)
++		struct wlr_gles2_tex_shader tex_ext_yuv;
+ 	} shaders;
+ 
+ 	struct wl_list buffers; // wlr_gles2_buffer.link
+@@ -127,6 +129,13 @@ struct wlr_gles2_texture {
+ 
+ 	bool has_alpha;
+ 
++	// An external texture whose buffer is YUV (Android's video and camera
++	// formats). Qualcomm's driver keeps the colour conversion of the last
++	// buffer sampled with a program, so YUV and RGBA buffers drawn with the
++	// same external program turned the RGBA ones green; they get a program of
++	// their own.
++	bool yuv;
++
+ 	// Only affects target == GL_TEXTURE_2D
+ 	uint32_t drm_format; // used to interpret upload data
+ 	// If imported from a wlr_buffer
+diff --git a/render/android/renderer.c b/render/android/renderer.c
+index aecc8645..ef5f277f 100644
+--- a/render/android/renderer.c
++++ b/render/android/renderer.c
+@@ -93,8 +93,12 @@ static struct wlr_texture *gles2_texture_from_wl_drm(struct wlr_renderer *wlr_re
+ 		texture->has_alpha = false;
+ 		break;
+ 	case EGL_TEXTURE_RGBA:
++		texture->has_alpha = true;
++		break;
+ 	case EGL_TEXTURE_EXTERNAL_WL:
++		// libhybris answers this for every format but RGB(A): YUV
+ 		texture->has_alpha = true;
++		texture->yuv = true;
+ 		break;
+ 	default:
+ 		wlr_log(WLR_ERROR, "Invalid or unsupported EGL buffer format");
+diff --git a/render/gles2/pass.c b/render/gles2/pass.c
+index 4adad49f..7ec6f865 100644
+--- a/render/gles2/pass.c
++++ b/render/gles2/pass.c
+@@ -157,7 +157,7 @@ static void render_pass_add_texture(struct wlr_render_pass *wlr_pass,
+ 		// EGL_EXT_image_dma_buf_import_modifiers requires
+ 		// GL_OES_EGL_image_external
+ 		assert(renderer->exts.OES_egl_image_external);
+-		shader = &renderer->shaders.tex_ext;
++		shader = texture->yuv ? &renderer->shaders.tex_ext_yuv : &renderer->shaders.tex_ext;
+ 		break;
+ 	default:
+ 		abort();
+diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
+index c047cec5..76799b68 100644
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -308,7 +308,7 @@ static bool gles2_render_subtexture_with_matrix(
+ 		// EGL_EXT_image_dma_buf_import_modifiers requires
+ 		// GL_OES_EGL_image_external
+ 		assert(renderer->exts.OES_egl_image_external);
+-		shader = &renderer->shaders.tex_ext;
++		shader = texture->yuv ? &renderer->shaders.tex_ext_yuv : &renderer->shaders.tex_ext;
+ 		break;
+ 	default:
+ 		abort();
+@@ -537,6 +537,7 @@ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
+ 	glDeleteProgram(renderer->shaders.tex_rgba.program);
+ 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
+ 	glDeleteProgram(renderer->shaders.tex_ext.program);
++	glDeleteProgram(renderer->shaders.tex_ext_yuv.program);
+ 	pop_gles2_debug(renderer);
+ 
+ 	if (renderer->exts.KHR_debug) {
+@@ -976,6 +977,17 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 		renderer->shaders.tex_ext.tex = glGetUniformLocation(prog, "tex");
+ 		renderer->shaders.tex_ext.alpha = glGetUniformLocation(prog, "alpha");
+ 		renderer->shaders.tex_ext.pos_attrib = glGetAttribLocation(prog, "pos");
++
++		renderer->shaders.tex_ext_yuv.program = prog =
++			link_program(renderer, common_vert_src, tex_external_frag_src);
++		if (!renderer->shaders.tex_ext_yuv.program) {
++			goto error;
++		}
++		renderer->shaders.tex_ext_yuv.proj = glGetUniformLocation(prog, "proj");
++		renderer->shaders.tex_ext_yuv.tex_proj = glGetUniformLocation(prog, "tex_proj");
++		renderer->shaders.tex_ext_yuv.tex = glGetUniformLocation(prog, "tex");
++		renderer->shaders.tex_ext_yuv.alpha = glGetUniformLocation(prog, "alpha");
++		renderer->shaders.tex_ext_yuv.pos_attrib = glGetAttribLocation(prog, "pos");
+ 	}
+ 
+ 	pop_gles2_debug(renderer);
+@@ -989,6 +1001,7 @@ error:
+ 	glDeleteProgram(renderer->shaders.tex_rgba.program);
+ 	glDeleteProgram(renderer->shaders.tex_rgbx.program);
+ 	glDeleteProgram(renderer->shaders.tex_ext.program);
++	glDeleteProgram(renderer->shaders.tex_ext_yuv.program);
+ 
+ 	pop_gles2_debug(renderer);
+ 
+-- 
+2.53.0
+

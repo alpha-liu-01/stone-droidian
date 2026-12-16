@@ -1,0 +1,85 @@
+From 914c1a219f7b2396541318132786a16ec89648ea Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:09:50 -0500
+Subject: [PATCH] hwcomposer: no window for a task Android just removed
+
+When the host closes an app's last toplevel, taskRemoved arrives and forget_task drops the task with its close-pending mark, but SurfaceFlinger's teardown frames still name the task for a few milliseconds. In multi-window mode such a TID layer self-healed the forgotten task and mapped a new toplevel, which the next taskRemoved closed again: phosh left its overview for that window and showed only the wallpaper and its top bar. Keep removed task IDs for 3 s and treat them as closing; a taskCreated or a snapshot listing the ID clears the mark.
+---
+ hwcomposer/WaydroidWindow.cpp |  3 +++
+ hwcomposer/wayland-hwc.cpp    | 17 ++++++++++++++++-
+ hwcomposer/wayland-hwc.h      |  6 ++++++
+ 3 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/hwcomposer/WaydroidWindow.cpp b/hwcomposer/WaydroidWindow.cpp
+index e876701..b116d1a 100644
+--- a/hwcomposer/WaydroidWindow.cpp
++++ b/hwcomposer/WaydroidWindow.cpp
+@@ -181,6 +181,8 @@ Return<void> WaydroidWindow::taskCreated(uint32_t taskID, const hidl_string& pac
+         if (mDisplay->forget_task(tid) && mDisplay->ctl->wl_alive.load())
+             wl_display_flush(mDisplay->ctl->display);
+     }
++    /* Authoritative: a task with this ID exists now, even if one was removed just before */
++    mDisplay->removed_tasks.erase(tid);
+     auto &task = mDisplay->tasks[tid];
+     task.appID = packageName;
+     task.component = componentName;
+@@ -279,6 +281,7 @@ Return<void> WaydroidWindow::taskListSnapshot(
+         carries_focus |= t.focused;
+ 
+     for (const auto &t : tasks) {
++        mDisplay->removed_tasks.erase(std::to_string(t.taskID));
+         auto &task = mDisplay->tasks[std::to_string(t.taskID)];
+         /* WMS reports no component for identity-less system tasks; don't let
+          * that erase an identity a layer name already gave us. */
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 3be79c3..3a6a211 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -3697,7 +3697,16 @@ wayland_log_handler (const char *format, va_list args)
+ bool display::task_closing(const std::string &tid) {
+     std::scoped_lock lock(windowsMutex);
+     auto it = tasks.find(tid);
+-    return it != tasks.end() && it->second.closing;
++    if (it != tasks.end() && it->second.closing)
++        return true;
++    /* Removed a moment ago: its layers are teardown frames, not a task to show */
++    auto removed = removed_tasks.find(tid);
++    if (removed != removed_tasks.end()) {
++        if (std::chrono::steady_clock::now() - removed->second < std::chrono::seconds(3))
++            return true;
++        removed_tasks.erase(removed);
++    }
++    return false;
+ }
+ 
+ /* A close-pending task whose taskRemoved never arrived (lost oneway call,
+@@ -3716,6 +3725,12 @@ void display::expire_closing_marks() {
+ /* Drop every trace of a task Android says is gone. Caller holds windowsMutex.
+  * Returns whether a card was closed, so the caller can flush wayland once. */
+ bool display::forget_task(const std::string &tid) {
++    auto now = std::chrono::steady_clock::now();
++    for (auto it = removed_tasks.begin(); it != removed_tasks.end();) {
++        if (now - it->second > std::chrono::seconds(3)) it = removed_tasks.erase(it);
++        else ++it;
++    }
++    removed_tasks[tid] = now;
+     tasks.erase(tid);
+     task_cards.erase(tid);
+     card_focus_tasks.erase(tid);
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index e2127c6..79009b4 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -756,6 +756,12 @@ struct display {
+     bool task_events_seen = false;
+     /* Sequence number of the last taskListSnapshot; for the dump only. */
+     uint32_t task_generation = 0;
++    /* Tasks Android removed, with the time: their teardown frames still name them for a
++     * moment, and a TID layer of a forgotten task would otherwise self-heal it and map a
++     * new, empty toplevel (phosh then leaves its overview for a window that is gone a frame
++     * later). taskCreated or a snapshot listing the task clears the mark. Guarded by
++     * windowsMutex. */
++    std::map<std::string, std::chrono::steady_clock::time_point> removed_tasks;
+     bool task_closing(const std::string &tid);
+     void expire_closing_marks();
+     void note_task_from_layer(const std::string &tid, const std::string &aid);

@@ -1,0 +1,110 @@
+From 1aa4477f967e0ee5cc7469bd1903889a062a748f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 10:19:47 -0500
+Subject: [PATCH] hwcomposer: read waydroid.blacklist_apps again when it
+ changes
+
+WayDroidService sets waydroid.blacklist_apps to the default home app's
+package when the user is unlocked, but the hwcomposer read the property
+once, at its start, before any unlock. Only the hardcoded
+com.android.launcher3 (Trebuchet) and Settings' FallbackHome were ever
+kept out. With another home app (stone's MinimalHome), Android showing
+its home screen, e.g. when an app finished, opened a black window on the
+host's desktop that could not be closed.
+
+is_blacklisted() now adds the property's packages when its serial
+changed, under a mutex (it is called from three threads). Entries already
+there keep their activity list, so Settings stays blacklisted for
+FallbackHome only, where an explicit listing used to blacklist all of
+it.
+---
+ hwcomposer/hwcomposer.cpp | 35 ++++++++++++++++++++++++++++-------
+ hwcomposer/hwcomposer.h   |  8 ++++++++
+ 2 files changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 5f2647c..01f0223 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -498,7 +498,32 @@ void close_windows_for_dead_tasks(struct waydroid_hwc_composer_device_1 *pdev) {
+     }
+ }
+ 
++/* Add waydroid.blacklist_apps (packages separated by ':') when it changed since the last
++ * look. Called with blacklist_mutex held. Existing entries keep their activity list, so
++ * Settings stays blacklisted for FallbackHome only. */
++static void refresh_blacklist(struct waydroid_hwc_composer_device_1* pdev) {
++    if (!pdev->blacklist_prop)
++        pdev->blacklist_prop = __system_property_find("waydroid.blacklist_apps");
++    if (!pdev->blacklist_prop)
++        return;
++    uint32_t serial = __system_property_serial(pdev->blacklist_prop);
++    if (serial == pdev->blacklist_serial)
++        return;
++    pdev->blacklist_serial = serial;
++
++    char property[PROPERTY_VALUE_MAX];
++    property_get("waydroid.blacklist_apps", property, "");
++    std::istringstream iss{std::string(property)};
++    std::string app;
++    while (std::getline(iss, app, ':')) {
++        if (!app.empty() && pdev->blacklisted_apps.emplace(app, std::vector<std::string>{}).second)
++            ALOGI("no windows for %s (waydroid.blacklist_apps)", app.c_str());
++    }
++}
++
+ bool is_blacklisted(struct waydroid_hwc_composer_device_1* pdev, const std::string &app_id, const std::string &component) {
++    std::lock_guard<std::mutex> lock(pdev->blacklist_mutex);
++    refresh_blacklist(pdev);
+     auto match = pdev->blacklisted_apps.find(app_id);
+     if (match == pdev->blacklisted_apps.end())
+         return false;
+@@ -1152,13 +1177,9 @@ static int hwc_open(const struct hw_module_t* module, const char* name,
+     pdev->blacklisted_apps["com.android.settings"] = {"com.android.settings.FallbackHome"};
+     pdev->blacklisted_apps["com.android.tv.settings"] = {"com.android.tv.settings.system.FallbackHome"};
+     pdev->blacklisted_apps["com.google.android.tvlauncher"] = {};
+-    if (property_get("waydroid.blacklist_apps", property, nullptr) > 0) {
+-        std::string blacklist_apps = std::string(property);
+-        std::istringstream iss(blacklist_apps);
+-        std::string app;
+-        while (std::getline(iss, app, ':')) {
+-            pdev->blacklisted_apps[app] = {};
+-        }
++    {
++        std::lock_guard<std::mutex> lock(pdev->blacklist_mutex);
++        refresh_blacklist(pdev);
+     }
+ 
+     if (property_get("waydroid.xdg_runtime_dir", property, "/run/user/1000") > 0) {
+diff --git a/hwcomposer/hwcomposer.h b/hwcomposer/hwcomposer.h
+index 954fe71..829d72c 100644
+--- a/hwcomposer/hwcomposer.h
++++ b/hwcomposer/hwcomposer.h
+@@ -27,8 +27,10 @@
+ 
+ #include <hardware/hwcomposer.h>
+ #include <atomic>
++#include <mutex>
+ #include <string>
+ #include <map>
++#include <sys/system_properties.h>
+ 
+ #include "wayland-hwc.h"
+ #include "gralloc_handler.h"
+@@ -68,7 +70,13 @@ struct waydroid_hwc_composer_device_1 : hwc_composer_device_1_t {
+     struct display *display;         // constant after init
+     gralloc_handler gralloc_handler; // constant after init
+ 
++    /* Apps (and, if listed, only those activities) that get no window of their own.
++     * waydroid.blacklist_apps is added when it changes: WayDroidService sets it to the
++     * home app at user unlock, after the hwcomposer started. */
+     std::map<std::string, std::vector<std::string>> blacklisted_apps;
++    std::mutex blacklist_mutex;
++    const prop_info *blacklist_prop = nullptr;
++    uint32_t blacklist_serial = 0;
+ 
+     std::atomic<bool> vsync_callback_enabled;
+     std::atomic<uint64_t> last_vsync_ns;
+-- 
+2.53.0
+

@@ -1,0 +1,89 @@
+From d874a79b49d893880f154d428cd7b4452a5a53eb Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:29:29 -0500
+Subject: [PATCH 12/21] app, status: Waydroid's prop names too
+
+Waydroid's images react to waydroid.active_apps and read persist.waydroid.multi_windows and waydroid.open_windows; FuriLabs' Andromeda images their andromeda.* copies. Set the active app under both names and read the others under either, so Andromeda works with Waydroid's own images.
+---
+ tools/actions/app_manager.py | 25 ++++++++++++++++++-------
+ tools/actions/status.py      |  4 ++--
+ 2 files changed, 20 insertions(+), 9 deletions(-)
+
+diff --git a/tools/actions/app_manager.py b/tools/actions/app_manager.py
+index cdc6719..71153c5 100644
+--- a/tools/actions/app_manager.py
++++ b/tools/actions/app_manager.py
+@@ -13,6 +13,19 @@ import tools.helpers.ipc
+ from tools.interfaces import IPlatform
+ import dbus
+ 
++
++# Waydroid's images read waydroid.active_apps and persist.waydroid.multi_windows; FuriLabs'
++# Andromeda images their andromeda.* copies. Write both, read either.
++def setActiveApps(platformService, value):
++    platformService.setprop("andromeda.active_apps", value)
++    platformService.setprop("waydroid.active_apps", value)
++
++def getMultiWindows(platformService):
++    value = platformService.getprop("persist.andromeda.multi_windows", "")
++    if value == "":
++        value = platformService.getprop("persist.waydroid.multi_windows", "false")
++    return value
++
+ def install(args):
+     try:
+         tools.helpers.ipc.DBusSessionService()
+@@ -81,10 +94,9 @@ def launch(args):
+     def justLaunch():
+         platformService = IPlatform.get_service(args)
+         if platformService:
+-            platformService.setprop("andromeda.active_apps", args.PACKAGE)
++            setActiveApps(platformService, args.PACKAGE)
+             ret = platformService.launchApp(args.PACKAGE)
+-            multiwin = platformService.getprop(
+-                "persist.andromeda.multi_windows", "false")
++            multiwin = getMultiWindows(platformService)
+             if multiwin == "false":
+                 platformService.settingsPutString(
+                     2, "policy_control", "immersive.status=*")
+@@ -126,7 +138,7 @@ def showFullUI(args):
+     def justShow():
+         platformService = IPlatform.get_service(args)
+         if platformService:
+-            platformService.setprop("andromeda.active_apps", "Andromeda")
++            setActiveApps(platformService, "Andromeda")
+             platformService.settingsPutString(2, "policy_control", "null*")
+         else:
+             logging.error("Failed to access IPlatform service")
+@@ -140,9 +152,8 @@ def intent(args):
+             if ret == "":
+                 return
+             pkg = ret if ret != "android" else "Andromeda"
+-            platformService.setprop("andromeda.active_apps", pkg)
+-            multiwin = platformService.getprop(
+-                "persist.andromeda.multi_windows", "false")
++            setActiveApps(platformService, pkg)
++            multiwin = getMultiWindows(platformService)
+             if multiwin == "false":
+                 platformService.settingsPutString(
+                     2, "policy_control", "immersive.status=*")
+diff --git a/tools/actions/status.py b/tools/actions/status.py
+index c8bfc4e..3db4ae0 100644
+--- a/tools/actions/status.py
++++ b/tools/actions/status.py
+@@ -30,13 +30,13 @@ def print_status(args):
+                 screen_state = "Unknown"
+ 
+             try:
+-                active = cm.Getprop("andromeda.active_apps")
++                active = (cm.Getprop("andromeda.active_apps") or cm.Getprop("waydroid.active_apps"))
+                 active_app = active if active else "none"
+             except:
+                 active_app = "none"
+ 
+             try:
+-                open = cm.Getprop("andromeda.open_windows")
++                open = (cm.Getprop("andromeda.open_windows") or cm.Getprop("waydroid.open_windows"))
+                 open_windows = open if open else "0"
+             except:
+                 open_windows = "0"

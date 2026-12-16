@@ -1,0 +1,42 @@
+From 37ba1d20c644c5da81ab39cc3297d7fe0f0a2404 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:42:05 -0500
+Subject: [PATCH] hwcomposer: calibrate without mapping a window when the size
+ comes in the first configure
+
+Calibration maximizes the first toplevel and, for compositors that give no size without a buffer (sway), attaches a 1x1 buffer for a second configure. The buffer maps the window: phosh followed this empty maximized toplevel out of its overview at every Android start, and with a background start it was dropped right away, leaving only the wallpaper and the top bar. Attach the buffer only when the first configure brought no size (persist.waydroid.calibrate_with_buffer=true restores the old behaviour, for compositors that refine the size after a buffer, like Hyprland). phoc gives the maximized size at once and its output scale comes from wl_output.
+---
+ hwcomposer/wayland-hwc.cpp | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 3a6a211..0d4c9cd 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -1159,10 +1159,12 @@ window::create(struct wl_conn *conn, bool use_subsurfaces, std::string appID, st
+         wl_display_flush(conn->display);
+     }
+ 
+-    if (calibrating) {
++    if (calibrating && !(display->req_width && display->req_height &&
++            !property_get_bool("persist.waydroid.calibrate_with_buffer", false))) {
+         // Some compositors fail to give us a window size or scale without a buffer attached
+         // See: https://github.com/swaywm/sway/issues/2176
+-        // Some other compositors may refine the window size after a buffer is attached (Hyprland)
++        // Some other compositors may refine the window size after a buffer is attached (Hyprland;
++        // persist.waydroid.calibrate_with_buffer=true always takes this path)
+         // Try second configure event, with buffer attached
+         struct wl_buffer *buf = wl_shm_pool_create_buffer(pool, 0, 1, 1, 4, WL_SHM_FORMAT_ARGB8888);
+         wl_surface_attach(window->surface, buf, 0, 0);
+@@ -1170,6 +1172,11 @@ window::create(struct wl_conn *conn, bool use_subsurfaces, std::string appID, st
+             wp_viewport_set_destination(window->viewport, display->req_width, display->req_height);
+         wl_surface_commit(window->surface);
+         wl_display_roundtrip(conn->display);
++    }
++    /* Without a buffer the calibration window is never mapped: a shell that follows
++     * toplevels (phosh) would otherwise leave its overview for an empty, maximized window at
++     * every Android start, gone again when the window is dropped (background start). */
++    if (calibrating) {
+ 
+         if (fs) {
+             wp_fractional_scale_v1_destroy(fs);

@@ -1,0 +1,102 @@
+From c3099a2d3aa52c0c08026fa7fc5b9997284d0415 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:20:26 -0500
+Subject: [PATCH 26/30] GetAppsInfo: versionName from the container when the
+ image gives none
+
+Waydroid's AppInfo has no versionName (FuriLabs' images add it), so
+GetAppsInfo returned empty versions, and store-provider, which compares
+them with F-Droid's, would offer every installed F-Droid app as an
+update.
+
+The container manager gets GetPackageVersions(): every package's
+versionName from one `dumpsys package packages` (0.8 s for 138
+packages on stone). The session, which runs as the user and cannot
+lxc-attach, asks it once per GetAppsInfo when any version is missing.
+---
+ tools/actions/container_manager.py |  6 ++++++
+ tools/actions/session_manager.py   | 12 ++++++++++--
+ tools/helpers/lxc.py               | 21 +++++++++++++++++++++
+ 3 files changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index d4f5ddf..e6b630b 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -249,6 +249,12 @@ class DBusContainerManager(dbus.service.Object):
+     def Setprop(self, propname, propvalue):
+         setprop(self.args, propname, propvalue)
+ 
++    @dbus.service.method("io.furios.Andromeda.ContainerManager", in_signature='', out_signature='a{ss}')
++    def GetPackageVersions(self):
++        if helpers.lxc.status(self.args) != "RUNNING":
++            return {}
++        return helpers.lxc.get_package_versions()
++
+     @dbus.service.method("io.furios.Andromeda.ContainerManager", in_signature='s', out_signature='s')
+     def Getprop(self, propname):
+         return getprop(self.args, propname)
+diff --git a/tools/actions/session_manager.py b/tools/actions/session_manager.py
+index f91881f..4671a78 100644
+--- a/tools/actions/session_manager.py
++++ b/tools/actions/session_manager.py
+@@ -132,14 +132,22 @@ class DBusSessionManager(dbus.service.Object):
+     def GetAppsInfo(self):
+         platformService = IPlatform.get_service(self.args)
+         if platformService:
+-            apps_list = platformService.getAppsInfo()
++            apps_list = platformService.getAppsInfo() or []
+             apps = []
+ 
++            # Waydroid's images give no versionName: ask the container, once
++            versions = {}
++            if any(not app.get('versionName') for app in apps_list):
++                try:
++                    versions = tools.helpers.ipc.DBusContainerService().GetPackageVersions()
++                except dbus.DBusException as e:
++                    logging.warning(f"Failed to get package versions: {e}")
++
+             for app in apps_list:
+                 app = {
+                     'name': dbus.String(app['name']),
+                     'packageName': dbus.String(app['packageName']),
+-                    'versionName': dbus.String(app['versionName']),
++                    'versionName': dbus.String(app.get('versionName') or versions.get(app['packageName'], '')),
+                     'action': dbus.String(app['action']),
+                     'launchIntent': dbus.String(app['launchIntent']),
+                     'componentPackageName': dbus.String(app['componentPackageName']),
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index bb923d1..ad39659 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -600,6 +600,27 @@ def toggle_nfc(args):
+     args.context = None
+     shell(args)
+ 
++def get_package_versions():
++    """Every package's versionName, from one dumpsys (Waydroid's AppInfo has none)"""
++    command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
++              android_env_attach_options() + ["--", "dumpsys", "package", "packages"]
++
++    result = subprocess.run(command, capture_output=True, text=True, errors="replace")
++    versions = {}
++    if result.returncode != 0:
++        logging.info("Failed to read package versions")
++        return versions
++
++    package = None
++    for line in result.stdout.splitlines():
++        line = line.strip()
++        if line.startswith("Package [") and "]" in line:
++            package = line[len("Package ["):line.index("]")]
++        elif package is not None and line.startswith("versionName="):
++            versions.setdefault(package, line[len("versionName="):])
++            package = None
++    return versions
++
+ def get_nfc_status():
+     command = ["lxc-attach", "-P", tools.config.defaults["lxc"], "-n", "andromeda", "--clear-env"] + \
+               android_env_attach_options() + ["--", "dumpsys", "nfc"]
+-- 
+2.53.0
+

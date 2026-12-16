@@ -1,0 +1,32 @@
+From e2666884f7cefdb923b97b2afa67052f13ca0825 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:13:32 -0500
+Subject: [PATCH 04/21] protocol: service manager protocols for Android 15 and
+ 16
+
+As upstream Waydroid: aidl5 for Android 15 and aidl6 for Android 16 images (libgbinder 1.1.45 has both). With aidl3 an Android 16 image's services are not found ('Failed to get service waydroidplatform').
+---
+ tools/helpers/protocol.py | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/tools/helpers/protocol.py b/tools/helpers/protocol.py
+index 76761ee..57f417d 100644
+--- a/tools/helpers/protocol.py
++++ b/tools/helpers/protocol.py
+@@ -28,9 +28,15 @@ def set_aidl_version(args):
+     elif android_api < 33:
+         binder_protocol = "aidl4"
+         sm_protocol =     "aidl3"
+-    else:
++    elif android_api < 35:
+         binder_protocol = "aidl3"
+         sm_protocol =     "aidl3"
++    elif android_api < 36:
++        binder_protocol = "aidl3"
++        sm_protocol =     "aidl5"
++    else:
++        binder_protocol = "aidl3"
++        sm_protocol =     "aidl6"
+ 
+     cfg["andromeda"]["binder_protocol"] = binder_protocol
+     cfg["andromeda"]["service_manager_protocol"] = sm_protocol

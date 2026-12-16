@@ -8,10 +8,10 @@ ofono-binder-plugin-ext-qti 0.0.0+git20260513172526.599bb59.next.upgrade.gbinder
 ofono2mm 1.1.0+git20250215144254.0c3d65f.next.production+stone2 9c1e49013c2a7cd92a1f690e4fcae080af00dd9e99a9838ac05928e5ab8e5860 ofono2mm_1.1.0+git20250215144254.0c3d65f.next.production+stone2_all.deb
 # boot: APEX loop devices (rootfs/patches/droidian-apex-manager; roadmap-05 item 5)
 droidian-apex-manager 1.0.1+git20260811150812.2cbb39b.next.production+stone1 01c1352ab5a1c93ec164021c41bc1f49df92be4e30fc3a87c5cb16885932af6f droidian-apex-manager_1.0.1+git20260811150812.2cbb39b.next.production+stone1_arm64.deb
-# power (rootfs/patches/mobile-power-saver; roadmap-05 items 3, 16)
-mobile-power-saver 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone1 0e772bf4764068b55b8cff2abe67d365243755d4a5e1fbcb8c7ef8ba192c66a6 mobile-power-saver_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone1_arm64.deb
-mobile-power-saver-droidian-phosh 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone1 8a569c0688470bcbbded0e9bbe283262e5f26dabb9941e7eedf6867e12398aaf mobile-power-saver-droidian-phosh_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone1_arm64.deb
-mobile-power-saver-gnome 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone1 f522eb4d6f0f25eec751d2e67da638a92e15ad79e0490b7f5cc2449e9e80a437 mobile-power-saver-gnome_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone1_arm64.deb
+# power (rootfs/patches/mobile-power-saver; roadmap-05 items 3, 16, 29)
+mobile-power-saver 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 c828a8768e0fc1354164a9da386f361c1cc48ad169a73cd70fbc3cf08e3eadb7 mobile-power-saver_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
+mobile-power-saver-droidian-phosh 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 168fef4d4fb6c29a9ec796990a717021819a4780be78652a1e862d313a2952a5 mobile-power-saver-droidian-phosh_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
+mobile-power-saver-gnome 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 ff6dd8f9cbda976b87c724087316abb4641eece8c820ae25d954122b6bf90f96 mobile-power-saver-gnome_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
 # audio and Bluetooth calls (rootfs/patches/pulseaudio; roadmap-05 item 7)
 pulseaudio 14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1 8a6c391c76b358c6fdcd4b0f30e5654e27c296baea87ebc53e49ee6dec93f9d2 pulseaudio_14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1_arm64.deb
 pulseaudio-utils 14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1 167a1e00707af722b02d36e0e67e4c908106a64cc7dfa924104542f5151a21e4 pulseaudio-utils_14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1_arm64.deb
@@ -19,6 +19,8 @@ pulseaudio-module-bluetooth 14.2-2+droidian4+git20250504201345.dc4fdb8.next.prod
 libpulse0 14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1 2ab001dbe459c178f0b2177562f260c1e0fe12a212efe3b128ccc13944285fdb libpulse0_14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1_arm64.deb
 libpulsedsp 14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1 807000384b2cd41fbba277846999274f734cc9ee0e27ab0cb0bb70385295b215 libpulsedsp_14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1_arm64.deb
 libpulse-mainloop-glib0 14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1 f6a1cbbce9461aa212a08667eaca22679d1bc010c28613718db840648c739fec libpulse-mainloop-glib0_14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1_arm64.deb
+# Bluetooth: no busy loops while the HAL is down (rootfs/patches/bluebinder; roadmap-05, the Bluetooth switch)
+bluebinder 1.0.17-3+z1+git20240301003136.cec1d04.next.production+stone1 4b788c05df0d3a1e9ae2b322e23d997cf355478c6029b7a5b46a6174629b94d5 bluebinder_1.0.17-3+z1+git20240301003136.cec1d04.next.production+stone1_arm64.deb
 # sensors (rootfs/patches/sensorfw; roadmap-05 item 11)
 sensorfw-qt6 0.15.3-1+droidian1+stone1 b9627257e641083569cb269aff25027b25a387a8a79581c8e8a3a1b35503a4ef sensorfw-qt6_0.15.3-1+droidian1+stone1_arm64.deb
 libsensorfw-qt6-hybris 0.15.3-1+droidian1+stone1 0ee6da9030942e8056b6cf7557d7a86849234138e44f22b4d921e56811a0e087 libsensorfw-qt6-hybris_0.15.3-1+droidian1+stone1_arm64.deb
@@ -33,9 +35,24 @@ gstreamer1.0-droid 0.20221003.0-1+z1+git20240518154021.946765b.next.production+s
 fpd-unlock 0.1+git20240729155427.0f12c8f.next.production+stone1 0d9fa0b6d26e362de22e961266e8fe0056236f4fa1288f01a1fcb0e4710ef678 fpd-unlock_0.1+git20240729155427.0f12c8f.next.production+stone1_arm64.deb
 mtp-server 8+git20240802124857.2b0f798.next.production+stone1 e688304aa1233e757647eb165baf8a5a1d92e82b7a71141c92e489779a5e9169 mtp-server_8+git20240802124857.2b0f798.next.production+stone1_arm64.deb
 libmtpserver1 8+git20240802124857.2b0f798.next.production+stone1 9b66da4a05bb4d183cbcdf6fae6b63c78f79fc6f0d5eb53df760cbc6e7996b09 libmtpserver1_8+git20240802124857.2b0f798.next.production+stone1_arm64.deb
-# display and graphics (rootfs/patches/wlroots, phoc, xwayland; rootfs/packages; roadmap-05 items 24, 26-28)
-libwlroots12a 0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone1 10b626235b3fb77854338e3a59826f08f992ac828252977b536742f470ba363a libwlroots12a_0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone1_arm64.deb
-phoc 0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone1 dd923ffa0eeedc6a0150e2e08108f8c8c157163c6b28846f84b642353f3e8cc7 phoc_0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone1_arm64.deb
+# display and graphics (rootfs/patches/wlroots, phoc, phosh, xwayland; rootfs/packages; roadmap-05 items 24, 26-28, 31, 32)
+libwlroots12a 0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone3 56ec5344371e96d78561daf0cbdd72bae6faa4ee21f35968e3d8576afa07fa9d libwlroots12a_0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone3_arm64.deb
+phoc 0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone2 9df6aa5bc061466359abd7067ab276b59c962de125d94121a47ac831e3fb1b27 phoc_0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone2_arm64.deb
+phosh 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 b1c52f95a4d6e236427223231dacba54e361d00c5d27f37bd2d8c420cf1ffa58 phosh_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_arm64.deb
+phosh-common 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 b6e3db1e00b804704c77b17ea444dc5c5700f7dcbb7900ced7e631cc6a948385 phosh-common_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_all.deb
+phosh-plugins 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 4035c4b849f295744a2d0d8b86a270a4411b41b1780b26102cb70609b412f218 phosh-plugins_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_arm64.deb
+phosh-mobile-tweaks 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 e1c796e0eb5da38af4180119b43a1b5a129ce57c66fa5e0cbdacd5bbebde483b phosh-mobile-tweaks_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_all.deb
 xwayland 2:24.1.6-1+stone2 085887742f1b844a643f95e0cf17a53b033d3baf7e741133834d5e2099e65f50 xwayland_24.1.6-1+stone2_arm64.deb
 phosh-stone-refresh-rate-quick-setting 2 05684b52bdfd26ebb93790e5f456d79da64c32f9a92aa10873f38723e6a5d7b6 phosh-stone-refresh-rate-quick-setting_2_arm64.deb
 mesa-vulkan-turnip-kgsl 26.3.1-1~stone3 82809edff33edb7bb95054f095743f54878f70cdb87b4a525e82de9fea30c4ec mesa-vulkan-turnip-kgsl_26.3.1-1~stone3_arm64.deb
+# Android apps: Andromeda and stone's Android 16 images (rootfs/patches/andromeda, andromedafs; rootfs/packages/andromeda-images-stone; tools/waydroid; docs/android-apps.md, roadmap-05 item 30)
+andromeda 0~git20261212.a475293+stone12 61df09eb370d75afa882149718b905b0e51f463d68d0349cecbb01b3688b20e3 andromeda_0~git20261212.a475293+stone12_all.deb
+andromedafs 0~git20261206.c3312ad+stone2 c01eb0a5bc34dae79903b66d7550df317c473022d1d1df8ec45e7e2ea54e436a andromedafs_0~git20261206.c3312ad+stone2_arm64.deb
+andromeda-images-stone 16.0+lineage23.2.20261216+stone11 aa9ea5beae088093bc376d6ecbe229b9086f2b9ea10ce7b89e99d50ecde95c47 andromeda-images-stone_16.0+lineage23.2.20261216+stone11_arm64.deb
+python3-gbinder 1.3.1+stone1 b875357480f2deef6a24e8e5e6dde2151c8772bfc2ae831652f6908afd91c631 python3-gbinder_1.3.1+stone1_arm64.deb
+# Android apps, FuriLabs' tools around Andromeda: Settings' Android panel (Droidian's gnome-control-center with it), the quick setting, Android apps in GNOME Software (rootfs/patches/gnome-control-center, store-provider, gnome-software-plugin-android; rootfs/packages/phosh-android-quick-setting)
+gnome-control-center 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 fc90b5e24b11295a28a5ff83f14c63a21bc9ebe52727386dab5c807d92796672 gnome-control-center_48.2-1~git20250927161056.64a9027.101.updates+stone2_arm64.deb
+gnome-control-center-data 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 f00879d0e6982e2cdbf0f8245d0a49e176ac0f429c32c5eeb73f281b3b1b0c48 gnome-control-center-data_48.2-1~git20250927161056.64a9027.101.updates+stone2_all.deb
+phosh-android-quick-setting 1 c2cde1774a90f2ab7850bfee58faf492bb85cc2a47739d6d223115116b1324e3 phosh-android-quick-setting_1_arm64.deb
+store-provider 0~git20261206.3fba506+stone2 5bb4616291c02ee33632010075f14a1a7bcfbc83f4b791c049879de781e91ec0 store-provider_0~git20261206.3fba506+stone2_all.deb
+gnome-software-plugin-android 1.0.0~git20261206.492f593+stone1 612888b4f0694db5ea158f28655973c638f56d72d7df4d049001eb49cd82be52 gnome-software-plugin-android_1.0.0~git20261206.492f593+stone1_arm64.deb

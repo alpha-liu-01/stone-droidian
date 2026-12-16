@@ -1,0 +1,25 @@
+From d9d714c6e0a281905613a4941183aa0b92fdfe0f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:29:29 -0500
+Subject: [PATCH 13/21] lxc: one window per app by default
+
+Andromeda opens each Android app from its own entry in the app drawer, in its own window. Waydroid's images do that with persist.waydroid.multi_windows=true; default it in the base props (a persistent setting changed in Android wins).
+---
+ tools/helpers/lxc.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/tools/helpers/lxc.py b/tools/helpers/lxc.py
+index eb2d193..e86500f 100644
+--- a/tools/helpers/lxc.py
++++ b/tools/helpers/lxc.py
+@@ -251,6 +251,10 @@ def make_base_props(args):
+         props.append("sys.use_memfd=true")
+ 
+     # Added for security reasons
++    # Each Android app in its own window, as Andromeda's app entries open them (Waydroid's
++    # images read persist.waydroid.multi_windows; a default, the user's setting wins)
++    props.append("persist.waydroid.multi_windows=true")
++
+     props.append("ro.adb.secure=1")
+     props.append("ro.debuggable=0")
+ 

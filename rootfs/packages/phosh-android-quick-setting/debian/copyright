@@ -1,0 +1,21 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: furios-phosh-plugins (android-quick-setting)
+Source: https://github.com/FuriLabs/furios-phosh-plugins
+
+Files: *
+Copyright: 2026 Bardia Moshiri <bardia@furilabs.com>
+License: GPL-3.0-or-later
+
+Files: phosh/*
+Copyright: The Phosh developers
+License: GPL-3.0-or-later
+
+Files: src/icons/android-symbolic.svg
+Copyright: Google LLC (Material Symbols)
+License: Apache-2.0
+
+License: GPL-3.0-or-later
+ On Debian systems, the full text is in /usr/share/common-licenses/GPL-3.
+
+License: Apache-2.0
+ On Debian systems, the full text is in /usr/share/common-licenses/Apache-2.0.

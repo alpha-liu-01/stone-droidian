@@ -1,0 +1,412 @@
+From cdbfc746ccbad4c1d1f5b481503a2ba52f72dd11 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 11:46:14 -0500
+Subject: [PATCH 32/36] gnss: Android's GNSS HAL served from the host, fed by
+ geoclue
+
+Android in Andromeda had no location. FuriLabs' images read
+furios.gnss.* properties that Andromeda's gnss_manager sets from
+geoclue; Waydroid's images have no such HAL.
+
+andromeda-gnss-bridge.py (giuliac-ut's waydroid-gnss-bridge.py, its AIDL
+side unchanged) registers android.hardware.gnss.IGnss/default, version 2,
+in the container's service manager (/dev/anbox-binder) and, while
+Android asks for fixes, holds a geoclue client as the desktop app
+"Andromeda": phosh asks once, and the host's location switch applies to
+Android too. Without a request the client is dropped, so the GPS is off
+when Android does not need it.
+
+An image declares the HAL with WAYDROID_HOST_GNSS_BRIDGE=true, and Android
+then waits for it at boot: andromeda-gnss.service runs with every Android
+session (wanted by andromeda-session.service, part of it).
+
+The bridge marks its binder VINTF-stable (LocalObject.set_stability), so
+python3-gbinder 1.3.1 or later is needed; Droidian's is 1.1.2.
+---
+ Makefile                              |   1 +
+ data/scripts/andromeda-gnss-bridge.py | 313 ++++++++++++++++++++++++++
+ debian/control                        |   2 +-
+ systemd/andromeda-gnss.service        |  11 +
+ systemd/andromeda-session.service     |   3 +
+ 5 files changed, 329 insertions(+), 1 deletion(-)
+ create mode 100755 data/scripts/andromeda-gnss-bridge.py
+ create mode 100644 systemd/andromeda-gnss.service
+
+diff --git a/Makefile b/Makefile
+index 9830c7c..06ee23d 100644
+--- a/Makefile
++++ b/Makefile
+@@ -58,6 +58,7 @@ install:
+ 		cp systemd/andromeda-statechange-server.service $(INSTALL_SYSD_DIR); \
+ 		cp systemd/andromeda-session.service $(INSTALL_SYSD_USER_DIR); \
+ 		cp systemd/andromeda-autostart.service $(INSTALL_SYSD_USER_DIR); \
++		cp systemd/andromeda-gnss.service $(INSTALL_SYSD_USER_DIR); \
+ 	fi
+ 	if [ $(USE_NFTABLES) = 1 ]; then \
+ 		sed '/LXC_USE_NFT=/ s/false/true/' -i $(INSTALL_ANDROMEDA_DIR)/data/scripts/andromeda-net.sh; \
+diff --git a/data/scripts/andromeda-gnss-bridge.py b/data/scripts/andromeda-gnss-bridge.py
+new file mode 100755
+index 0000000..b191be6
+--- /dev/null
++++ b/data/scripts/andromeda-gnss-bridge.py
+@@ -0,0 +1,313 @@
++#!/usr/bin/python3 -I
++"""Android's GNSS HAL in Andromeda, fed by geoclue.
++
++Android in Andromeda has no location of its own. The phone's GNSS HAL belongs to the host
++(geoclue's hybris source uses it), and a HAL serves one client. Instead this daemon serves
++Android an AIDL android.hardware.gnss.IGnss/default (version 2) in the container's own service
++manager (/dev/anbox-binder) and, while Android asks for fixes, takes them from geoclue as a
++desktop app would. The host's location switch and its per-app permission (phosh asks once for
++"Andromeda") apply to Android too.
++
++Android waits for a declared IGnss at boot (waitForVintfService), so the image declares it only
++with WAYDROID_HOST_GNSS_BRIDGE=true, and this daemon runs with every Android session
++(andromeda-gnss.service, wanted by andromeda-session.service).
++
++From giuliac-ut's waydroid-gnss-bridge.py (the AIDL side unchanged), with geoclue in place of
++Ubuntu Touch's location service.
++
++The AIDL interfaces (hardware/interfaces/gnss/aidl, frozen version 2):
++  IGnss (here):            1 setCallback(IGnssCallback)  2 close()  14 start()  15 stop()
++                           3-13, 21, 22 getExtension*: unsupported
++                           16-20, 23-26: accepted, nothing to do
++  IGnssCallback (Android): 1 gnssSetCapabilitiesCb(int)  2 gnssStatusCb(int)
++                           4 gnssLocationCb(GnssLocation)  8 gnssSetSystemInfoCb(GnssSystemInfo)
++"""
++import os
++import signal
++import sys
++import time
++
++import gbinder
++import gi
++gi.require_version("Geoclue", "2.0")
++from gi.repository import Gio, GLib, Geoclue
++
++DEVICE = "/dev/anbox-binder"
++SM_PROTOCOL = "aidl6"
++RPC_PROTOCOL = "aidl3"
++IGNSS = "android.hardware.gnss.IGnss"
++CALLBACK = "android.hardware.gnss.IGnssCallback"
++NAME = IGNSS + "/default"
++VERSION = 2
++HASH = "fc957f1d3d261d065ff5e5415f2d21caa79c310f"
++
++SET_CALLBACK, CLOSE, START, STOP = 1, 2, 14, 15
++NULLABLE_EXTENSIONS = (3, 7, 8, 9, 22)
++EXTENSIONS = (4, 5, 6, 10, 11, 12, 13, 21)
++NOTHING_TO_DO = (16, 17, 18, 19, 20, 23, 24, 25, 26)
++GET_INTERFACE_HASH = 0x00fffffe
++GET_INTERFACE_VERSION = 0x00ffffff
++EX_NONE = 0
++EX_UNSUPPORTED_OPERATION = -7
++
++CB_SET_CAPABILITIES, CB_STATUS, CB_LOCATION, CB_SYSTEM_INFO = 1, 2, 4, 8
++CAPABILITY_SCHEDULING = 1
++SESSION_BEGIN, SESSION_END, ENGINE_ON, ENGINE_OFF = 1, 2, 3, 4
++HAS_LAT_LONG, HAS_ALTITUDE, HAS_SPEED, HAS_BEARING = 0x1, 0x2, 0x4, 0x8
++HAS_HORIZONTAL_ACCURACY, HAS_VERTICAL_ACCURACY = 0x10, 0x20
++HAS_TIMESTAMP_NS, HAS_TIME_UNCERTAINTY_NS = 0x1, 0x2
++SYSTEM_NAME = "geoclue"
++
++DESKTOP_ID = "Andromeda"
++
++
++def log(msg):
++    print(msg, flush=True)
++
++
++def string16_size(s):
++    """Bytes a Parcel takes for writeString16: the length, the UTF-16 text and its terminator,
++    padded to 4."""
++    return 4 + ((len(s.encode("utf-16-le")) + 2 + 3) & ~3)
++
++
++class Fix:
++    def __init__(self):
++        self.position = None   # (lat, lon, altitude or None, h acc or None, v acc or None)
++        self.speed = None
++        self.bearing = None
++        self.time_ms = None
++
++
++class Location:
++    """geoclue, as the desktop app "Andromeda": a client while Android asks for fixes, none
++    otherwise, so the GPS is off when Android does not need it."""
++
++    def __init__(self, on_position):
++        self.on_position = on_position
++        self.simple = None
++        self.cancellable = None
++        self.updates = 0
++
++    def start(self):
++        if self.simple is not None or self.cancellable is not None:
++            return
++        self.cancellable = Gio.Cancellable()
++        Geoclue.Simple.new(DESKTOP_ID, Geoclue.AccuracyLevel.EXACT, self.cancellable,
++                           self.on_ready, None)
++
++    def on_ready(self, source, result, data):
++        cancellable, self.cancellable = self.cancellable, None
++        try:
++            simple = Geoclue.Simple.new_finish(result)
++        except GLib.Error as e:
++            if cancellable is None or not cancellable.is_cancelled():
++                # location switched off, or not allowed for Andromeda
++                log("geoclue: no client (%s)" % e.message)
++            return
++        if cancellable is not None and cancellable.is_cancelled():
++            return
++        self.simple = simple
++        self.updates = 0
++        log("geoclue: client started")
++        simple.connect("notify::location", self.on_location)
++        if simple.get_location() is not None:
++            self.on_location(simple, None)
++
++    def on_location(self, simple, pspec):
++        loc = simple.get_location()
++        if loc is None:
++            return
++        fix = Fix()
++        alt = loc.get_property("altitude")
++        hacc = loc.get_property("accuracy")
++        fix.position = (loc.get_property("latitude"), loc.get_property("longitude"),
++                        alt if alt > -1e300 else None, hacc if hacc >= 0 else None, None)
++        speed = loc.get_property("speed")
++        heading = loc.get_property("heading")
++        fix.speed = speed if speed >= 0 else None
++        fix.bearing = heading % 360.0 if heading >= 0 else None
++        stamp = loc.get_property("timestamp")
++        if stamp:
++            fix.time_ms = int(stamp[0]) * 1000 + int(stamp[1]) // 1000
++        self.updates += 1
++        if self.updates == 1 or self.updates % 30 == 0:
++            # never the coordinates in the log
++            log("position update %d, accuracy %s m" % (
++                self.updates, "%.0f" % hacc if hacc >= 0 else "unknown"))
++        self.on_position(fix)
++
++    def stop(self):
++        if self.cancellable is not None:
++            self.cancellable.cancel()
++            self.cancellable = None
++        if self.simple is not None:
++            # dropping the last reference stops geoclue's client
++            self.simple = None
++            log("geoclue: client stopped")
++
++
++class Gnss:
++    # One service manager and one local object for the daemon's life, made once Waydroid's binder
++    # device exists: python-gbinder 1.3.1 crashed when they were dropped and made again as
++    # Android's service manager died
++    def __init__(self):
++        self.sm = None
++        self.local = None
++        self.registered = False
++        self.callback = None
++        self.started = False
++        self.location = Location(self.on_position)
++        GLib.timeout_add_seconds(2, self.watch)
++
++    # Android's service manager comes and goes with each session; python-gbinder 1.3.1's
++    # registration handler does not work (qcrilam-bridge.py), so look every 2 s. An error must
++    # not end the timer: Android would then wait for this HAL forever
++    def watch(self):
++        try:
++            self.look()
++        except Exception as e:
++            log("watch: %s" % e)
++        return True
++
++    def look(self):
++        if self.sm is None:
++            # Waydroid makes its binder devices usable by everyone only when its container
++            # starts; until then they may exist but refuse this user
++            if not os.access(DEVICE, os.R_OK | os.W_OK):
++                return
++            sm = gbinder.ServiceManager(DEVICE, SM_PROTOCOL, RPC_PROTOCOL)
++            local = sm.new_local_object([IGNSS], self.handler)
++            if local is None:
++                return
++            local.set_stability(gbinder.STABILITY_VINTF)
++            self.sm, self.local = sm, local
++        present = self.sm.is_present()
++        if not present and self.registered:
++            log("Android's service manager is gone")
++            self.registered = False
++            self.drop_callback()
++        elif present and not self.registered:
++            status = self.sm.add_service_sync(NAME, self.local)
++            if status != 0:
++                log("registering %s failed (%s)" % (NAME, status))
++            else:
++                self.registered = True
++                log("registered %s" % NAME)
++
++    # python-gbinder 1.3.1's death handlers fail too (no notify_func_callback): Android's end is
++    # known gone when a callback fails or the service manager disappears
++    def drop_callback(self):
++        self.stop_fixes()
++        self.callback = None
++
++    def stop_fixes(self):
++        if self.started:
++            self.started = False
++            self.location.stop()
++
++    def send(self, code, fill):
++        if self.callback is None:
++            return
++        req = self.callback.new_request()
++        fill(req)
++        reply, status = self.callback.transact_sync_reply(code, req)
++        if status != 0:
++            log("callback %d failed (%s): Android's end is gone" % (code, status))
++            self.drop_callback()
++
++    def send_setup(self):
++        def info(req):
++            req.append_int32(1)
++            req.append_int32(4 + 4 + string16_size(SYSTEM_NAME))
++            req.append_int32(time.localtime().tm_year)
++            req.append_string16(SYSTEM_NAME)
++        self.send(CB_SET_CAPABILITIES, lambda r: r.append_int32(CAPABILITY_SCHEDULING))
++        self.send(CB_SYSTEM_INFO, info)
++        return False
++
++    def on_position(self, fix):
++        if not self.started or fix.position is None:
++            return
++        lat, lon, alt, hacc, vacc = fix.position
++        flags = HAS_LAT_LONG
++        flags |= HAS_ALTITUDE if alt is not None else 0
++        flags |= HAS_SPEED if fix.speed is not None else 0
++        flags |= HAS_BEARING if fix.bearing is not None else 0
++        flags |= HAS_HORIZONTAL_ACCURACY if hacc is not None else 0
++        flags |= HAS_VERTICAL_ACCURACY if vacc is not None else 0
++        now_ms = fix.time_ms if fix.time_ms else int(time.time() * 1000)
++        boot_ns = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
++
++        def location(req):
++            req.append_int32(1)            # a GnssLocation follows
++            req.append_int32(116)          # its size, this field included
++            req.append_int32(flags)
++            for v in (lat, lon, alt, fix.speed, fix.bearing, hacc, vacc, None, None):
++                req.append_double(v if v is not None else 0.0)
++            req.append_int64(now_ms)
++            req.append_int32(1)            # an ElapsedRealtime follows
++            req.append_int32(24)
++            req.append_int32(HAS_TIMESTAMP_NS | HAS_TIME_UNCERTAINTY_NS)
++            req.append_int64(boot_ns)
++            req.append_double(1e6)         # 1 ms: the fix took a D-Bus hop to get here
++        self.send(CB_LOCATION, location)
++
++    def reply_ok(self, value=None):
++        reply = self.local.new_reply()
++        reply.append_int32(EX_NONE)
++        if value is not None:
++            value(reply)
++        return reply, 0
++
++    def handler(self, req, code, flags):
++        if code == GET_INTERFACE_VERSION:
++            return self.reply_ok(lambda r: r.append_int32(VERSION))
++        if code == GET_INTERFACE_HASH:
++            return self.reply_ok(lambda r: r.append_string16(HASH))
++        if code == SET_CALLBACK:
++            obj = req.init_reader().read_object()
++            if obj is None:
++                return self.reply_ok()
++            self.drop_callback()
++            self.callback = gbinder.Client(obj, CALLBACK)
++            log("Android set its GNSS callback")
++            GLib.idle_add(self.send_setup)
++            return self.reply_ok()
++        if code == CLOSE:
++            self.stop_fixes()
++            return self.reply_ok()
++        if code == START:
++            if not self.started:
++                self.started = True
++                log("Android asks for fixes")
++                GLib.idle_add(lambda: self.send(CB_STATUS, lambda r: r.append_int32(SESSION_BEGIN)) or False)
++                self.location.start()
++            return self.reply_ok()
++        if code == STOP:
++            if self.started:
++                log("Android stops asking for fixes")
++                self.stop_fixes()
++                GLib.idle_add(lambda: self.send(CB_STATUS, lambda r: r.append_int32(SESSION_END)) or False)
++            return self.reply_ok()
++        # python-gbinder 1.3.1 crashes writing a null object, so the @nullable extensions are
++        # refused like the others; Android takes either as "not supported"
++        if code in NULLABLE_EXTENSIONS or code in EXTENSIONS:
++            reply = self.local.new_reply()
++            reply.append_int32(EX_UNSUPPORTED_OPERATION & 0xffffffff)   # append_int32 is unsigned
++            reply.append_string16("not supported")
++            reply.append_int32(0)
++            return reply, 0
++        if code in NOTHING_TO_DO:
++            return self.reply_ok()
++        log("unknown transaction %d" % code)
++        return None, -1
++
++
++gnss = Gnss()
++loop = GLib.MainLoop()
++GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, loop.quit)
++GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGINT, loop.quit)
++log("waiting for Android's service manager on %s" % DEVICE)
++loop.run()
++sys.exit(0)
+diff --git a/debian/control b/debian/control
+index 20b8ca6..e6e68ec 100644
+--- a/debian/control
++++ b/debian/control
+@@ -16,7 +16,7 @@ Pre-Depends: andromeda-system-image,
+ Depends: ${misc:Depends},
+          ${python3:Depends},
+          lxc,
+-         python3-gbinder,
++         python3-gbinder (>= 1.3.1),
+          python3-gi,
+          python3-dbus,
+          python3-dbus,
+diff --git a/systemd/andromeda-gnss.service b/systemd/andromeda-gnss.service
+new file mode 100644
+index 0000000..6f40baa
+--- /dev/null
++++ b/systemd/andromeda-gnss.service
+@@ -0,0 +1,11 @@
++[Unit]
++# Android's GNSS HAL, fed by geoclue (data/scripts/andromeda-gnss-bridge.py). In the user's
++# session, as a desktop app: geoclue's agent asks the user once. Android waits for this HAL at
++# boot when its image declares it, so it runs with every Android session.
++Description=Android's GNSS HAL from geoclue
++PartOf=andromeda-session.service
++
++[Service]
++ExecStart=/usr/lib/andromeda/data/scripts/andromeda-gnss-bridge.py
++Restart=always
++RestartSec=2
+diff --git a/systemd/andromeda-session.service b/systemd/andromeda-session.service
+index 6873a34..435c67c 100644
+--- a/systemd/andromeda-session.service
++++ b/systemd/andromeda-session.service
+@@ -1,6 +1,9 @@
+ [Unit]
+ Description=Android session
+ After=sm.puri.Phosh.service
++# Android's GNSS HAL: Android waits for it at boot
++Wants=andromeda-gnss.service
++After=andromeda-gnss.service
+ 
+ # Started at login by andromeda-autostart.service when ~/.android_enable exists, and on
+ # demand: Settings' Android panel, the Android quick setting, an Android app's launcher.
+-- 
+2.53.0
+

@@ -1,0 +1,21 @@
+From 9a84f023a4f57e75c66f87dffd399199ce6a65d5 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:14:42 -0500
+Subject: [PATCH 10/21] lxc: unconfined by AppArmor again
+
+Upstream Waydroid sets lxc.apparmor.profile = unconfined; Andromeda dropped it (791e9e9), for kernels without AppArmor. On a kernel with AppArmor (Xiaomi's stone on Droidian), LXC then applies lxc-container-default-cgns, which is not loaded, and the container fails to start ('Failed to change AppArmor profile to lxc-container-default-cgns').
+---
+ data/configs/config_3 | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/data/configs/config_3 b/data/configs/config_3
+index 11d7bca..54a9fbb 100644
+--- a/data/configs/config_3
++++ b/data/configs/config_3
+@@ -1,5 +1,6 @@
+ lxc.uts.name = andromeda
+ 
++lxc.apparmor.profile = unconfined
+ lxc.seccomp.profile = /var/lib/andromeda/lxc/andromeda/andromeda.seccomp
+ 
+ lxc.no_new_privs = 1

@@ -1,0 +1,54 @@
+From 465a58871f91c48da412f627dd13dcbf6e6ae4a4 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:08:02 -0500
+Subject: [PATCH] libgui: fall back to epoll_pwait when epoll_pwait2 is missing
+
+BufferReleaseReader: :readBlocking calls epoll_pwait2 (Linux 5.11) with no fallback. On a Halium host with a 5.4 kernel it fails with ENOSYS, and every app that draws logs "epoll_wait error while waiting for buffer release. errno=38" in bursts. Remember the ENOSYS and use epoll_pwait, rounding the timeout up to whole milliseconds.
+Change-Id: Ie90fc79798caa828decf6d44cb219a31444d1dc8
+---
+ libs/gui/BLASTBufferQueue.cpp | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/libs/gui/BLASTBufferQueue.cpp b/libs/gui/BLASTBufferQueue.cpp
+index 05fbc14..d7465ca 100644
+--- a/libs/gui/BLASTBufferQueue.cpp
++++ b/libs/gui/BLASTBufferQueue.cpp
+@@ -29,6 +29,8 @@
+ #include <gui/BufferQueueCore.h>
+ #include <gui/BufferQueueProducer.h>
+ #include <sys/epoll.h>
++#include <atomic>
++#include <climits>
+ #include <sys/eventfd.h>
+ 
+ #include <gui/FrameRateUtils.h>
+@@ -1466,9 +1468,27 @@ status_t BufferReleaseReader::readBlocking(ReleaseCallbackId& outId, sp<Fence>&
+ 
+     epoll_event event{};
+     int eventCount;
++    // epoll_pwait2 is Linux 5.11; older Halium kernels (5.4) return ENOSYS. Fall back to
++    // epoll_pwait, with the timeout rounded up to whole milliseconds.
++    static std::atomic<bool> sHasEpollPwait2{true};
+     do {
+-        eventCount = epoll_pwait2(mEpollFd.get(), &event, 1 /*maxevents*/,
+-                                  timespec ? &(*timespec) : nullptr, nullptr /*sigmask*/);
++        if (sHasEpollPwait2.load(std::memory_order_relaxed)) {
++            eventCount = epoll_pwait2(mEpollFd.get(), &event, 1 /*maxevents*/,
++                                      timespec ? &(*timespec) : nullptr, nullptr /*sigmask*/);
++            if (eventCount == -1 && errno == ENOSYS) {
++                sHasEpollPwait2.store(false, std::memory_order_relaxed);
++                errno = EINTR; // retry below
++                continue;
++            }
++        } else {
++            int timeoutMs = -1;
++            if (timeout >= 0) {
++                timeoutMs = static_cast<int>(
++                        std::min<nsecs_t>((timeout + 999999) / 1000000, INT_MAX));
++            }
++            eventCount = epoll_pwait(mEpollFd.get(), &event, 1 /*maxevents*/, timeoutMs,
++                                     nullptr /*sigmask*/);
++        }
+     } while (eventCount == -1 && errno == EINTR);
+ 
+     if (eventCount == -1) {

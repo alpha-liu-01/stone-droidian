@@ -1,0 +1,27 @@
+From c03d0f35bc9a858ecae674e203e530f29f7c1e70 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:59:35 -0500
+Subject: [PATCH 3/3] debian: +stone2
+
+---
+ debian/changelog | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/debian/changelog b/debian/changelog
+index f62cb76..9bbba44 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,10 @@
++andromedafs (0~git20261206.c3312ad+stone2) unstable; urgency=medium
++
++  * hide_dotfiles: no hidden files or folders on that side (the shared home's
++    .ssh, .config, and .local, which looped Android's storage back into itself).
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 17:00:00 -0500
++
+ andromedafs (0~git20261206.c3312ad+stone1) unstable; urgency=medium
+ 
+   * stone-droidian's build of FuriLabs' andromedafs (c3312ad), unchanged.
+-- 
+2.53.0
+

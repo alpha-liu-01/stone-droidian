@@ -1,0 +1,25 @@
+From bab07962fe4ec17492262c8d6b79bd0e17d0c164 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:20:36 -0500
+Subject: [PATCH 2/2] debian: changelog for stone-droidian's build
+
+---
+ debian/changelog | 6 ++++++
+ 1 file changed, 6 insertions(+)
+ create mode 100644 debian/changelog
+
+diff --git a/debian/changelog b/debian/changelog
+new file mode 100644
+index 0000000..0d9eb06
+--- /dev/null
++++ b/debian/changelog
+@@ -0,0 +1,6 @@
++gnome-software-plugin-android (1.0.0~git20261206.492f593+stone1) unstable; urgency=medium
++
++  * Built against GNOME Software 48 (Droidian's): reverts 6b72f40, the
++    GNOME 49 API changes.
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 12:00:00 -0500
+-- 
+2.53.0
+

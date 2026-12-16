@@ -1,0 +1,34 @@
+From e92b2241512b64ede6fa8e1482584b15da388bef Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 10:51:42 -0500
+Subject: [PATCH 2/3] bluebinder: check for the adapter every 100 ms instead of
+ in an idle loop
+
+check_bt_state() waits for the HCI device to come up before telling
+systemd READY=1. As an idle source returning G_SOURCE_CONTINUE it ran
+again as soon as the main loop was idle: a second or two of busy polling
+on a normal start, and 100% of a core until systemd's start timeout,
+after every restart, when the HAL did not come up (it died, or could not
+open its UART). A 100 ms timeout source does the same wait.
+---
+ bluebinder.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/bluebinder.c b/bluebinder.c
+index 465194a..4d92ecc 100644
+--- a/bluebinder.c
++++ b/bluebinder.c
+@@ -941,7 +941,9 @@ int main(int argc, char *argv[])
+ 
+ 
+         g_idle_add_full(PRIORITY_CHECK_BT_STATE, turn_on_bt_after_startup, &proxy, NULL);
+-        g_idle_add_full(PRIORITY_CHECK_BT_STATE, check_bt_state, &proxy, NULL);
++        /* Every 100 ms until the adapter is up: as an idle source it ran again at
++         * once, which spun at 100% CPU for as long as the HAL did not come up */
++        g_timeout_add_full(PRIORITY_CHECK_BT_STATE, 100, check_bt_state, &proxy, NULL);
+ 
+         proxy.rfkill_watch_id = g_io_add_watch_full(proxy.rfkill_channel,
+                                     PRIORITY_RFKILL_CHANNEL,
+-- 
+2.53.0
+

@@ -1,0 +1,28 @@
+From 129e2d14adc241385681e2a4bd78b5992dc7cba2 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 10:00:46 -0500
+Subject: [PATCH 4/4] debian: +stone2
+
+---
+ debian/changelog | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/debian/changelog b/debian/changelog
+index 8f49837..7e84151 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,11 @@
++store-provider (0~git20261206.3fba506+stone2) unstable; urgency=medium
++
++  * Signals with several arguments return lists, as Debian's dbus-fast
++    requires: Install failed at its first status signal.
++  * OpenStore is started only with furios-lomiri-app-support installed.
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 13:00:00 -0500
++
+ store-provider (0~git20261206.3fba506+stone1) unstable; urgency=medium
+ 
+   * Packaged for stone-droidian: io.FuriOS.AndroidStore's D-Bus service
+-- 
+2.53.0
+

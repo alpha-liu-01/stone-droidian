@@ -58,6 +58,28 @@ EDITS = {
         "append_if_missing": [("persist.vendor.camera.mapid=",
                                "persist.vendor.camera.mapid=0\n")],
     },
+    # The Bluetooth UART. init.qcom.rc gives /dev/ttyHS0 to the HAL's user once,
+    # at boot (chown bluetooth net_bt); no ueventd rule names it. Any later "add"
+    # uevent for it (Andromeda's Android cold-booting, udevadm trigger) made
+    # ueventd reset the owner to root, keeping group and mode. The HAL keeps the
+    # port open, so nothing showed until Bluetooth was next turned on: the HAL got
+    # "Permission denied" on ttyHS0, killed itself, and bluebinder spun at 100% of
+    # a core in a restart loop (docs/roadmap-05-hardware.md, the Bluetooth switch).
+    # The I/O scheduler. The vendor sets BFQ on every UFS LUN at boot. This kernel's BFQ
+    # (5.4, CONFIG_BFQ_GROUP_IOSCHED) panicked the phone in bfq_bfqq_served() -> rb_next()
+    # on a bad pointer during an fdatasync, while Andromeda's Android started (its per-
+    # process cgroups come and go; BFQ's group handling in 5.4 has known use-after-free
+    # bugs). mq-deadline instead. The slice_idle writes after it, BFQ-only, then fail
+    # harmlessly.
+    "etc/init/hw/init.qti.kernel.rc": {
+        "sha256": "0c81eb3dd3052c3700ac4b17ac985204098adca9186f675718fb622aadde9957",
+        "replace": [("/queue/scheduler bfq\n", "/queue/scheduler mq-deadline\n")],
+    },
+    "etc/ueventd.rc": {
+        "sha256": "0c4efe443d0c57e192a5b3c0ee00843dc6a46bf62c9532122a60bfc3ca209fbc",
+        "append_if_missing": [("/dev/ttyHS0 ",
+                               "/dev/ttyHS0               0660   bluetooth  net_bt\n")],
+    },
 }
 
 # Everything this script has ever written. None of these paths belongs to a

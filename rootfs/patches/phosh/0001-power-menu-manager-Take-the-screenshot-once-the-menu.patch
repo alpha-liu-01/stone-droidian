@@ -1,0 +1,84 @@
+From 4bbae4ae2387dd9cbcce205b72a5034bbf11b64d Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 15:26:39 -0500
+Subject: [PATCH 1/4] power-menu-manager: Take the screenshot once the menu is
+ gone
+
+The screenshot was requested right after the menu was destroyed, before
+the compositor had drawn a frame without it, so every screenshot taken
+from the power menu showed the power menu. Wait 500 ms, as Android's
+global actions do.
+---
+ src/power-menu-manager.c | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/src/power-menu-manager.c b/src/power-menu-manager.c
+index 253d04a..c318884 100644
+--- a/src/power-menu-manager.c
++++ b/src/power-menu-manager.c
+@@ -11,6 +11,10 @@
+ #include "shell-priv.h"
+ #include "util.h"
+ 
++/* Time for the compositor to draw the screen without the menu. Android's
++ * global actions wait 500 ms too before their screenshot. */
++#define SCREENSHOT_DELAY_MS 500
++
+ /**
+  * PhoshPowerMenuManager:
+  *
+@@ -26,6 +30,8 @@ typedef struct _PhoshPowerMenuManager {
+   PhoshPowerMenu        *dialog;
+ 
+   GSimpleActionGroup    *menu_actions;
++
++  guint                  screenshot_id;
+ } PhoshPowerMenuManager;
+ 
+ G_DEFINE_TYPE (PhoshPowerMenuManager, phosh_power_menu_manager, G_TYPE_OBJECT)
+@@ -86,6 +92,20 @@ on_screen_lock_activated (GSimpleAction *action, GVariant *param, gpointer data)
+ }
+ 
+ 
++static gboolean
++on_screenshot_delay_done (gpointer data)
++{
++  PhoshPowerMenuManager *self = PHOSH_POWER_MENU_MANAGER (data);
++  PhoshScreenshotManager *manager =
++    phosh_shell_get_screenshot_manager (phosh_shell_get_default ());
++
++  self->screenshot_id = 0;
++  phosh_screenshot_manager_take_screenshot (manager, NULL, NULL, TRUE, FALSE);
++
++  return G_SOURCE_REMOVE;
++}
++
++
+ static void
+ on_screenshot_activated (GSimpleAction *action, GVariant *param, gpointer data)
+ 
+@@ -98,7 +118,12 @@ on_screenshot_activated (GSimpleAction *action, GVariant *param, gpointer data)
+   g_return_if_fail (PHOSH_IS_SCREENSHOT_MANAGER (manager));
+ 
+   close_menu (self);
+-  phosh_screenshot_manager_take_screenshot (manager, NULL, NULL, TRUE, FALSE);
++
++  /* The menu's surface is still on screen until the compositor draws the
++   * next frames, so a screenshot taken right away shows the menu */
++  g_clear_handle_id (&self->screenshot_id, g_source_remove);
++  self->screenshot_id = g_timeout_add (SCREENSHOT_DELAY_MS, on_screenshot_delay_done, self);
++  g_source_set_name_by_id (self->screenshot_id, "[PhoshPowerMenuManager] screenshot");
+ }
+ 
+ 
+@@ -169,6 +194,7 @@ phosh_power_menu_manager_finalize (GObject *object)
+ 
+   g_action_map_remove_action (G_ACTION_MAP (phosh_shell_get_default ()), "power.toggle-menu");
+ 
++  g_clear_handle_id (&self->screenshot_id, g_source_remove);
+   g_clear_object (&self->menu_actions);
+   g_clear_pointer (&self->dialog, phosh_cp_widget_destroy);
+ 
+-- 
+2.53.0
+

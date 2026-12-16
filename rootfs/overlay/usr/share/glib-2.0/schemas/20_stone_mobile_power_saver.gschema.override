@@ -8,10 +8,16 @@
 # stand-in during its downloads; docs/roadmap-05-hardware.md item 8), and the
 # MMS routes and mmsd-tng (an MMS arriving with the screen off is fetched
 # then; item 10), and the fingerprint daemon and its unlock helper (the
-# sensor is in the power key and unlocks from a blank screen; item 14).
+# sensor is in the power key and unlocks from a blank screen; item 14), and
+# Andromeda's services (docs/android-apps.md): its container service also runs
+# waydroid-sensord, and Android's system_server waits on it (a frozen one
+# stopped Android's boot until the watchdog restarted it), and so does
+# Andromeda's GNSS bridge (andromeda-gnss.service: frozen, it hung
+# system_server's boot in GnssNative until the watchdog killed it, over and
+# over); Andromeda freezes its own container when no Android window is open.
 [org.adishatz.Mps]
-suspend-system-services-blacklist=['dbus.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'systemd-udevd.service', 'systemd-journald.service', 'systemd-logind.service', 'ofono.service', 'NetworkManager.service', 'ModemManager.service', 'NetworkManager-dispatcher.service', 'wpa_supplicant.service', 'phosh.service', 'ssh.service', 'sensorfwd.service', 'iio-sensor-proxy.service', 'battery-input-manager.service', 'stone-netd-stub.service', 'geoclue.service', 'stone-gnss-netstate.service', 'stone-gnss-cacert.service', 'stone-mms-route.service', 'droidian-fpd.service']
-suspend-user-services-blacklist=['dbus.service', 'calls-daemon.service','sm.puri.Phosh.service', 'mobi.phosh.Shell.service', 'gnome-session-manager@phosh.service', 'pulseaudio.service', 'mobile-power-saver.service', 'org.gnome.SettingsDaemon.Power.service', 'org.gnome.SettingsDaemon.ScreensaverProxy.service', 'dconf.service', 'audiosystem-passthrough.service', 'headphone-manager.service', 'xdg-document-portal.service', 'xdg-desktop-portal.service', 'stone-call-audio.service', 'mmsd-tng.service', 'fpd-unlockd.service']
+suspend-system-services-blacklist=['dbus.service', 'systemd-resolved.service', 'systemd-timesyncd.service', 'systemd-udevd.service', 'systemd-journald.service', 'systemd-logind.service', 'ofono.service', 'NetworkManager.service', 'ModemManager.service', 'NetworkManager-dispatcher.service', 'wpa_supplicant.service', 'phosh.service', 'ssh.service', 'sensorfwd.service', 'iio-sensor-proxy.service', 'battery-input-manager.service', 'stone-netd-stub.service', 'geoclue.service', 'stone-gnss-netstate.service', 'stone-gnss-cacert.service', 'stone-mms-route.service', 'droidian-fpd.service', 'andromeda-container.service', 'andromeda-notification-server.service', 'andromeda-statechange-server.service']
+suspend-user-services-blacklist=['dbus.service', 'calls-daemon.service','sm.puri.Phosh.service', 'mobi.phosh.Shell.service', 'gnome-session-manager@phosh.service', 'pulseaudio.service', 'mobile-power-saver.service', 'org.gnome.SettingsDaemon.Power.service', 'org.gnome.SettingsDaemon.ScreensaverProxy.service', 'dconf.service', 'audiosystem-passthrough.service', 'headphone-manager.service', 'xdg-document-portal.service', 'xdg-desktop-portal.service', 'stone-call-audio.service', 'mmsd-tng.service', 'fpd-unlockd.service', 'andromeda-session.service', 'andromeda-gnss.service']
 # The GPU keeps its msm-adreno-tz governor with the screen off (item 24):
 # mobile-power-saver switched it to powersave and back, and each switch back
 # re-created the governor's mod_percent at 100, undoing

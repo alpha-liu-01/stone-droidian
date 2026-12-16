@@ -1,0 +1,26 @@
+From a8f6d9c1ec7881d76dd2cb99a8299311e066f5fd Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:28:28 -0500
+Subject: [PATCH 19/21] notification client: name apps without a launcher entry
+ by their package
+
+get_app_name looks the package up in the launcher app list; a notification from a package without a launcher entry (com.android.shell, system services) got None as its app name, and Notify failed ('Expected a string or unicode object'), so it never showed on the host.
+---
+ tools/services/notification_client.py | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/tools/services/notification_client.py b/tools/services/notification_client.py
+index 4cf6796..54aebcb 100644
+--- a/tools/services/notification_client.py
++++ b/tools/services/notification_client.py
+@@ -469,7 +469,9 @@ class NotificationService:
+         if platform_service:
+             apps_list = platform_service.getAppsInfo()
+             app_name_dict = {app['packageName']: app['name'] for app in apps_list}
+-            app_name = app_name_dict.get(package_name)
++            # Packages without a launcher entry (the shell, system services) have no name in
++            # the app list; None cannot go over D-Bus, so name them by their package
++            app_name = app_name_dict.get(package_name) or package_name
+             return True, app_name
+ 
+         logging.error("Failed to access IPlatform service")

@@ -1,0 +1,83 @@
+From 25857cf28fc4f5566822698205dfd1a4d40484b2 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:59:35 -0500
+Subject: [PATCH 35/36] screen: put Android to sleep at unlock when the host's
+ screen is off
+
+The screen manager followed logind's IdleHint through PropertiesChanged
+only. A session started with the screen already off (autostart, an app
+launched while the phone is locked, any start while mobile-power-saver
+slows the boot past the screen timeout) saw no change, and Android stayed
+awake behind the blank screen: its apps and its media scanner ran on.
+
+Once Android's user is unlocked, the session now reads IdleHint and
+applies it.
+---
+ tools/services/screen_manager.py | 25 +++++++++++++++++++++++++
+ tools/services/user_manager.py   |  7 +++++++
+ 2 files changed, 32 insertions(+)
+
+diff --git a/tools/services/screen_manager.py b/tools/services/screen_manager.py
+index 9da5cad..eb00360 100644
+--- a/tools/services/screen_manager.py
++++ b/tools/services/screen_manager.py
+@@ -127,6 +127,24 @@ class ScreenService:
+             self.idle_queue.put((idle_hint, current_time))
+             logging.debug(f"Added idle_hint={idle_hint} to processing queue. Queue size: {self.idle_queue.qsize()}")
+ 
++    def sync(self):
++        """Queue the session's current idle state. Changes are followed through IdleHint's
++        PropertiesChanged; a session started with the screen already off (autostart, an app
++        launched from the lock screen) saw none, and Android stayed awake behind the blank
++        screen."""
++        if not self.session_id:
++            return
++        try:
++            session = dbus.SystemBus().get_object(
++                "org.freedesktop.login1", f"/org/freedesktop/login1/session/{self.session_id}")
++            idle_hint = bool(session.Get("org.freedesktop.login1.Session", "IdleHint",
++                                         dbus_interface="org.freedesktop.DBus.Properties"))
++        except dbus.exceptions.DBusException as e:
++            logging.error(f"Failed to read the session's IdleHint: {e}")
++            return
++        logging.debug(f"Syncing with the session's IdleHint: {idle_hint}")
++        self.idle_queue.put((idle_hint, time.time()))
++
+     def _verify_screen_state(self, expected_idle_hint):
+         # wait for wakefulness to settle before we continue to get an accurate result
+         time.sleep(3)
+@@ -288,6 +306,13 @@ def service_thread(args):
+     except Exception as e:
+         logging.error(f"Screen service error: {str(e)}")
+ 
++def sync(args):
++    """Apply the session's current idle state to Android (called once Android's user is
++    unlocked)"""
++    screen_service = getattr(args, "screen_service", None)
++    if screen_service is not None:
++        screen_service.sync()
++
+ def start(args):
+     global stopping
+     logging.debug("Starting screen manager service")
+diff --git a/tools/services/user_manager.py b/tools/services/user_manager.py
+index 4e1c0fd..d770fd2 100644
+--- a/tools/services/user_manager.py
++++ b/tools/services/user_manager.py
+@@ -149,6 +149,13 @@ def start(args, session, unlocked_cb=None):
+         cfg = tools.config.load(args)
+         logging.info("Android with user {} is ready".format(uid))
+ 
++        # Android wakes up awake: put it to sleep now if the host's screen is already off
++        try:
++            from tools.services import screen_manager
++            screen_manager.sync(args)
++        except Exception as e:
++            logging.error(f"Failed to sync the screen state: {e}")
++
+         if cfg["andromeda"]["auto_adb"] == "True":
+             tools.helpers.net.adb_connect(args)
+ 
+-- 
+2.53.0
+

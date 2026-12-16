@@ -1,0 +1,36 @@
+From 0882893f456061a63b5bcc0de83a533c20c836ad Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:13:18 -0500
+Subject: [PATCH 01/21] initializer: read the Halium version from
+ ro.vendor.build.version.sdk too
+
+Android 14 vendors may have no ro.vndk.version (Xiaomi's stone has ro.vendor.build.version.sdk=34 only), and Andromeda then took the phone for a mainline Linux host: no /vendor_extra, no host binder. Upstream Waydroid falls back to the vendor SDK level in the same way.
+---
+ tools/actions/initializer.py | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/tools/actions/initializer.py b/tools/actions/initializer.py
+index 7d60278..8a06140 100644
+--- a/tools/actions/initializer.py
++++ b/tools/actions/initializer.py
+@@ -142,6 +142,8 @@ def is_initialized(args):
+ 
+ def get_vendor_type(args):
+     vndk_str = helpers.props.host_get(args, "ro.vndk.version")
++    # Android 14 and newer vendors may leave ro.vndk.version out (as upstream Waydroid reads it)
++    vendorapi_str = helpers.props.host_get(args, "ro.vendor.build.version.sdk")
+     ret = "MAINLINE"
+     if vndk_str != "":
+         vndk = int(vndk_str)
+@@ -152,6 +154,11 @@ def get_vendor_type(args):
+             ret = "HALIUM_" + str(halium_ver)
+             if vndk == 32:
+                 ret += "L"
++    elif vendorapi_str != "":
++        vendorapi = int(vendorapi_str)
++        if vendorapi > 32:
++            halium_ver = vendorapi - 20
++            ret = "HALIUM_" + str(halium_ver)
+ 
+     return ret
+ 

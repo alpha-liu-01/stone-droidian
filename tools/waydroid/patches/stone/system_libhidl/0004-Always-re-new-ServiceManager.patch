@@ -1,0 +1,32 @@
+From 41f819d92108abc7415ced08deaef7d6c965efc2 Mon Sep 17 00:00:00 2001
+From: Erfan Abdi <erfangplus@gmail.com>
+Date: Tue, 15 Dec 2026 23:06:09 -0500
+Subject: [PATCH] Always re-new ServiceManager
+
+Change-Id: Id5613d487ea9dca9564e8aafb2607d86f870286d
+---
+ transport/ServiceManagement.cpp | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/transport/ServiceManagement.cpp b/transport/ServiceManagement.cpp
+index e2817c6..33b683f 100644
+--- a/transport/ServiceManagement.cpp
++++ b/transport/ServiceManagement.cpp
+@@ -358,11 +358,13 @@ sp<IServiceManager1_2> defaultServiceManager1_2(bool useHostHwBinder) {
+ 
+     {
+         std::lock_guard<std::mutex> _l(gDefaultServiceManagerLock);
+-        if (gDefaultServiceManager != nullptr) {
+-            return gDefaultServiceManager;
+-        }
++        gDefaultServiceManager = nullptr;
++            //if (gDefaultServiceManager != nullptr) {
++            //    return gDefaultServiceManager;
++            //}
+ 
+-        if (access(useHostHwBinder ? "/dev/host_hwbinder" : "/dev/hwbinder", F_OK|R_OK|W_OK) != 0) {
++            if (access(useHostHwBinder ? "/dev/host_hwbinder" : "/dev/hwbinder", F_OK | R_OK | W_OK) != 0)
++        {
+             // HwBinder not available on this device or not accessible to
+             // this process.
+             return nullptr;

@@ -96,7 +96,7 @@ actions:
     command: >-
       export DEBIAN_FRONTEND=noninteractive &&
       install -m 644 /var/tmp/stone-own/50-stone-next /etc/apt/preferences.d/50-stone-next &&
-      apt-get install -y /var/tmp/stone-own/*.deb &&
+      apt-get install -y /var/tmp/stone-own/*.deb waydroid-sensors &&
       rm -rf /var/tmp/stone-own
 
   - action: run

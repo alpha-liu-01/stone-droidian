@@ -1,0 +1,33 @@
+From 4ac0e52e5812bdf499fe125e87b2737997c1719c Mon Sep 17 00:00:00 2001
+From: Alessandro Astone <ales.astone@gmail.com>
+Date: Tue, 15 Dec 2026 23:12:44 -0500
+Subject: [PATCH] Make tinyxml2 apex_available
+
+Included from libhidlbase, so whitelist it for all the apexes that use libhidlbase
+
+Ported from Waydroid base-patches-33 to Android 16: the APEX names as libhidlbase lists them (com.android.bt, com.android.nfcservices), min_sdk_version is apex_inherit already.
+
+Change-Id: I68e48abe730223e3227f3855f7155a6a678b2c5d
+---
+ Android.bp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/Android.bp b/Android.bp
+index d8a3b48..e5287f0 100644
+--- a/Android.bp
++++ b/Android.bp
+@@ -76,6 +76,14 @@ cc_library {
+         "com.android.art.debug",
+         "com.android.runtime", // used by linkerconfig
+         "//apex_available:platform", // For odsign.
++        // Waydroid: linked into libhidlbase (its host HAL list), so every APEX that
++        // carries libhidlbase
++        "com.android.neuralnetworks",
++        "com.android.bt",
++        "com.android.media",
++        "com.android.media.swcodec",
++        "com.android.nfcservices",
++        "com.android.tethering",
+     ],
+ }
+ 

@@ -1,0 +1,32 @@
+From d54f4c69885e84db02a769c176fbb9e554773cfd Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:37:43 -0500
+Subject: [PATCH 3/6] gbinder: declare ServiceManager's registration_func and
+ add_service_func
+
+add_registration_handler() and add_service() store their callbacks in
+attributes the class did not declare, so both failed at once:
+AttributeError: 'gbinder.ServiceManager' object has no attribute
+'registration_func'.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ gbinder.pyx | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/gbinder.pyx b/gbinder.pyx
+index 3d6aa65..4569f40 100644
+--- a/gbinder.pyx
++++ b/gbinder.pyx
+@@ -561,7 +561,7 @@ cdef cgbinder.GBinderLocalReply* local_transact_callback(cgbinder.GBinderLocalOb
+ 
+ cdef class ServiceManager:
+     cdef cgbinder.GBinderServiceManager* _sm
+-    cdef public object func, list_func, get_service_func
++    cdef public object func, list_func, get_service_func, add_service_func, registration_func
+ 
+     def __cinit__(self, dev, sm_protocol=None, rpc_protocol=None):
+         if sm_protocol and rpc_protocol:
+-- 
+2.53.0
+

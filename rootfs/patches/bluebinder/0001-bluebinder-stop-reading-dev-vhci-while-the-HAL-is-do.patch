@@ -1,0 +1,94 @@
+From f9d7c2ca80ed787bb45d9cabb2bd5684b7a592bc Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 10:48:14 -0500
+Subject: [PATCH 1/3] bluebinder: stop reading /dev/vhci while the HAL is down
+ instead of spinning
+
+While the HAL was not initialized, host_read_callback() kept what BlueZ
+wrote in its buffer and returned G_SOURCE_CONTINUE. Once the buffer was
+full it read nothing more, /dev/vhci stayed readable, and the callback
+ran again at once: 100% of a core, and a log line each turn. Normally
+the HAL comes up within a second or two; when it does not (it died, or
+cannot open its UART), bluebinder stayed in that loop until systemd's
+start timeout, and again after every restart.
+
+The callback now removes its watch while the HAL is down, and the
+INITIALIZATION_COMPLETE callback adds it back once the HAL is up, before
+the buffered packets are processed.
+---
+ bluebinder.c | 35 ++++++++++++++++++++++++++++-------
+ 1 file changed, 28 insertions(+), 7 deletions(-)
+
+diff --git a/bluebinder.c b/bluebinder.c
+index d5a0610..465194a 100644
+--- a/bluebinder.c
++++ b/bluebinder.c
+@@ -341,8 +341,15 @@ host_read_callback(
+     proxy->host_len += len;
+ 
+     if (!proxy->bluetooth_hal_initialized) {
++        /* Stop watching /dev/vhci until the HAL is up (watch_host() from the
++         * INITIALIZATION_COMPLETE callback). Returning G_SOURCE_CONTINUE here spun
++         * at 100% CPU: with the buffer full nothing more is read, the descriptor
++         * stays readable, and a HAL that never initializes (it died, or cannot open
++         * its UART) left bluebinder in that loop until systemd's start timeout,
++         * logging each turn. */
+         fprintf(stderr, "delaying writing host command to controller until bt is up\n");
+-        return G_SOURCE_CONTINUE;
++        proxy->gio_channel_event_id = 0;
++        return G_SOURCE_REMOVE;
+     }
+ 
+     return process_packets(proxy);
+@@ -418,14 +425,12 @@ process_packet:
+ }
+ 
+ static
+-bool
+-setup_watch(
++void
++watch_host(
+     struct proxy *proxy)
+ {
+-    proxy->channel = g_io_channel_unix_new(proxy->host_fd);
+-
+-    g_io_channel_set_encoding(proxy->channel, NULL, NULL);
+-    g_io_channel_set_buffered(proxy->channel, FALSE);
++    if (proxy->channel == NULL || proxy->gio_channel_event_id != 0)
++        return;
+ 
+     proxy->gio_channel_event_id = g_io_add_watch_full(
+         proxy->channel,
+@@ -434,6 +439,20 @@ setup_watch(
+         host_read_callback,
+         proxy,
+         NULL);
++}
++
++static
++bool
++setup_watch(
++    struct proxy *proxy)
++{
++    proxy->channel = g_io_channel_unix_new(proxy->host_fd);
++
++    g_io_channel_set_encoding(proxy->channel, NULL, NULL);
++    g_io_channel_set_buffered(proxy->channel, FALSE);
++
++    proxy->gio_channel_event_id = 0;
++    watch_host(proxy);
+ 
+     return TRUE;
+ }
+@@ -734,6 +753,8 @@ bluebinder_callbacks_transact(
+                 /* we need to tell BT service that we properly handled Status::INITIALIZATION_ERROR */
+             } else {
+                 proxy->bluetooth_hal_initialized = TRUE;
++                /* read /dev/vhci again (host_read_callback stops while the HAL is down) */
++                watch_host(proxy);
+                 fprintf(stderr, "Bluetooth initialized successfully\n");
+                 g_idle_add_full(PRIORITY_PROCESS_PACKETS_ONCE, process_packets_once, proxy, NULL);
+             }
+-- 
+2.53.0
+

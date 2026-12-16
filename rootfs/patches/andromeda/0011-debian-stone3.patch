@@ -1,0 +1,25 @@
+From 10e3e20f05deca53bf1b561fdf8310d8405542ab Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:14:42 -0500
+Subject: [PATCH 11/21] debian: +stone3
+
+---
+ debian/changelog | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/debian/changelog b/debian/changelog
+index 04a23ee..d151aa5 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,11 @@
++andromeda (0~git20261212.a475293+stone3) unstable; urgency=medium
++
++  * LXC: the container unconfined by AppArmor again, as upstream Waydroid
++    (on a kernel with AppArmor, LXC otherwise applies its default profile,
++    which is not loaded, and the container does not start).
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 00:15:00 -0500
++
+ andromeda (0~git20261212.a475293+stone2) unstable; urgency=medium
+ 
+   * The modem TTL rule optional too (no iptables TTL target; it is for

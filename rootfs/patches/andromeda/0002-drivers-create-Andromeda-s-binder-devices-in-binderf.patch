@@ -1,0 +1,69 @@
+From 3d5039dd2a9482ecc449f25b81cd44eacd14af59 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:13:18 -0500
+Subject: [PATCH 02/21] drivers: create Andromeda's binder devices in binderfs
+ on Halium hosts
+
+Halium kernels often create only the host's binder, hwbinder and vndbinder at boot (CONFIG_ANDROID_BINDER_DEVICES), and Andromeda's Halium path then stops with 'Binder node "binder" for andromeda not found'. When binderfs is there, add anbox-binder, anbox-vndbinder and anbox-hwbinder to it, linked into /dev, at init and at each container start (they are gone after a reboot).
+---
+ tools/actions/container_manager.py |  3 +++
+ tools/helpers/drivers.py           | 25 +++++++++++++++++++++++++
+ 2 files changed, 28 insertions(+)
+
+diff --git a/tools/actions/container_manager.py b/tools/actions/container_manager.py
+index 565e6d6..9f20b55 100644
+--- a/tools/actions/container_manager.py
++++ b/tools/actions/container_manager.py
+@@ -343,6 +343,9 @@ def start(args):
+             if helpers.drivers.probeBinderDriver(args) != 0:
+                 logging.error("Failed to load Binder driver")
+             helpers.drivers.probeAshmemDriver(args)
++        else:
++            # binderfs devices are gone after a reboot
++            helpers.drivers.ensureHaliumBinderNodes(args)
+         helpers.drivers.loadBinderNodes(args)
+         set_permissions(args, [
+             "/dev/" + args.BINDER_DRIVER,
+diff --git a/tools/helpers/drivers.py b/tools/helpers/drivers.py
+index 976f501..b9ce4de 100644
+--- a/tools/helpers/drivers.py
++++ b/tools/helpers/drivers.py
+@@ -119,6 +119,30 @@ def probeAshmemDriver(args):
+         return -1
+     return 0
+ 
++def ensureHaliumBinderNodes(args):
++    """A Halium kernel may create only binder, hwbinder and vndbinder at boot
++    (CONFIG_ANDROID_BINDER_DEVICES), which are the host's. With binderfs, Andromeda's own
++    devices can be added there: anbox-binder, anbox-vndbinder, anbox-hwbinder."""
++    missing = []
++    for nodes in (BINDER_DRIVERS, VNDBINDER_DRIVERS, HWBINDER_DRIVERS):
++        if not any(os.path.exists("/dev/" + node) for node in nodes[:-1]):
++            missing.append(nodes[0])
++    if not missing:
++        return
++    if not os.path.exists("/dev/binderfs/binder-control"):
++        if not isBinderfsLoaded(args):
++            return
++        tools.helpers.run.user(args, ["mkdir", "-p", "/dev/binderfs"], check=False)
++        tools.helpers.run.user(args, ["mount", "-t", "binder", "binder", "/dev/binderfs"], check=False)
++    try:
++        allocBinderNodes(args, missing)
++    except OSError as e:
++        logging.error("Failed to create binder nodes {}: {}".format(missing, e))
++        return
++    for node in missing:
++        if os.path.exists("/dev/binderfs/" + node) and not os.path.lexists("/dev/" + node):
++            os.symlink("/dev/binderfs/" + node, "/dev/" + node)
++
+ def setupBinderNodes(args):
+     has_binder = False
+     has_vndbinder = False
+@@ -146,6 +170,7 @@ def setupBinderNodes(args):
+         if not has_hwbinder:
+             raise OSError('Binder node "hwbinder" for andromeda not found')
+     else:
++        ensureHaliumBinderNodes(args)
+         for node in BINDER_DRIVERS[:-1]:
+             if os.path.exists("/dev/" + node):
+                 has_binder = True

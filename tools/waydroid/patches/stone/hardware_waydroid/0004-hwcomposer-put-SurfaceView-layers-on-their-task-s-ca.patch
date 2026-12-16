@@ -1,0 +1,96 @@
+From 59431618c584b9c3678e7cf71ab7080c472bd06b Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 16:52:18 -0500
+Subject: [PATCH 4/5] hwcomposer: put SurfaceView layers on their task's card
+
+On Android 16 a SurfaceView's layer is named "<hash> SurfaceView[<package>/<activity>](BLAST)",
+without the TID: prefix WindowStateAnimator gives the window's own layers.
+Multi-window mode dropped it, so videos (NewPipe, ExoPlayer) and other
+SurfaceViews showed the host's wallpaper through the hole their window
+leaves for them. Place it on the card of the task showing that activity in
+the same frame, below the window's layer.
+---
+ hwcomposer/modes/multi-window.cpp | 40 +++++++++++++++++++++++++++++++
+ hwcomposer/modes/multi-window.h   |  1 +
+ 2 files changed, 41 insertions(+)
+
+diff --git a/hwcomposer/modes/multi-window.cpp b/hwcomposer/modes/multi-window.cpp
+index d29ebfe..843b0be 100644
+--- a/hwcomposer/modes/multi-window.cpp
++++ b/hwcomposer/modes/multi-window.cpp
+@@ -25,6 +25,8 @@
+ 
+ #include "multi-window.h"
+ 
++#include <cstring>
++
+ #include <log/log.h>
+ #include <cutils/properties.h>
+ 
+@@ -52,6 +54,42 @@ window *multi_window_mode::focused_card(waydroid_hwc_composer_device_1 *pdev) {
+     return nullptr;
+ }
+ 
++/* A SurfaceView (video, camera preview, games) is a layer of its own named
++ * "<hash> SurfaceView[<package>/<activity>](BLAST)", without the TID: prefix
++ * WindowStateAnimator gives the window's own layers. It belongs on the card
++ * of the task showing that activity in this frame, below the window's layer
++ * (whose hole shows it); dropped, the app showed the host's wallpaper where
++ * its video should be. */
++window *multi_window_mode::surface_view_card(waydroid_hwc_composer_device_1 *pdev, const layer_info &sv_info) {
++    const std::string &name = sv_info.aid;
++    const auto open = name.find("SurfaceView[");
++    if (open == std::string::npos)
++        return nullptr;
++    const auto start = open + strlen("SurfaceView[");
++    const auto close = name.find(']', start);
++    const auto slash = name.find('/', start);
++    if (close == std::string::npos || slash == std::string::npos || slash > close)
++        return nullptr;
++    const std::string package = name.substr(start, slash - start);
++    const std::string activity = name.substr(slash + 1, close - slash - 1);
++
++    const layer_info *match = nullptr;
++    for (const auto &info : layer_infos.container()) {
++        if (info.type != LayerSplitType::TID || info.aid != package)
++            continue;
++        if (info.component == activity) {
++            match = &info;
++            break;
++        }
++        if (!match)
++            match = &info;
++    }
++    if (!match)
++        return nullptr;
++    layer_info task_info = *match;
++    return get_window(pdev, task_info);
++}
++
+ window *multi_window_mode::get_window(waydroid_hwc_composer_device_1 *pdev, layer_info &layer_info) {
+     auto &windows = pdev->display->windows;
+     if (layer_info.type == LayerSplitType::TID) {
+@@ -72,6 +110,8 @@ window *multi_window_mode::get_window(waydroid_hwc_composer_device_1 *pdev, laye
+             return windows.add(pdev, layer_info.tid, layer_info.aid, layer_info.tid, color_transparent);
+         }
+     } else if (layer_info.type == LayerSplitType::RawName) {
++        if (window *card = surface_view_card(pdev, layer_info))
++            return card;
+         if (layer_info.aid == "InputMethod") {
+             /* The keyboard belongs over the app it is typing into, not beside
+              * it: on its own toplevel the host tiles it, moves it and lets it
+diff --git a/hwcomposer/modes/multi-window.h b/hwcomposer/modes/multi-window.h
+index fd2964a..997ddf3 100644
+--- a/hwcomposer/modes/multi-window.h
++++ b/hwcomposer/modes/multi-window.h
+@@ -32,6 +32,7 @@ class multi_window_mode : public waydroid_mode {
+ 
+     window *get_window(waydroid_hwc_composer_device_1 *pdev, layer_info &layer_info);
+     window *focused_card(waydroid_hwc_composer_device_1 *pdev);
++    window *surface_view_card(waydroid_hwc_composer_device_1 *pdev, const layer_info &layer_info);
+     static bool can_handle_layer(const hwc_layer_1& layer);
+ 
+   public:
+-- 
+2.53.0
+

@@ -1,0 +1,52 @@
+From d99706914cae9347161fd2b01309f92161aeaa94 Mon Sep 17 00:00:00 2001
+From: Erfan Abdi <erfangplus@gmail.com>
+Date: Tue, 15 Dec 2026 23:06:09 -0500
+Subject: [PATCH] Fix ABI breakage headers
+
+Change-Id: Ic81eee27f8717799235c0ee66f839175d30a3020
+---
+ transport/ServiceManagement.cpp            | 10 ++++++++++
+ transport/include/hidl/ServiceManagement.h |  9 ++++++---
+ 2 files changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/transport/ServiceManagement.cpp b/transport/ServiceManagement.cpp
+index 33b683f..bb3b66a 100644
+--- a/transport/ServiceManagement.cpp
++++ b/transport/ServiceManagement.cpp
+@@ -190,6 +190,16 @@ void onRegistration(const std::string& packageName, const std::string& interface
+ 
+ }  // details
+ 
++sp<IServiceManager1_0> defaultServiceManager() {
++    return defaultServiceManager1_2(false);
++}
++sp<IServiceManager1_1> defaultServiceManager1_1() {
++    return defaultServiceManager1_2(false);
++}
++sp<IServiceManager1_2> defaultServiceManager1_2() {
++    return defaultServiceManager1_2(false);
++}
++
+ sp<IServiceManager1_0> defaultServiceManager(bool useHostHwBinder) {
+     return defaultServiceManager1_2(useHostHwBinder);
+ }
+diff --git a/transport/include/hidl/ServiceManagement.h b/transport/include/hidl/ServiceManagement.h
+index 2a7d84d..57a9c21 100644
+--- a/transport/include/hidl/ServiceManagement.h
++++ b/transport/include/hidl/ServiceManagement.h
+@@ -75,9 +75,12 @@ bool isHidlSupported();
+ 
+ // These functions are for internal use by hidl. If you want to get ahold
+ // of an interface, the best way to do this is by calling IFoo::getService()
+-sp<::android::hidl::manager::V1_0::IServiceManager> defaultServiceManager(bool useHostHwBinder=false);
+-sp<::android::hidl::manager::V1_1::IServiceManager> defaultServiceManager1_1(bool useHostHwBinder=false);
+-sp<::android::hidl::manager::V1_2::IServiceManager> defaultServiceManager1_2(bool useHostHwBinder=false);
++sp<::android::hidl::manager::V1_0::IServiceManager> defaultServiceManager();
++sp<::android::hidl::manager::V1_1::IServiceManager> defaultServiceManager1_1();
++sp<::android::hidl::manager::V1_2::IServiceManager> defaultServiceManager1_2();
++sp<::android::hidl::manager::V1_0::IServiceManager> defaultServiceManager(bool useHostHwBinder);
++sp<::android::hidl::manager::V1_1::IServiceManager> defaultServiceManager1_1(bool useHostHwBinder);
++sp<::android::hidl::manager::V1_2::IServiceManager> defaultServiceManager1_2(bool useHostHwBinder);
+ sp<::android::hidl::manager::V1_0::IServiceManager> getPassthroughServiceManager();
+ sp<::android::hidl::manager::V1_1::IServiceManager> getPassthroughServiceManager1_1();
+ 

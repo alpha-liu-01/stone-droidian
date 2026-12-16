@@ -1,0 +1,150 @@
+From 994251ccf561d9c8f5e8c183030933e65c89eb21 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:49:44 -0500
+Subject: [PATCH 28/30] session: start while a container is still stopping
+
+Stopping Android and starting it again before the container was gone
+failed: the container manager answers nothing while lxc-stop runs, which
+takes 2-6 s with the screen on and minutes with it off (mobile-power-
+saver makes each RCU grace period last a second, and the teardown waits
+for many, one after another). The unit's first step, `andromeda session
+stop`, then hung past systemd's start timeout, and the app launch that
+had asked for Android waited its full 180 s.
+
+- andromeda-session.service no longer runs `andromeda session stop`
+  first: the unit is the session, and `session start` refuses to run
+  twice.
+- `session start` waits (at most 5 minutes) until the container manager
+  answers before calling Start, whose 25 s timeout would otherwise leave
+  a queued call to start a container for a session that had given up.
+- An app launch stops waiting once the unit has failed or ended.
+- The notification server backs off (6 s doubling to 5 minutes) while
+  reads keep failing, as they do while a container is torn down, and
+  logs the first failure only.
+---
+ systemd/andromeda-session.service    |  1 -
+ tools/actions/app_manager.py         | 13 +++++++++++++
+ tools/actions/notification_server.py | 14 ++++++++++----
+ tools/actions/session_manager.py     | 19 +++++++++++++++++++
+ 4 files changed, 42 insertions(+), 5 deletions(-)
+
+diff --git a/systemd/andromeda-session.service b/systemd/andromeda-session.service
+index 9ee92c1..6873a34 100644
+--- a/systemd/andromeda-session.service
++++ b/systemd/andromeda-session.service
+@@ -6,7 +6,6 @@ After=sm.puri.Phosh.service
+ # demand: Settings' Android panel, the Android quick setting, an Android app's launcher.
+ [Service]
+ Type=simple
+-ExecStartPre=-/usr/bin/andromeda session stop
+ ExecStartPre=-/usr/bin/gdbus wait -e org.gnome.SessionManager
+ ExecStart=-/usr/bin/andromeda session start
+ TimeoutStopSec=30
+diff --git a/tools/actions/app_manager.py b/tools/actions/app_manager.py
+index e4c7bf7..f50a412 100644
+--- a/tools/actions/app_manager.py
++++ b/tools/actions/app_manager.py
+@@ -126,9 +126,22 @@ def startSessionUnit():
+                              check=False)
+     return started.returncode == 0
+ 
++def sessionUnitState():
++    state = subprocess.run(["systemctl", "--user", "is-active", SESSION_UNIT],
++                           capture_output=True, text=True, check=False)
++    return state.stdout.strip()
++
+ def waitForUnlock(timeout):
+     deadline = time.monotonic() + timeout
++    started = False
+     while time.monotonic() < deadline:
++        # The unit ended (failed, or the session gave up): Android is not coming. Right
++        # after the start request it can still be inactive, before its job runs.
++        state = sessionUnitState()
++        if state in ("activating", "active"):
++            started = True
++        elif state == "failed" or (started and state == "inactive"):
++            return False
+         try:
+             tools.helpers.ipc.DBusSessionService().Ping()
+             if tools.helpers.ipc.DBusContainerService().Getprop("furios.android.userunlocked") == "true":
+diff --git a/tools/actions/notification_server.py b/tools/actions/notification_server.py
+index dac6807..6304b8a 100644
+--- a/tools/actions/notification_server.py
++++ b/tools/actions/notification_server.py
+@@ -282,9 +282,10 @@ def event_watch_loop():
+         # Notifications may have changed while nothing watched
+         event_wakeup.set()
+ 
+-def wait_for_change():
++def wait_for_change(timeout=None):
+     # Polls every POLL_INTERVAL_SEC only while the event watch is down
+-    timeout = FALLBACK_SWEEP_SEC if event_watch_ok else POLL_INTERVAL_SEC
++    if timeout is None:
++        timeout = FALLBACK_SWEEP_SEC if event_watch_ok else POLL_INTERVAL_SEC
+     if event_wakeup.wait(timeout):
+         # let a burst of posts settle into one read
+         time.sleep(EVENT_SETTLE_SEC)
+@@ -497,6 +498,7 @@ def poll_notifications_loop():
+ 
+     old_notifications: dict[str, dict] = {}
+     old_mpris: dict[str, dict] = {}
++    sweep_failures = 0
+ 
+     logging.info("Starting notification poll loop")
+ 
+@@ -510,9 +512,13 @@ def poll_notifications_loop():
+         try:
+             records = cmd_notification_sweep()
+             ensure_mcs_scheduler_started()
++            sweep_failures = 0
+         except Exception as e:
+-            logging.error(f"Failed to list notifications: {e}")
+-            wait_for_change()
++            # e.g. a container being torn down: lxc-attach fails until it is gone
++            sweep_failures += 1
++            if sweep_failures == 1:
++                logging.error(f"Failed to list notifications: {e}")
++            wait_for_change(min(POLL_INTERVAL_SEC * 2 ** sweep_failures, FALLBACK_SWEEP_SEC))
+             continue
+ 
+         notifications: dict[str, dict] = {}
+diff --git a/tools/actions/session_manager.py b/tools/actions/session_manager.py
+index 4671a78..528834f 100644
+--- a/tools/actions/session_manager.py
++++ b/tools/actions/session_manager.py
+@@ -237,6 +237,7 @@ def start(args, unlocked_cb=None, background=True):
+     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGINT, sigint_handler, None)
+     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, sigint_handler, None)
+     GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGUSR1, sigusr_handler, None)
++    wait_for_container_manager()
+     try:
+         tools.helpers.ipc.DBusContainerService().Start(session)
+     except dbus.DBusException as e:
+@@ -254,6 +255,24 @@ def start(args, unlocked_cb=None, background=True):
+     services.screen_manager.start(args)
+     service(args, mainloop)
+ 
++# The container manager answers nothing while it stops a container, which takes seconds
++# with the screen on and minutes with it off (mobile-power-saver slows RCU grace periods,
++# and the container's teardown waits for many). Start would time out in that state and
++# its queued call start a container after this session gave up: wait for it to answer.
++CONTAINER_MANAGER_WAIT_SEC = 300
++
++def wait_for_container_manager():
++    deadline = time.monotonic() + CONTAINER_MANAGER_WAIT_SEC
++    while True:
++        try:
++            tools.helpers.ipc.DBusContainerService().GetSession(timeout=5)
++            return
++        except dbus.DBusException as e:
++            if e.get_dbus_name() != "org.freedesktop.DBus.Error.NoReply" or \
++                    time.monotonic() > deadline:
++                return
++            logging.info("Waiting for the container manager (stopping the container?)")
++
+ def do_stop(args, looper):
+     services.user_manager.stop(args)
+     services.clipboard_manager.stop(args)
+-- 
+2.53.0
+

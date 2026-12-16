@@ -1,0 +1,23 @@
+From 81a07d73462fcfa5e2ce34fe5f9c0126523520c4 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:13:32 -0500
+Subject: [PATCH 05/21] net: the DHCP checksum rule is optional
+
+Kernels without the iptables CHECKSUM target (NETFILTER_XT_TARGET_CHECKSUM, missing on Xiaomi's stone) failed the whole network setup on that rule ('Failed to setup andromeda-net'). The rule only fixes checksums for some DHCP clients.
+---
+ data/scripts/andromeda-net.sh | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/data/scripts/andromeda-net.sh b/data/scripts/andromeda-net.sh
+index ba38616..06a8e30 100755
+--- a/data/scripts/andromeda-net.sh
++++ b/data/scripts/andromeda-net.sh
+@@ -111,7 +111,7 @@ start_iptables() {
+     $IPTABLES_BIN $use_iptables_lock -I FORWARD -i ${LXC_BRIDGE} -j ACCEPT
+     $IPTABLES_BIN $use_iptables_lock -I FORWARD -o ${LXC_BRIDGE} -j ACCEPT
+     $IPTABLES_BIN $use_iptables_lock -t nat -A POSTROUTING -s ${LXC_NETWORK} ! -d ${LXC_NETWORK} -j MASQUERADE
+-    $IPTABLES_BIN $use_iptables_lock -t mangle -A POSTROUTING -o ${LXC_BRIDGE} -p udp -m udp --dport 68 -j CHECKSUM --checksum-fill
++    $IPTABLES_BIN $use_iptables_lock -t mangle -A POSTROUTING -o ${LXC_BRIDGE} -p udp -m udp --dport 68 -j CHECKSUM --checksum-fill || true
+ 
+     # Add TTL rule for modem egress
+     add_ttl_rule_iptables

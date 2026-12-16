@@ -1,0 +1,67 @@
+From eea25a350cd3d815bae5f3e331f9996ae705bfa0 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:10:03 -0500
+Subject: [PATCH] waydroid: build switch for host HIDL HALs
+
+WAYDROID_HOST_HIDL_HALS lists the host HIDL HALs to declare, reached through /dev/host_hwbinder with system/libhidl's host lookup: ir (IConsumerIr@1.0) and camera (ICameraProvider@2.4 legacy/0), for Halium hosts that have them as HIDL rather than AIDL.
+---
+ configs/manifest_host_hidl_camera.xml |  9 +++++++++
+ configs/manifest_host_hidl_ir.xml     | 10 ++++++++++
+ device.mk                             | 11 +++++++++++
+ 3 files changed, 30 insertions(+)
+ create mode 100644 configs/manifest_host_hidl_camera.xml
+ create mode 100644 configs/manifest_host_hidl_ir.xml
+
+diff --git a/configs/manifest_host_hidl_camera.xml b/configs/manifest_host_hidl_camera.xml
+new file mode 100644
+index 0000000..dcefd46
+--- /dev/null
++++ b/configs/manifest_host_hidl_camera.xml
+@@ -0,0 +1,9 @@
++<manifest version="1.0" type="device">
++    <!-- The host's HIDL camera provider (Qualcomm's legacy/0), through /dev/host_hwbinder.
++         The host's own camera apps use the same provider: one of them at a time. -->
++    <hal format="hidl">
++        <name>android.hardware.camera.provider</name>
++        <transport>hwbinder</transport>
++        <fqname>@2.4::ICameraProvider/legacy/0</fqname>
++    </hal>
++</manifest>
+diff --git a/configs/manifest_host_hidl_ir.xml b/configs/manifest_host_hidl_ir.xml
+new file mode 100644
+index 0000000..8bf68ac
+--- /dev/null
++++ b/configs/manifest_host_hidl_ir.xml
+@@ -0,0 +1,10 @@
++<manifest version="1.0" type="device">
++    <!-- The host's HIDL IR emitter, through /dev/host_hwbinder (libhidl's host lookup,
++         hosthals.xml). Waydroid copies the host's android.hardware.consumerir.xml, and
++         system_server stops at boot if the feature has no HAL. -->
++    <hal format="hidl">
++        <name>android.hardware.ir</name>
++        <transport>hwbinder</transport>
++        <fqname>@1.0::IConsumerIr/default</fqname>
++    </hal>
++</manifest>
+diff --git a/device.mk b/device.mk
+index 127980f..eda0069 100644
+--- a/device.mk
++++ b/device.mk
+@@ -82,6 +82,17 @@ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/configs/manifest_host_vibrator.xml:$(TARGET_COPY_OUT_VENDOR)/etc/vintf/manifest/manifest_host_vibrator.xml
+ endif
+ 
++# Host HIDL HALs reached through /dev/host_hwbinder (system/libhidl's host lookup), for the
++# Halium hosts that have them as HIDL
++ifneq ($(filter ir,$(WAYDROID_HOST_HIDL_HALS)),)
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/configs/manifest_host_hidl_ir.xml:$(TARGET_COPY_OUT_VENDOR)/etc/vintf/manifest/manifest_host_hidl_ir.xml
++endif
++ifneq ($(filter camera,$(WAYDROID_HOST_HIDL_HALS)),)
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/configs/manifest_host_hidl_camera.xml:$(TARGET_COPY_OUT_VENDOR)/etc/vintf/manifest/manifest_host_hidl_camera.xml
++endif
++
+ # Bluetooth HAL, or with WAYDROID_NO_BLUETOOTH=true none, and no Bluetooth feature: Bluetooth is
+ # then the host's alone, and Android's Bluetooth service does not start
+ ifeq ($(WAYDROID_NO_BLUETOOTH),true)

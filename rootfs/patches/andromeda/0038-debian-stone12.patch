@@ -1,0 +1,28 @@
+From 976d4feeaea53c81281452a1c9aefa53966f9836 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 15:59:06 -0500
+Subject: [PATCH 38/38] debian: +stone12
+
+---
+ debian/changelog | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/debian/changelog b/debian/changelog
+index 814ce64..ee0b763 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,11 @@
++andromeda (0~git20261212.a475293+stone12) unstable; urgency=medium
++
++  * Container: a container left running by a session that is gone is
++    stopped before the next session starts (it failed with the rootfs
++    still mounted).
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 15:59:06 -0500
++
+ andromeda (0~git20261212.a475293+stone11) unstable; urgency=medium
+ 
+   * Shared folder: the host's home without its hidden files and folders
+-- 
+2.53.0
+

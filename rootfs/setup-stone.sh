@@ -19,6 +19,7 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/systemd/system/stone-mms-route.service /etc/systemd/system/stone-nfc-panel.service \
          /etc/systemd/system/stone-gpu-governor.service \
          /etc/systemd/system/stone-recorder-observer.service /etc/systemd/system/android-mount.service.d \
+         /etc/systemd/system/stone-camera-provider-refresh.service /etc/systemd/system/android-service@hwcomposer.service.d \
          /etc/sysctl.d/60-stone-pid-max.conf /etc/NetworkManager/conf.d/zz-stone-wifi-powersave.conf \
          /etc/NetworkManager/conf.d/stone-wlan1-unmanaged.conf \
          /etc/udisks2/mount_options.conf \
@@ -92,6 +93,15 @@ systemctl mask lxc-net.service
 # (docs/roadmap-05-hardware.md item 2). Set Droidian's slot2 file aside.
 dpkg-divert --local --rename --divert /etc/ofono/binder.d/10-binder-dual-sim.conf.stone-off \
     --add /etc/ofono/binder.d/10-binder-dual-sim.conf
+# PulseAudio's X11 modules (start-pulseaudio-x11, from this autostart entry)
+# tie the sound server to Xwayland: when the compositor exits, Xlib's I/O error
+# handler ends PulseAudio, and the instance systemd starts in its place while
+# the session is going down could come up without the built-in card's sink,
+# leaving the null sink as the default (docs/roadmap-05-hardware.md item 32).
+# The phone has no use for them (X11 bell, server address on the root window,
+# X session management).
+dpkg-divert --local --rename --divert /etc/xdg/autostart/pulseaudio.desktop.stone-off \
+    --add /etc/xdg/autostart/pulseaudio.desktop
 # 20_stone_mobile_power_saver.gschema.override comes from the overlay, after
 # the packages' own triggers compiled the schemas.
 glib-compile-schemas /usr/share/glib-2.0/schemas

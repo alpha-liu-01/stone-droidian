@@ -299,6 +299,24 @@ Boot at 22:02: bluebinder started in 5 s, the adapter powered, no permission err
 
 **The Bluetooth switch (open).** `rfkill block bluetooth` blocks both Bluetooth rfkill switches, `hci0` and `bt_power`, and the latter cuts the chip's power. Phosh's switch does the same through gsd-rfkill (`BluetoothAirplaneMode`). In one test (21:49), the HAL's orderly close then sent an HCI Reset to the unpowered chip ("HCI Reset Cmd CC Not Rcvd", SSR), and the HAL died and was restarted by init. After the unblock, bluebinder did not recover by itself and needed a restart. stone-ut saw the HAL survive two toggles on UT. giuliac-ut's fix makes `/dev/rfkill` root-only, which would break Phosh's switch. Its `bt-power-watch.py`, which restarts bluebinder after a `bt_power` unblock, would fit. Also: systemd-rfkill restores a blocked `bt_power` at boot. Needs a test of Phosh's switch with the screen on: with the screen off, mobile-power-saver freezes gsd-rfkill.
 
+**bluebinder at 100% of a core after Bluetooth power saving (2026-12-16, fixed).**
+- **Seen:** bluebinder in a restart loop all morning (over 100 restarts), each start spinning at 100% of a core until systemd's 90 s start timeout. It began when mobile-power-saver turned Bluetooth power saving on at screen off. The HAL logged `InitTransport: unable to open /dev/ttyHS0: Permission denied(13)`, killed itself ("Killing daemon to recover as controller init failed"), and init restarted it, over and over.
+- **Cause:** in the Halium container `/dev/ttyHS0` belonged to `root:net_bt`. The HAL runs as `bluetooth` and is not in `net_bt` (its groups are 1000, 2901, 3004, 3010). `init.qcom.rc` gives the node to `bluetooth` once, at boot, and no `ueventd.rc` rule names it. Any later "add" uevent for it makes the Halium `ueventd` reset the owner to root (group and mode stay).
+- **The source of those uevents:** Andromeda's Android cold-boots its `ueventd` at every start, about 2,400 synthetic "add" uevents (`SYNTH_UUID=0`) for every device on the phone. The node's change time matched the Android starts to the second. `udevadm trigger` does the same.
+- **Why it waited for power saving:** the HAL keeps the port open, so nothing showed until Bluetooth was next turned on, which power saving does at screen on.
+- **Fixes:**
+  - `boot/vendor-fixups.py` writes the vendor's `ueventd.rc` with `/dev/ttyHS0 0660 bluetooth net_bt` appended into the vendor overlay, pinned to the vendor file's SHA256. It ships in the boot image, so a fresh install needs `boot/build.sh` rebuilt. On the test phone the overlay file was written by running the new script once.
+  - bluebinder +stone1 (`rootfs/patches/bluebinder`) no longer spins when the HAL does not come up. Both loops were bluebinder's own: a watched `/dev/vhci` with a full buffer, and `check_bt_state()` as an idle source. Before: 998 ticks of CPU in 10 s with a failing HAL; after: 5. A normal start still takes 3 s.
+  - Skipping Andromeda's cold boot instead (`ro.cold_boot_done=true`) does not work: Android's `apexd-bootstrap` needs the loop devices it creates, and failed.
+- **Checked after a reboot:**
+  - Android started (its cold boot touched `ttyHS0` again), and the node stayed `bluetooth:net_bt`;
+  - a bluebinder restart (HAL close and initialize) gave "Bluetooth initialized successfully" and a powered adapter;
+  - BlueZ power off and on works.
+  - `/dev/goodix_fp` and `/dev/lirc0`, also reset to root by the cold boot, are 0666, so the fingerprint and IR HALs keep working.
+- **Still open:** the cold boot also makes host udev re-run its rules for every device at each Android start.
+
+**Kernel panic in BFQ (2026-12-16, mitigated).** The phone rebooted by itself. ramoops showed a panic in `rb_next` ← `bfq_bfqq_served` during an `fdatasync`, while Andromeda's Android started. The vendor's `init.qti.kernel.rc` sets BFQ on every UFS LUN, and this kernel's BFQ (5.4, `CONFIG_BFQ_GROUP_IOSCHED`) has known use-after-free bugs in its group handling. `boot/vendor-fixups.py` switches those lines to `mq-deadline` (needs the boot image rebuilt); the test phone was switched by hand. Details in `docs/android-apps.md`. The rfkill case above (`bt_power` cutting the chip) is not tested again.
+
 **User test (2026-12-13), Moondrop earbuds.** Music plays. Three problems:
 1. Music quiet: about 75% of the slider for the loudness Android and UT gave at 25%.
 2. Calls ignore the headset: only earpiece and speaker. After the call, the default output stayed on the speaker.
@@ -1176,3 +1194,212 @@ UTDeck measured A on the Adreno 750 as never slower, with 54-70 MB less GPU memo
 - **Counted** with `tools/stone-presentwatch.py` (Present's CompleteNotify modes on every top-level X11 window, read only): `vkcube --wsi xcb` on `:0`, **1679 of 1679 presentations flipped**, none copied (Xwayland `+stone1`: 567 of 567 copied). GPU busy 45.2 %, against 48.8-49.0 % with the copy, for a 360x753 window; a full-screen window saves a full-size copy per frame.
 - **Seen (the user):** the cube in the right colours, a solid background (vkcube's own buffer, alpha 0.2, now on screen unblended), no tearing.
 - A flip needs a client buffer the window's size; a smaller swapchain (`UTDECK_X11_ANY_EXTENT=1`, 0013) is still copied.
+
+## 29. mobile-power-saver froze the session with the screen on
+
+Found 2026-12-15 during dolphin-ut's Linux port (`dolphin-ut/docs/linux-mobile/stage6-input.md`): twice, with the screen on and the phone unlocked, about 43 of the session's cgroups were frozen. The second time, a running Dolphin was frozen on its Controllers page, and Phosh could not close it (a frozen app cannot answer the close request). Among the others: squeekboard, the desktop portals, PipeWire, the AT-SPI bus, gnome-settings-daemon's plugins, mtp-server. The CPU governors were on `powersave`.
+
+**Cause** (mobile-power-saver 0.9.7, `droidian/mobile-power-saver` `fea391c`; unchanged in 0.9.10):
+- The user daemon's `StopDozing` handler (`user/bus.c`) calls `dozing_stop()` and then `dozing_start()`, unconditionally.
+- `dozing_start()` freezes the apps and services 30 s later (`DOZING_PRE_SLEEP`).
+- `headphone-manager` calls `StopDozing` when a Bluetooth device connects. With the screen on, dozing isn't running, so the call started it.
+
+The journal:
+
+| Time | Event |
+| --- | --- |
+| 16:45:59 | A Bluetooth gamepad connects ("Connected bluetooth device") |
+| 16:46:00 | Three stop/start pairs ("Unfreezing services", "Unfreezing apps", three times) |
+| 16:46:31 | "Freezing apps", "Freezing services", governors to `powersave`, screen on |
+| 17:00:58 | The same after another Bluetooth event |
+| 17:01:28 | The freeze that held Dolphin |
+
+Nothing thawed it until logind's `IdleHint` changed again (the screen off and on).
+
+**Fix:** `rootfs/patches/mobile-power-saver/0002-…`, mobile-power-saver +stone2.
+- Dozing tracks whether it runs (`dozing_start()` to `dozing_stop()`, `dozing_is_active()`), and `StopDozing` outside it only logs "StopDozing: not dozing (screen on), nothing to restart".
+- A second `dozing_start()` without a stop (two screen-off signals) now stops first, so the apps frozen from the old list are thawed before the list is replaced. Before, it overwrote the list, and those apps were never thawed.
+
+**Installed** on the phone with the packages' pin moved to +stone2, the user service restarted, `rootfs/stone-debs.lock` and `debs-stone/` updated.
+
+**Test:**
+- `busctl call --system org.adishatz.Mps /org/adishatz/Mps org.adishatz.Mps StopDozing` with the screen on logged the new line.
+- 36 s later nothing was frozen and the governors were still `schedutil`.
+- The screen-off path is unchanged.
+
+**Thawing by hand:** writing 0 to each frozen `cgroup.freeze` (`cgroup.events` `frozen 1`) under `user@32011.service` and `system.slice`, then setting the governors back to `schedutil`. Or turn the screen off and on.
+
+## 30. Android apps (Waydroid, with Andromeda's features)
+
+Full notes: `docs/android-apps.md`.
+
+**Decided (2026-12-15):**
+- No FuriLabs Andromeda images: they are Android 13 (older than stone's Android 14 vendor), prebuilt with no source, and their security patch level is from April 2025.
+- Our own Android 16 image instead, from giuliac-ut's Waydroid tree (LineageOS 23.2). That tree already carries the VNDK v34 libraries an Android 14 vendor needs.
+- Andromeda's host side, which mostly does not depend on the Android version.
+
+**Test (2026-12-15):** giuliac's images with Droidian's Waydroid 1.5.4. Six fixes by hand:
+- `HALIUM_14` and binderfs `anbox-*` devices;
+- the vendor allocator run in the container, since the Android 16 image cannot reach the host's HIDL services;
+- the host's `/dev/binder` mounted;
+- the `CHECKSUM` rule made optional;
+- a tmpfs at `/metadata` for aconfig;
+- service manager protocol `aidl6`.
+
+What worked:
+- Android 16 booted to the setup wizard, and touch works.
+- SurfaceFlinger renders on the Adreno 619 driver, at 1080x2259 and 120 Hz.
+- The vibrator, sound, network and 9 sensors work.
+- Codec2 allocates through ION.
+
+Left out: IR, Codec2 hardware codecs, GNSS. Found on the way:
+- Android 16 calls `epoll_pwait2` (Linux 5.11), which our 5.4 kernel lacks.
+- Waydroid's "Missing DMA-BUF support" notification is cosmetic here.
+
+The test ended with Waydroid purged; its state is in `/root/wd-test-20261215/`, and the logs are in `phone-logs/waydroid-20261215/`.
+
+**Built and working (2026-12-16):** stone's own Android 16 image and Andromeda's host side, in the image build (`rootfs/stone-debs.lock`). Details in `docs/android-apps.md`.
+
+- **The image:** `tools/waydroid/build.sh`, packaged as `andromeda-images-stone` +stone3:
+  - Waydroid's Android 13 HIDL host lookup ported, so the allocator and IR come from the host;
+  - the `epoll_pwait2` fallback, the tmpfs on `/metadata`, the DMA-BUF notice;
+  - two hwcomposer fixes for phosh (a closed app's window re-created; a calibration window mapped at every start).
+- **Andromeda** +stone6 (21 patches in `rootfs/patches/andromeda/`) and `andromedafs`, with `andromeda-init.service` for the first boot.
+- **mobile-power-saver** no longer freezes Andromeda's services: a frozen `waydroid-sensord` stopped Android's boot.
+- **Working:** apps from the app drawer in windows of their own, notifications, sensors, vibrator, IR service, GPU, sound, network.
+- **Left:** location, hardware codecs, camera, clipboard and shared folder, suspend and battery with Android running, and a toggle for `~/.android_enable` (autostart stays off in the image).
+- **Background cost (later the same day):**
+  - the notification server reads notifications when Android's event log has a notification entry, instead of every 3 s;
+  - the statechange server spun on a missing `propwatch`, so stone's image now has one;
+  - Andromeda +stone7, images +stone4: with Android idle, 0.34 s of CPU per 2 minutes for both servers, down from about 15% of a core.
+  - Also found: bluebinder spinning after mobile-power-saver's Bluetooth power saving (the open Bluetooth switch item above).
+- **FuriLabs' other Android tools (same day):**
+  - Settings' Android panel, in Droidian's gnome-control-center 48.2 +stone1;
+  - phosh's Android tile;
+  - Android apps in GNOME Software (`store-provider`, `gnome-software-plugin-android`);
+  - MinimalHome in place of Trebuchet (images +stone5).
+  - Android is started and stopped through `andromeda-session.service`, and autostart through `andromeda-autostart.service` (Andromeda +stone9).
+  - Autostart stays off. Details in `docs/android-apps.md`.
+  - Found: with the screen off, stopping or starting Android takes minutes (mobile-power-saver's RCU setting, item 15).
+- **The rest of Andromeda's features (same evening):**
+  - Location: the GNSS bridge fed by geoclue.
+  - Hardware video codecs: Qualcomm's Codec2 store run in the container.
+  - Camera: the host's provider.
+  - Shared folder: fixed to hide the home's hidden files, and the loop it made.
+  - Clipboard: wired.
+  - `python3-gbinder` 1.3.1.
+  - Andromeda +stone11 and images +stone10.
+  - Fixes for starting Android with the screen off.
+  - Still to check on screen: clipboard, location fixes, video playback and recording, the camera taking turns with the host's, and standby drain with Android running.
+- **After a desktop session restart (item 31):** Android could not start again, because the old container kept running. Fixed in Andromeda +stone12 (`docs/android-apps.md`).
+
+## 31. Screenshots
+
+Reported 2026-12-16: the power menu's Screenshot saved a picture of the power menu, and there was no key combination for a screenshot, as Android's power + volume down.
+
+**Three causes:**
+- **The copy came from a stale buffer** (wlroots). The hwcomposer backend swaps the output's EGL surface inside its commit, and `wlr_screencopy_v1` copied in the commit event that follows. Reading the surface then read its next back buffer, which holds a frame from a few swaps ago. So a screenshot showed what was on screen a moment earlier: the power menu just closed, or the Screenshot button still pressed. Whether it did depended on how many frames had been drawn since, so it came and went.
+- **The power menu asked for the screenshot as it closed it** (phosh 0.49, still in 0.50): it destroyed the menu and requested the copy in the same call.
+- **One failed screenshot stopped all later ones** (phosh, still in 0.50). Copying fails with the screen blank, and the failed screenshot's state was never freed. Every later screenshot was then refused as "already in progress" until phosh restarted.
+
+**Fixes:**
+- wlroots +stone2 (`rootfs/patches/wlroots/0002-…`): with the Android renderer, screencopy copies in the output's precommit, when the frame has been drawn but not swapped.
+- phosh +stone1 (`rootfs/patches/phosh/`):
+  - 0001: the power menu takes its screenshot 500 ms after closing, as Android's global actions do.
+  - 0002: power + volume down takes a screenshot. Either key can come first; the second has to come within the power button's long press (1 s). The power press is then dropped, so it neither opens the power menu nor blanks the screen. Volume down doesn't change the volume while power is held. Pressed first, it lowers the volume one step (its own press), but its key repeat stops.
+  - 0003: a failed screenshot is freed.
+- On this phone volume down is on the PMIC (`qpnp_pon`, event0, with power); volume up is `gpio-keys`.
+- Screenshots go to `~/Pictures/Screenshots` and to the clipboard, as before.
+
+**Tests** (keys and taps injected into `/dev/input/event0` and the touchscreen):
+- Power menu → Screenshot: 13 runs after the fixes, every picture without the menu. Before, a picture with the menu, as in the report.
+- Power, then volume down: a screenshot; volume, screen and power menu unchanged.
+- Volume down, then power: a screenshot, and the volume one step lower (four steps before the repeat fix).
+- Volume down alone still lowers the volume. Power alone still blanks the screen, and a long press still opens the menu.
+- With the screen blank, the combination wakes it and saves a screenshot. A D-Bus screenshot with the screen blank fails, and the next one works.
+
+**Install note:** phosh runs under gnome-session. Killing it ends the whole session (`mobi.phosh.Shell.service` triggers `gnome-session-shutdown.target`), and open apps go with it. To load a new phosh or wlroots, restart the session with `systemctl restart phosh.service`.
+
+## 32. Android video, camera preview, and sound after a compositor restart
+
+Reported 2026-12-16 while testing Andromeda:
+1. Android's Camera (Aperture) opened without a picture.
+2. NewPipe played sound, but the video area showed phosh's wallpaper.
+3. A few minutes into the video, a "hard crash"; afterwards the default output and input were the null sink and source.
+
+**The crash** was phoc: a segfault at 16:09:02 (`phosh.service: Main process exited, code=killed, status=11/SEGV`), which took down the session. No core dump was kept, because phoc's soft core limit is 0. The likely load behind it is the buffer churn described below (a new gralloc import in phoc for every layer of every frame), but that is not confirmed. Core dumps were turned on for the running phoc for further tests (`prlimit`, `core_pattern` `/var/crash/core.%e.%p.%t`; not in the image).
+
+**Camera: the provider aborted on open** (the item 12 case, made common by Andromeda).
+- CamX takes a handle to the composer's `DisplayConfig` when the camera provider starts. It calls `SetCameraLaunchStatus` on that handle at every camera open.
+- `android-service@hwcomposer` is bound to `phosh.service`, so the composer restarts with every session restart and at boot. The next camera open after that aborts the provider ("Failed HIDL return status not checked").
+- Andromeda's camera service then lost the provider for good. The provider restarts on the host, but Android finds host providers only when its camera service starts, so it reported 0 cameras until Android was restarted.
+- **Fix:** `stone-camera-provider-refresh.service`, pulled in by the composer's unit (`android-service@hwcomposer.service.d/30-stone-camera-provider.conf`) each time it starts. `usr/lib/stone/camera-provider-refresh.sh`:
+  - waits for the composer;
+  - restarts `vendor.camera-provider-2-4` in the Halium container;
+  - waits until `lshal` shows the new provider registered (`legacy/0`, about 5 s);
+  - restarts Android's `cameraserver` if Andromeda's container is running.
+- Seen on the phone: after each of three session restarts, Android listed both cameras. Aperture's preview and photo worked, droidian-camera's preview worked after it, and Aperture streamed again after that.
+
+**Video: the SurfaceView's layer was dropped** (Waydroid's hwcomposer, multi-window mode).
+- Layers are put on a window by their name. WindowStateAnimator prefixes an app window's layers with `TID:<task>#`.
+- On Android 16, a SurfaceView's layer is named `<hash> SurfaceView[<package>/<activity>](BLAST)`, with no prefix, so it was dropped. phoc never received a single video buffer (checked with gdb on `android_wlegl_create_buffer`). Through the hole the app leaves for the video, the wallpaper showed.
+- **Fix:** images `hardware_waydroid/0004`: a `SurfaceView[...]` layer goes on the card of the task whose layer in the same frame names that package and activity, below the window's layer.
+
+**Video then black, and Android windows green and pink** (Qualcomm's driver under wlroots).
+- wlroots draws every `android_wlegl` buffer as an external texture, with one GL program.
+- With a YUV video buffer among them, the driver applied the YUV colour conversion to the RGBA buffers drawn with that program: dark grey `#212121` came out as (0, 91, 0). The video came out black. Settings, with no video, kept normal colours.
+- **Fix:** wlroots +stone3 (`rootfs/patches/wlroots/0003-…`): YUV buffers, which libhybris reports as `EGL_TEXTURE_EXTERNAL_WL`, get a program of their own, linked from the same source.
+- Seen on the phone: NewPipe plays Big Buck Bunny with the right colours at about 60 fps (SurfaceFlinger counted 606 frames in 10 s), from `c2.qti.avc.decoder` in NV12 (VENUS layout, `0x7FA30C04`). Its window is normal around the video. While playing, phoc uses about 18% of a core.
+
+**A wl_buffer for every layer of every frame** (Waydroid's hwcomposer).
+- Each `HWC_GEOMETRY_CHANGED` emptied the buffer map. Android 16's SurfaceFlinger sets that flag on most frames (Waydroid's own comment says so).
+- So every layer got a new `wl_buffer`, and phoc a new gralloc import, each frame: 228 imports of NewPipe's window in 3 s, about 76 a second.
+- **Fix:** images `hardware_waydroid/0005`:
+  - the map is kept across geometry changes;
+  - a cached buffer is reused only while its handle has the same metadata and the same allocation (the device and inode of its first fd), since a new buffer can come back at a freed handle's address;
+  - buffers not presented for 240 frames are dropped.
+- Seen on the phone: the hwcomposer's "300 wl_buffers created" line did not come back during a video.
+
+**Sound: the null sink as the default after the compositor went down.**
+- PulseAudio loads its X11 modules from `start-pulseaudio-x11` (XDG autostart). When Xwayland ends with phoc, Xlib's I/O error handler ends PulseAudio, and systemd starts it again at once.
+- The desktop session also stops and starts the user's session bus (`dbus.service`).
+- The new PulseAudio had connected to the old bus. Every card reservation then failed ("Failed to acquire reservation lock on device 'Audio0': Input/output error"), so the built-in card's HiFi profile was active but had no sink or source. Only the null sink and source were left, and they became the defaults. This happened at four of the day's session restarts (15:37, 15:48, 16:09 and 16:41) and at none of the other starts. `call-audio-router.py`'s speaker fallback, written earlier for the same symptom without knowing its cause, then loads a plain `sink.speaker` (output only: no microphone, no call routes), which is what the user picked in Settings.
+- **Fixes:**
+  - `setup-stone.sh` diverts `/etc/xdg/autostart/pulseaudio.desktop` (`dpkg-divert --local --rename`), so the X11 modules are never loaded. The phone needs none of them: the X11 bell, the server address on the root window, X session management.
+  - `pulseaudio.service.d/zz-stone-dbus.conf`: `PartOf=` and `After=dbus.service`, so PulseAudio stops with the bus, and `pulseaudio.socket` starts it again on the new one.
+  - `pulseaudio.service.d/zz-stone-card-check.conf` runs `usr/lib/stone/pulse-card-check.sh` after start. If the built-in card has no sink, it loads the profile again and makes `sink.primary` and `source.primary` the defaults.
+- Seen on the phone: two session restarts in a row each brought PulseAudio back on the new bus, with `sink.primary` as the default and no X11 modules.
+
+**Installed** on the phone:
+- wlroots +stone3 and andromeda-images-stone +stone11 (`rootfs/stone-debs.lock`). The hwcomposer was tried first from Andromeda's overlay (`tools/waydroid/build.sh module hwcomposer.waydroid`); after the image went in, the overlay copy was removed. NewPipe's video plays from the image's own hwcomposer.
+- The camera refresh unit, the PulseAudio drop-ins and the autostart diversion.
+- A fresh image gets the overlay files and the diversion from `setup-stone.sh`.
+
+**Still open:**
+- Why phoc crashed. Its core dumps are on for the running process.
+- Android's session still ends with every desktop session restart, as found under item 31; the next app launch starts it again.
+
+## 33. Android's camera preview and portrait videos upside down
+
+Reported 2026-12-16: in Aperture, the viewfinder and recorded videos were upside down; photos were the right way up.
+
+**What the files say:**
+- The recording is right. It is 1920×1080 with a rotation of 90° (ffprobe `rotation=-90`, what a portrait recording from the rear camera has). A frame turned as the file says matches the user's photo from the same minute upright (correlation 0.44, against 0.06 for the photo turned over).
+- The photo's pixels are upright (3000×4000, no EXIF orientation): the camera HAL turns JPEGs itself.
+- So only the display was wrong. Both the preview and the playback of a recording go to the compositor as their own layer, with the turn left to it: Aperture's preview is a SurfaceView named after its window (`TID:<n>#…CameraLauncher(BLAST)`, `bufferTransform=ROT_90`, composition `DEVICE`).
+
+**Cause, phoc:**
+- `render_texture` drew a surface with its buffer transform as is.
+- `wl_surface.set_buffer_transform` gives the transform the client already applied, and the compositor applies the inverse. `wlr_scene` does (`wlr_output_transform_invert`), and so does phoc's own `phoc_renderer_render_view_to_buffer_android`.
+- The two are the same for 0° and 180°, but 90° and 270° swap, so a quarter-turned buffer came out turned the wrong way: 180° off.
+
+**How it was found:**
+- Waydroid's hwcomposer maps Android's `ROT_90` to Wayland's 90, which matches the protocol.
+- Swapping 90 and 270 there, as a test (`tools/waydroid/build.sh module hwcomposer.waydroid`, run from Andromeda's overlay), turned the viewfinder over. Two screen captures taken back to back without moving the phone were 180° apart (correlation 0.49 turned, −0.21 as is).
+- Comparing the viewfinder with a photo did not work as a check: a photo's orientation follows the accelerometer, and so depends on how the phone is lying.
+
+**Fix:** phoc +stone2 (`rootfs/patches/phoc/0002-…`), the inverse as in `wlr_scene`. The hwcomposer keeps Waydroid's mapping; the test swap was dropped and the images are unchanged (+stone11). The fix is the same as the tested swap for 90° and 270°; mirrored transforms are their own inverse.
+
+**Installed** on the phone with the pin moved to +stone2; Aperture streams.
+
+**Not yet checked by the user:** the viewfinder and a recording's playback the right way up, on both cameras.

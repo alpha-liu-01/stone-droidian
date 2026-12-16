@@ -1,0 +1,29 @@
+From 03f531fa88d424dbb806c5975d9a4f366919a675 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 10:09:16 -0500
+Subject: [PATCH 30/30] debian: +stone9
+
+---
+ debian/changelog | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/debian/changelog b/debian/changelog
+index 978c8f5..75f44d0 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,12 @@
++andromeda (0~git20261212.a475293+stone9) unstable; urgency=medium
++
++  * Session: start while a container is still stopping (no `session stop`
++    first in the unit; `session start` waits for the container manager); an
++    app launch stops waiting when the unit ends, and waits up to 5 minutes.
++  * Notification server: backs off while reads keep failing.
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 13:30:00 -0500
++
+ andromeda (0~git20261212.a475293+stone8) unstable; urgency=medium
+ 
+   * Session: andromeda-session.service runs Android whenever it is started
+-- 
+2.53.0
+

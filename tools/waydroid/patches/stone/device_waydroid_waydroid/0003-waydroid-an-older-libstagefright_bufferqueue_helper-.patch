@@ -1,0 +1,63 @@
+From 03f6485d1749bbc411a42d630aa68277720a6e15 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:36:46 -0500
+Subject: [PATCH] waydroid: an older libstagefright_bufferqueue_helper for a
+ 32-bit host Codec2 store
+
+Stone's vendor.qti.media.c2@1.0-service (a 32-bit Android 11 build on an
+Android 14 vendor) did not link in the container: its
+libcodec2_hidl@1.0.so needs GraphicBufferSource::getHGraphicBufferProducer()
+const from libstagefright_bufferqueue_helper, which Android 16's copy no
+longer has. Its libcodec2_vndk.so in turn needs Android 16's libui
+(GraphicBufferMapper::unlock with a unique_fd), so the whole VNDK v34
+cannot stand in either: run by hand with v34 first on its path it failed
+on that.
+
+With WAYDROID_HOST_QTI_C2_COMPAT_VNDK=34 the image installs v34's
+libstagefright_bufferqueue_helper.so alone in /vendor/lib/c2-compat, and
+init.host_qti_c2_arm.rc puts that folder first on the store's library
+path. Run by hand that way, the store linked and ran.
+---
+ Android.mk                      | 15 +++++++++++++++
+ configs/init.host_qti_c2_arm.rc |  2 ++
+ 2 files changed, 17 insertions(+)
+
+diff --git a/Android.mk b/Android.mk
+index 5f23fd5..ee8e9ed 100644
+--- a/Android.mk
++++ b/Android.mk
+@@ -90,6 +90,21 @@ $(C2_QTI_SPEC_SYMLINK): $(LOCAL_INSTALLED_MODULE)
+ 	$(hide) ln -sfn ../../vendor_extra/etc/media$(WAYDROID_HOST_QTI_C2_TARGET_VARIANT) $@
+ 
+ ALL_DEFAULT_INSTALLED_MODULES += $(C2_QTI_CODECS_SYMLINK) $(C2_QTI_AUDIO_CODECS_SYMLINK) $(C2_QTI_SPEC_SYMLINK)
++
++# A 32-bit store built against an older Android's libstagefright_bufferqueue_helper
++# (WAYDROID_HOST_QTI_C2_COMPAT_VNDK, the VNDK version of that copy): stone's needs
++# GraphicBufferSource::getHGraphicBufferProducer() const, gone in Android 16's, while the
++# rest of Android 16's libraries suit it. Only that library, in a folder of its own that
++# init.host_qti_c2_arm.rc puts first on the store's library path. A plain copy: ELF files
++# cannot go through PRODUCT_COPY_FILES
++ifneq ($(WAYDROID_HOST_QTI_C2_COMPAT_VNDK),)
++C2_QTI_COMPAT_LIB := $(TARGET_OUT_VENDOR)/lib/c2-compat/libstagefright_bufferqueue_helper.so
++$(C2_QTI_COMPAT_LIB): prebuilts/vndk/v$(WAYDROID_HOST_QTI_C2_COMPAT_VNDK)/arm64/arch-arm-armv8-a/shared/vndk-core/libstagefright_bufferqueue_helper.so
++	@mkdir -p $(dir $@)
++	$(hide) cp $< $@
++
++ALL_DEFAULT_INSTALLED_MODULES += $(C2_QTI_COMPAT_LIB)
++endif
+ endif
+ 
+ EGL64_MOUNT_POINT += $(TARGET_OUT_VENDOR)/lib64/egl
+diff --git a/configs/init.host_qti_c2_arm.rc b/configs/init.host_qti_c2_arm.rc
+index eafb60d..628a3d7 100644
+--- a/configs/init.host_qti_c2_arm.rc
++++ b/configs/init.host_qti_c2_arm.rc
+@@ -14,3 +14,5 @@ service vendor.host-qti-media-c2 /vendor_extra/bin/hw/vendor.qti.media.c2@1.0-se
+     group mediadrm camera drmrpc system
+     ioprio rt 4
+     task_profiles ProcessCapacityHigh HighPerformance
++    # Older libraries it needs, where the image has them (WAYDROID_HOST_QTI_C2_COMPAT_VNDK)
++    setenv LD_LIBRARY_PATH /vendor/lib/c2-compat
+-- 
+2.53.0
+

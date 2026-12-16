@@ -1,0 +1,116 @@
+From 3f4abc2084c7f4a87b1f3444095ec0e960ec538b Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:09:38 -0500
+Subject: [PATCH] hosthals: build switch to leave the host's GNSS HAL to the
+ host
+
+With the host_hwbinder lookup in libhidl, a priority host HAL is asked of the host first, whatever the container declares. On a Halium host whose own location stack uses the GNSS HAL (Droidian's geoclue), Android would take it over. WAYDROID_HOST_HIDL_NO_GNSS=true installs hosthals.xml without android.hardware.gnss.
+---
+ hosthals_no_gnss.xml | 76 ++++++++++++++++++++++++++++++++++++++++++++
+ product.mk           |  8 ++++-
+ 2 files changed, 83 insertions(+), 1 deletion(-)
+ create mode 100644 hosthals_no_gnss.xml
+
+diff --git a/hosthals_no_gnss.xml b/hosthals_no_gnss.xml
+new file mode 100644
+index 0000000..bb81b58
+--- /dev/null
++++ b/hosthals_no_gnss.xml
+@@ -0,0 +1,76 @@
++<hosthals version="1.0">
++    <hal>
++        <name>android.hardware.camera.provider</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.cas</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.configstore</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.drm</name>
++        <priority>true</priority>
++    </hal>
++    <!-- android.hardware.gnss left out: the host's GNSS HAL belongs to the host's own
++         location stack (WAYDROID_HOST_HIDL_NO_GNSS) -->
++    <hal>
++        <name>android.hardware.graphics.allocator</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.graphics.mapper</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.ir</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.nfc</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.power</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.thermal</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.vibrator</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.broadcastradio</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.contexthub</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.memtrack</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.neuralnetworks</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.renderscript</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>vendor.mediatek.hardware.mms</name>
++        <priority>true</priority>
++    </hal>
++    <hal>
++        <name>android.hardware.media.c2</name>
++        <priority>true</priority>
++    </hal>
++</hosthals>
+diff --git a/product.mk b/product.mk
+index 91d9d58..a5ae9e3 100644
+--- a/product.mk
++++ b/product.mk
+@@ -14,9 +14,15 @@
+ # limitations under the License.
+ #
+ 
+-# HIDL
++# HIDL: the host HALs looked up through /dev/host_hwbinder. A host whose GNSS HAL its own
++# location stack uses keeps it (WAYDROID_HOST_HIDL_NO_GNSS=true): the host's HAL serves one client.
++ifeq ($(WAYDROID_HOST_HIDL_NO_GNSS),true)
++PRODUCT_COPY_FILES += \
++    $(LOCAL_PATH)/hosthals_no_gnss.xml:$(TARGET_COPY_OUT_SYSTEM)/etc/hosthals.xml
++else
+ PRODUCT_COPY_FILES += \
+     $(LOCAL_PATH)/hosthals.xml:$(TARGET_COPY_OUT_SYSTEM)/etc/hosthals.xml
++endif
+ 
+ # Host-AIDL passthrough allowlist
+ PRODUCT_COPY_FILES += \

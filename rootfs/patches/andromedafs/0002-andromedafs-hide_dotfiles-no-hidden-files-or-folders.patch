@@ -1,0 +1,263 @@
+From 012a35e8837ec2594e111c91d209a9b61f1039e9 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:59:35 -0500
+Subject: [PATCH 2/3] andromedafs: hide_dotfiles, no hidden files or folders on
+ that side
+
+Andromeda shares the user's whole home with Android (disk_side=host,
+Android's /sdcard/Linux). That handed any Android app with all-files
+access the host's .ssh, .config and .local, and .local/share/andromeda
+holds Android's own storage, which is shared back into Android: a loop
+(Linux/.local/share/andromeda/data/media/0/Linux/...) that kept Android's
+media scanner and andromedafs at more than a core with the screen off.
+
+With -o hide_dotfiles, a path with a component starting with '.' does
+not exist (ENOENT for every operation, both paths of rename and link, the
+new link of symlink), and readdir leaves such entries out.
+---
+ andromedafs.c | 82 ++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/andromedafs.c b/andromedafs.c
+index fbe24f3..d37fe61 100644
+--- a/andromedafs.c
++++ b/andromedafs.c
+@@ -24,6 +24,7 @@ struct afs_config {
+     int debug_enabled;
+     char *disk_side_str;
+     int disk_side;
++    int hide_dotfiles;
+ };
+ 
+ static struct afs_config g_cfg;
+@@ -145,6 +146,31 @@ deny_if_disallowed_open_writable(int flags)
+     }
+ }
+ 
++/* With hide_dotfiles, no path with a component starting with '.' exists: sharing a home
++ * folder must not hand the Android side its .ssh, .config or .local (whose
++ * .local/share/andromeda holds Android's own storage, shared back again: a loop that kept
++ * Android's media scanner busy for good). */
++static int
++is_hidden(const char *path)
++{
++    const char *p = path;
++
++    if (!g_cfg.hide_dotfiles || !path)
++        return 0;
++
++    while (*p) {
++        while (*p == '/')
++            p++;
++        if (*p == '.' && p[1] != '\0' && p[1] != '/' &&
++            !(p[1] == '.' && (p[2] == '\0' || p[2] == '/')))
++            return 1;
++        while (*p && *p != '/')
++            p++;
++    }
++
++    return 0;
++}
++
+ static void
+ make_fullpath(char out[PATH_MAX], const char *path)
+ {
+@@ -261,6 +287,9 @@ fix_ownership_only(const char *full)
+ static int
+ afs_getattr(const char *path, struct stat *stbuf, struct fuse_file_info *fi)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int android;
+@@ -290,6 +319,9 @@ afs_getattr(const char *path, struct stat *stbuf, struct fuse_file_info *fi)
+ static int
+ afs_access(const char *path, int mask)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+ 
+     if ((mask & W_OK) && !is_write_allowed_for_caller())
+@@ -306,6 +338,9 @@ afs_access(const char *path, int mask)
+ static int
+ afs_readlink(const char *path, char *buf, size_t size)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     ssize_t res;
+ 
+@@ -327,6 +362,9 @@ afs_readdir(const char *path,
+             struct fuse_file_info *fi,
+             enum fuse_readdir_flags flags)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     DIR *dp;
+     struct dirent *de;
+@@ -345,6 +383,8 @@ afs_readdir(const char *path,
+     filler(buf, "..", NULL, 0, 0);
+ 
+     while ((de = readdir(dp)) != NULL) {
++        if (g_cfg.hide_dotfiles && de->d_name[0] == '.')
++            continue;
+         if (filler(buf, de->d_name, NULL, 0, 0) != 0)
+             break;
+     }
+@@ -356,6 +396,9 @@ afs_readdir(const char *path,
+ static int
+ afs_mknod(const char *path, mode_t mode, dev_t rdev)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int fd;
+@@ -400,6 +443,9 @@ afs_mknod(const char *path, mode_t mode, dev_t rdev)
+ static int
+ afs_mkdir(const char *path, mode_t mode)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int pol;
+@@ -421,6 +467,9 @@ afs_mkdir(const char *path, mode_t mode)
+ static int
+ afs_unlink(const char *path)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int pol;
+@@ -441,6 +490,9 @@ afs_unlink(const char *path)
+ static int
+ afs_rmdir(const char *path)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int pol;
+@@ -461,6 +513,9 @@ afs_rmdir(const char *path)
+ static int
+ afs_symlink(const char *from, const char *to)
+ {
++    if (is_hidden(to))
++        return -ENOENT;
++
+     char full_to[PATH_MAX];
+     int res;
+     int pol;
+@@ -483,6 +538,9 @@ afs_symlink(const char *from, const char *to)
+ static int
+ afs_rename(const char *from, const char *to, unsigned int flags)
+ {
++    if (is_hidden(from) || is_hidden(to))
++        return -ENOENT;
++
+     char full_from[PATH_MAX];
+     char full_to[PATH_MAX];
+     int res;
+@@ -508,6 +566,9 @@ afs_rename(const char *from, const char *to, unsigned int flags)
+ static int
+ afs_link(const char *from, const char *to)
+ {
++    if (is_hidden(from) || is_hidden(to))
++        return -ENOENT;
++
+     char full_from[PATH_MAX];
+     char full_to[PATH_MAX];
+     int res;
+@@ -530,6 +591,9 @@ afs_link(const char *from, const char *to)
+ static int
+ afs_chmod(const char *path, mode_t mode, struct fuse_file_info *fi)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int pol;
+@@ -552,6 +616,9 @@ afs_chmod(const char *path, mode_t mode, struct fuse_file_info *fi)
+ static int
+ afs_chown(const char *path, uid_t uid, gid_t gid, struct fuse_file_info *fi)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int pol;
+@@ -574,6 +641,9 @@ afs_chown(const char *path, uid_t uid, gid_t gid, struct fuse_file_info *fi)
+ static int
+ afs_truncate(const char *path, off_t size, struct fuse_file_info *fi)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int pol;
+@@ -596,6 +666,9 @@ afs_truncate(const char *path, off_t size, struct fuse_file_info *fi)
+ static int
+ afs_open(const char *path, struct fuse_file_info *fi)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int fd;
+     int pol;
+@@ -617,6 +690,9 @@ afs_open(const char *path, struct fuse_file_info *fi)
+ static int
+ afs_create(const char *path, mode_t mode, struct fuse_file_info *fi)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int fd;
+     int pol;
+@@ -713,6 +789,9 @@ afs_fsync(const char *path, int isdatasync, struct fuse_file_info *fi)
+ static int
+ afs_utimens(const char *path, const struct timespec tv[2], struct fuse_file_info *fi)
+ {
++    if (is_hidden(path))
++        return -ENOENT;
++
+     char full[PATH_MAX];
+     int res;
+     int pol;
+@@ -768,6 +847,7 @@ static const struct fuse_opt afs_opts[] = {
+     AFS_OPT("host_gid=%u", host_gid, 0),
+     AFS_OPT("afs_debug=%u", debug_enabled, 0),
+     AFS_OPT("disk_side=%s", disk_side_str, 0),
++    AFS_OPT("hide_dotfiles", hide_dotfiles, 1),
+ 
+     FUSE_OPT_KEY("-h", KEY_HELP),
+     FUSE_OPT_KEY("--help", KEY_HELP),
+@@ -793,7 +873,7 @@ usage(const char *prog)
+ {
+     fprintf(stderr,
+             "Usage:\n"
+-            "  %s <mountpoint> -o backing=/abs/path[,disk_side=host|android|guest,host_uid=1000,host_gid=1000,afs_debug=0]\n"
++            "  %s <mountpoint> -o backing=/abs/path[,disk_side=host|android|guest,host_uid=1000,host_gid=1000,afs_debug=0,hide_dotfiles]\n"
+             "    (optional) -o allow_other\n",
+             prog);
+ }
+-- 
+2.53.0
+

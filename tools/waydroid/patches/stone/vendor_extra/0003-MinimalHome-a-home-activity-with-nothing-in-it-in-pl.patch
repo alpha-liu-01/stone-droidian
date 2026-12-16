@@ -1,0 +1,125 @@
+From 7ae758311c1a7226554e64b46c31586a26fd8d6b Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 09:05:29 -0500
+Subject: [PATCH] MinimalHome: a home activity with nothing in it, in place of
+ Trebuchet
+
+With Andromeda each Android app has a window of its own on the host's
+desktop (persist.waydroid.multi_windows), and Android's home screen is
+never on screen. Trebuchet still ran behind it, about 190 MB resident on
+stone.
+
+MinimalHome is the home activity Android needs and nothing more: a black
+view. It overrides Launcher3QuickStep and its overlay. Behind the build
+switch WAYDROID_MINIMAL_HOME=true.
+
+The idea is FuriLabs' io.furios.launcher, which FuriOS ships for the same
+reason; that repository has no licence, so this is written anew.
+---
+ MinimalHome/Android.bp                        | 12 ++++++++++
+ MinimalHome/AndroidManifest.xml               | 24 +++++++++++++++++++
+ .../alphaliu01/minimalhome/HomeActivity.java  | 23 ++++++++++++++++++
+ product.mk                                    |  7 ++++++
+ 4 files changed, 66 insertions(+)
+ create mode 100644 MinimalHome/Android.bp
+ create mode 100644 MinimalHome/AndroidManifest.xml
+ create mode 100644 MinimalHome/src/io/github/alphaliu01/minimalhome/HomeActivity.java
+
+diff --git a/MinimalHome/Android.bp b/MinimalHome/Android.bp
+new file mode 100644
+index 0000000..1945253
+--- /dev/null
++++ b/MinimalHome/Android.bp
+@@ -0,0 +1,12 @@
++// MinimalHome: the smallest home activity Android accepts, in place of Trebuchet.
++// With Andromeda every app has a window of its own on the host's desktop, so Android's
++// home screen is never seen; Trebuchet still ran (about 190 MB) behind phosh.
++android_app {
++    name: "MinimalHome",
++    srcs: ["src/**/*.java"],
++    sdk_version: "current",
++    overrides: [
++        "Launcher3QuickStep",
++        "Launcher3Overlay",
++    ],
++}
+diff --git a/MinimalHome/AndroidManifest.xml b/MinimalHome/AndroidManifest.xml
+new file mode 100644
+index 0000000..d29a6cc
+--- /dev/null
++++ b/MinimalHome/AndroidManifest.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    package="io.github.alphaliu01.minimalhome">
++
++    <application
++        android:allowBackup="false"
++        android:label="Home"
++        android:hardwareAccelerated="false">
++        <activity
++            android:name=".HomeActivity"
++            android:exported="true"
++            android:excludeFromRecents="true"
++            android:launchMode="singleTask"
++            android:stateNotNeeded="true"
++            android:resumeWhilePausing="true"
++            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
++            <intent-filter>
++                <action android:name="android.intent.action.MAIN" />
++                <category android:name="android.intent.category.HOME" />
++                <category android:name="android.intent.category.DEFAULT" />
++            </intent-filter>
++        </activity>
++    </application>
++</manifest>
+diff --git a/MinimalHome/src/io/github/alphaliu01/minimalhome/HomeActivity.java b/MinimalHome/src/io/github/alphaliu01/minimalhome/HomeActivity.java
+new file mode 100644
+index 0000000..bb4fdef
+--- /dev/null
++++ b/MinimalHome/src/io/github/alphaliu01/minimalhome/HomeActivity.java
+@@ -0,0 +1,23 @@
++/*
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * A home activity with nothing in it: a black view. Android needs a home activity, and
++ * under Andromeda it is never on screen, since each app has a window of its own on the
++ * host's desktop.
++ */
++package io.github.alphaliu01.minimalhome;
++
++import android.app.Activity;
++import android.graphics.Color;
++import android.os.Bundle;
++import android.view.View;
++
++public class HomeActivity extends Activity {
++    @Override
++    protected void onCreate(Bundle savedInstanceState) {
++        super.onCreate(savedInstanceState);
++        View view = new View(this);
++        view.setBackgroundColor(Color.BLACK);
++        setContentView(view);
++    }
++}
+diff --git a/product.mk b/product.mk
+index 362caa1..9b8fb3a 100644
+--- a/product.mk
++++ b/product.mk
+@@ -32,6 +32,13 @@ PRODUCT_COPY_FILES += \
+ PRODUCT_PACKAGES += \
+     init.waydroid.rc
+ 
++# A home activity with nothing in it in place of Trebuchet (WAYDROID_MINIMAL_HOME=true):
++# with one window per app on the host's desktop, Android's home screen is never seen
++ifeq ($(WAYDROID_MINIMAL_HOME),true)
++PRODUCT_PACKAGES += \
++    MinimalHome
++endif
++
+ # propwatch, for the Andromeda host tools: waits on a property without polling, and
+ # furios.android.userunlocked once user 0's credential storage is unlocked
+ PRODUCT_PACKAGES += \
+-- 
+2.53.0
+
