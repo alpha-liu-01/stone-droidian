@@ -753,6 +753,23 @@ Result (test app, after a reboot with everything installed): `record()` about 1 
 - Suspend is not used.
 - Left open: an overnight drain measurement, and the bursty time-left estimate.
 
+**Regression (2026-12-16): standby doubled after Android's location test.** Runs with `/root/stone-standby-test.sh` (screen off, unplugged; reports in `logs/standby-20261216-*.txt` on the build drive):
+
+| Run | Drain (charge counter) | vmin per second |
+|---|---|---|
+| Android running, after a day of tests | 71 mA | 0 |
+| Android stopped, same boot | 64 mA | 0 |
+| Fresh boot, nothing used | 21 mA | 9.7 |
+| geoclue +stone1: Android running, after HERE maps found the location through it | 24 mA | 9.8 |
+
+- **Cause: geoclue never stopped the GNSS engine.** Droidian's hybris source (`gclue_hybris_source_stop()`) called the base class's `start()` in place of `stop()` (since Droidian's `2f578dd`), so once any client had asked for an exact location the GNSS HAL navigated at 1 Hz until geoclue exited. Android's GNSS bridge (HERE maps in the browser) started it. geoclue never exits while another client stays connected (here, Settings' automatic time zone), and the SoC stayed out of vmin.
+- **How it was found:** with the cable in the SoC never reaches vmin, and a subsystem's sleep *count* doesn't move while it sleeps throughout, so neither tells anything. The GNSS HAL's CPU time does: 0 ticks a minute on a fresh boot, 18–19 after the test even with location off. A client that starts geoclue and lets go reproduced it: the HAL kept its 5–6 ticks per 20 s after the client let go, and after it exited.
+- **Ruled out on the way:** starting and stopping Android, a desktop session restart (with the camera provider refresh), the camera (host app; everything off again afterwards), and the DSPs (ADSP and CDSP 100% asleep with the screen off; ADSP is awake with the screen on, for the sensors).
+- **Fix: geoclue +stone1** (`rootfs/patches/geoclue/0001-…`): `stop()` calls the base `stop()`, and the `setLocation` handler is removed on stop (it was added on every start). Checked: GNSS stops within 20 s of the last client letting go, and starts again for the next one in the same geoclue.
+- **Starting geoclue with the screen off took 25 s,** so the first request after geoclue had exited timed out in D-Bus activation and failed. Two separate waits: (1) its network NMEA source connects to Avahi, which mobile-power-saver freezes; (2) its unit's sandbox builds a mount namespace, and each unmount there waits for an RCU grace period, about a second with the screen off (mobile-power-saver's RCU settings, see item 15). Fixes: `etc/geoclue/conf.d/90-stone.conf` switches the network NMEA source off (no such receivers on a phone), and `etc/systemd/system/geoclue.service.d/50-stone-stay.conf` runs geoclue with `--timeout 0` (it is not frozen, and idle it only waits on D-Bus). With the screen on, activation takes 0.4 s.
+- **Upstream:** the geoclue patch belongs in `droidian/geoclue` (branches `droidian` and `feature/next/2.7.2`; `feature/trixie/aidl` is right).
+- **Confirmed (2026-12-16, the table's last row):** HERE maps in Android's browser found the location (the bridge, geoclue, GNSS), then the phone was locked and unplugged. Screen off for 43 minutes: 17 mAh by the charge counter, 24 mA; vmin 9.8 per second; the GNSS HAL used no CPU afterwards. Android running costs about 3 mA over a fresh boot without it.
+
 ## 17. USB: MTP and the network gadget
 
 **stone-ut** (`roadmap-hardware-2.md` item 2): kernel patch 0007 adds `f_mtp`. With MTP and adb working side by side, the PC sees the phone.

@@ -1,0 +1,9 @@
+<manifest version="1.0" type="device">
+    <!-- The host's HIDL camera provider (Qualcomm's legacy/0), through /dev/host_hwbinder.
+         The host's own camera apps use the same provider: one of them at a time. -->
+    <hal format="hidl">
+        <name>android.hardware.camera.provider</name>
+        <transport>hwbinder</transport>
+        <fqname>@2.4::ICameraProvider/legacy/0</fqname>
+    </hal>
+</manifest>

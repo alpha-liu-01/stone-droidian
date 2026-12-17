@@ -33,6 +33,10 @@ GIULIAC_UT=${GIULIAC_UT:-$(cd "$ROOT/.." && pwd)/giuliac-ut}
 JOBS=${JOBS:-$(nproc)}
 # Stone's cores run 32-bit ARM code: the product with 32-bit app support
 DEVICE=${WAYDROID_DEVICE:-waydroid_arm64}
+# The host vendor profile (tools/waydroid/devices/*.conf): stone, or generic for an image
+# without any device's HALs
+PROFILE=${WAYDROID_PROFILE:-stone}
+[ -f "$ROOT/tools/waydroid/devices/$PROFILE.conf" ] || { echo "no profile tools/waydroid/devices/$PROFILE.conf" >&2; exit 1; }
 [ -f "$GIULIAC_UT/tools/waydroid/build.sh" ] || { echo "giuliac-ut not found at $GIULIAC_UT (set GIULIAC_UT)" >&2; exit 1; }
 
 # Applies each patch in $1/<project path with / as _>/ once, recording it in $T/$2/
@@ -51,16 +55,10 @@ apply_patches() {
 	done
 }
 
-lunch_stone() {
+lunch_profile() {
 	export TARGET_USE_MESA=false ANDROID_USE_GAPPS=false ANDROID_USE_WIDEVINE=false
-	# Graphics: Qualcomm's HIDL allocator 4.0 from the host (host_hwbinder), and the mapper 4.0
-	# loaded from /vendor_extra (libhidl's host lookup); no AIDL allocator on this vendor
-	export WAYDROID_HOST_QTI_GRALLOC4=false
-	# The vibrator is AIDL (host_binder); the IR emitter and the camera provider (legacy/0)
-	# HIDL (host_hwbinder). The host's camera apps and Android's share that provider, one at a
-	# time, as on giuliac-ut
-	export WAYDROID_HOST_AIDL_HALS="vibrator"
-	export WAYDROID_HOST_HIDL_HALS="ir camera"
+	# What the device's vendor lends Android: tools/waydroid/devices/$PROFILE.conf
+	. "$ROOT/tools/waydroid/devices/$PROFILE.conf"
 	# The host's GNSS HAL is Droidian's (geoclue). Android gets an AIDL GNSS HAL served from the
 	# host instead, fed by geoclue: Andromeda's andromeda-gnss-bridge.py (giuliac-ut's bridge,
 	# ported). Android waits for it at boot, so the image needs Andromeda +stone10 or later.
@@ -70,16 +68,6 @@ lunch_stone() {
 	export WAYDROID_NO_BLUETOOTH=true WAYDROID_NO_NFC=true
 	# One volume, the host's; PulseAudio streams kept over underruns (giuliac-ut's switches)
 	export WAYDROID_FIXED_VOLUME=true WAYDROID_PULSE_MEDIA_ROLE=multimedia WAYDROID_PULSE_IGNORE_UNDERRUN=true
-	# Hardware codecs: the host's Qualcomm Codec2 store run in the container from /vendor_extra
-	# (giuliac-ut's switch). Stone's is a 32-bit Android 11 build declaring HIDL media.c2 1.0
-	# (stone's device patch 0002); its codec list and target variant are holi's
-	export WAYDROID_HOST_QTI_C2=true
-	export WAYDROID_HOST_QTI_C2_CODECS=media_codecs_holi.xml
-	export WAYDROID_HOST_QTI_C2_TARGET_VARIANT=_holi
-	export WAYDROID_HOST_QTI_C2_ARCH=arm
-	export WAYDROID_HOST_QTI_C2_HIDL_VERSION=1.0
-	# and it needs Android 14's libstagefright_bufferqueue_helper (stone's device patch 0003)
-	export WAYDROID_HOST_QTI_C2_COMPAT_VNDK=34
 	# A home activity with nothing in it instead of Trebuchet (stone's vendor/extra patch):
 	# each app has its own window on phosh, so Android's home screen is never seen
 	export WAYDROID_MINIMAL_HOME=true
@@ -107,11 +95,14 @@ build)
 	apply_patches "$GIULIAC_UT/tools/waydroid/patches/giuliac" "$T/.giuliac-patches-applied"
 	apply_patches "$ROOT/tools/waydroid/patches/stone" "$T/.stone-patches-applied"
 
-	lunch_stone
+	lunch_profile
 	make systemimage vendorimage -j"$JOBS"
-	mkdir -p "$W/waydroid-images"
-	cp -v out/target/product/"$DEVICE"/system.img out/target/product/"$DEVICE"/vendor.img "$W/waydroid-images/"
-	(cd "$W/waydroid-images" && sha256sum system.img vendor.img | tee SHA256SUMS)
+	# stone's images where they always were; another profile's beside them
+	IMAGES=$W/waydroid-images
+	[ "$PROFILE" = stone ] || IMAGES=$W/waydroid-images-$PROFILE
+	mkdir -p "$IMAGES"
+	cp -v out/target/product/"$DEVICE"/system.img out/target/product/"$DEVICE"/vendor.img "$IMAGES/"
+	(cd "$IMAGES" && sha256sum system.img vendor.img | tee SHA256SUMS)
 	;;
 module)
 	# One module with the same settings, for trying a change on the phone before
@@ -119,7 +110,7 @@ module)
 	shift
 	cd "$T"
 	set +u; source build/envsetup.sh; set -u
-	lunch_stone
+	lunch_profile
 	make "$@" -j"$JOBS"
 	;;
 *)

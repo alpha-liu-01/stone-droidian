@@ -1,0 +1,36 @@
+From 7d361fd31d5300e09ce0f021dfc940876f57a3cb Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 21:40:21 -0500
+Subject: [PATCH 2/2] debian: +stone1, as a native package
+
+---
+ debian/changelog     | 8 ++++++++
+ debian/source/format | 2 +-
+ 2 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/debian/changelog b/debian/changelog
+index 61f9ad9..86e1c24 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,11 @@
++geoclue-2.0 (2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1) unstable; urgency=medium
++
++  * hybris: stop the GNSS engine when the last client stops (the source
++    called the base class's start() in place of stop()).
++  * Built as a native package, as Droidian builds it.
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 21:40:21 -0500
++
+ geoclue-2.0 (2.7.2-2) unstable; urgency=medium
+ 
+   * debian/control: Add Provides: ${gir:Provides} for the -dev package
+diff --git a/debian/source/format b/debian/source/format
+index 163aaf8..89ae9db 100644
+--- a/debian/source/format
++++ b/debian/source/format
+@@ -1 +1 @@
+-3.0 (quilt)
++3.0 (native)
+-- 
+2.53.0
+

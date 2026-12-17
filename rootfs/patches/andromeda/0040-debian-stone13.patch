@@ -1,0 +1,27 @@
+From 4a4a90f6b7ac214a50ab501b7f20a71f24cdfb91 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:04:46 -0500
+Subject: [PATCH 40/40] debian: +stone13
+
+---
+ debian/changelog | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/debian/changelog b/debian/changelog
+index ee0b763..aa26164 100644
+--- a/debian/changelog
++++ b/debian/changelog
+@@ -1,3 +1,10 @@
++andromeda (0~git20261212.a475293+stone13) unstable; urgency=medium
++
++  * Images: overlays (/usr/lib/andromeda/overlay.d) and properties
++    (/usr/lib/andromeda/props.d) from other packages, for device data.
++
++ -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 18:04:46 -0500
++
+ andromeda (0~git20261212.a475293+stone12) unstable; urgency=medium
+ 
+   * Container: a container left running by a session that is gone is
+-- 
+2.53.0
+

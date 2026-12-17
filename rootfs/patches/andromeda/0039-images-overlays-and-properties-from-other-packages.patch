@@ -1,0 +1,99 @@
+From b86a1da57805028a3aeaa48c47c12e0b066c5850 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:04:46 -0500
+Subject: [PATCH 39/40] images: overlays and properties from other packages
+
+A device's data for Android (the host HALs it lends, how its vendor's
+Codec2 store runs, properties) can now come from a package instead of
+a device-specific image: /usr/lib/andromeda/overlay.d/<name>/ is laid
+out as the user's overlay and stacked under it, over the image's root
+and vendor partition, and /usr/lib/andromeda/props.d/*.prop lines are
+added to Android's properties, replacing the same keys.
+---
+ tools/helpers/images.py | 49 +++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/tools/helpers/images.py b/tools/helpers/images.py
+index 7f0d78d..38084ff 100644
+--- a/tools/helpers/images.py
++++ b/tools/helpers/images.py
+@@ -49,6 +49,46 @@ def remove_overlay(args):
+     if os.path.isdir(tools.config.defaults["overlay_work"]):
+         shutil.rmtree(tools.config.defaults["overlay_work"])
+ 
++# Files other packages give Android (a device's host HAL list, its Codec2
++# service, properties), so that one image serves many devices. Laid out as the
++# user's own overlay (/var/lib/andromeda/overlay), from the image's root:
++#   /usr/lib/andromeda/overlay.d/<name>/system/etc/hosthals.xml  -> /system/etc/
++#   /usr/lib/andromeda/overlay.d/<name>/vendor/etc/init/...      -> /vendor/etc/init/
++#   /usr/lib/andromeda/props.d/<name>.prop  key=value lines for Android
++# Directories are taken in name order, under the user's overlay, which still wins.
++PACKAGED_DIR = "/usr/lib/andromeda"
++
++def packaged_overlays(sub=""):
++    """The packages' overlay directories for the image's root ("") or its
++    vendor partition ("vendor")"""
++    base = os.path.join(PACKAGED_DIR, "overlay.d")
++    if not os.path.isdir(base):
++        return []
++    dirs = []
++    for name in sorted(os.listdir(base)):
++        path = os.path.join(base, name, sub) if sub else os.path.join(base, name)
++        if os.path.isdir(path):
++            dirs.append(path)
++    return dirs
++
++def packaged_props():
++    base = os.path.join(PACKAGED_DIR, "props.d")
++    if not os.path.isdir(base):
++        return []
++    props = []
++    for name in sorted(os.listdir(base)):
++        if not name.endswith(".prop"):
++            continue
++        try:
++            with open(os.path.join(base, name)) as f:
++                for line in f:
++                    line = line.strip()
++                    if line and not line.startswith("#") and "=" in line:
++                        props.append(line)
++        except OSError as e:
++            logging.warning("Could not read {}: {}".format(name, e))
++    return props
++
+ def make_prop(args, cfg, full_props_path):
+     if not os.path.isfile(args.work + "/andromeda_base.prop"):
+         raise RuntimeError("andromeda_base.prop Not found")
+@@ -86,6 +126,13 @@ def make_prop(args, cfg, full_props_path):
+         if value:
+             props.append(prop + "=" + value)
+ 
++    # A package's value replaces the same key from above: for ro. properties
++    # Android keeps the first one it reads
++    for line in packaged_props():
++        key = line.split("=", 1)[0].strip()
++        props = [p for p in props if p.split("=", 1)[0].strip() != key]
++        props.append(line)
++
+     if not os.path.exists("/usr/libexec/andromeda-sensors"):
+         props.append("andromeda.stub_sensors_hal=1")
+ 
+@@ -119,6 +166,7 @@ def mount_rootfs(args, images_dir, session):
+     if cfg["andromeda"]["mount_overlays"] == "True":
+         try:
+             helpers.mount.mount_overlay(args, [tools.config.defaults["overlay"],
++                                               *packaged_overlays(),
+                                                tools.config.defaults["rootfs"]],
+                                     tools.config.defaults["rootfs"],
+                                     upper_dir=tools.config.defaults["overlay_rw"] + "/system",
+@@ -132,6 +180,7 @@ def mount_rootfs(args, images_dir, session):
+                            tools.config.defaults["rootfs"] + "/vendor")
+     if cfg["andromeda"]["mount_overlays"] == "True":
+         helpers.mount.mount_overlay(args, [tools.config.defaults["overlay"] + "/vendor",
++                                           *packaged_overlays("vendor"),
+                                            tools.config.defaults["rootfs"] + "/vendor"],
+                                     tools.config.defaults["rootfs"] + "/vendor",
+                                     upper_dir=tools.config.defaults["overlay_rw"] + "/vendor",
+-- 
+2.53.0
+

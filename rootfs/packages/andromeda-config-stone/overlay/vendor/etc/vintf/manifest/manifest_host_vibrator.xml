@@ -1,0 +1,8 @@
+<manifest version="1.0" type="device">
+    <!-- The host's vibrator, through /dev/host_binder (hostaidls.conf) -->
+    <hal format="aidl">
+        <name>android.hardware.vibrator</name>
+        <version>2</version>
+        <fqname>IVibrator/default</fqname>
+    </hal>
+</manifest>

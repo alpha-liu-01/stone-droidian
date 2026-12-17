@@ -7,6 +7,9 @@
 #
 #   bash rootfs/packages/andromeda-images-stone/build.sh VERSION
 #     VERSION like 16.0+lineage23.2.20261216+stone1
+#   PKG=andromeda-images IMAGES=$W/waydroid-images-generic bash .../build.sh VERSION
+#     the generic images (WAYDROID_PROFILE=generic), for a device whose
+#     andromeda-config-<device> package supplies its HALs
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../../.." && pwd)
@@ -14,7 +17,7 @@ W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
 T=${WAYDROID_TREE:-/run/media/alpha/YMTC/waydroid-23.2-stone}
 IMAGES=${IMAGES:-$W/waydroid-images}
 VERSION=${1:?usage: $0 VERSION (like 16.0+lineage23.2.20261216+stone1)}
-PKG=andromeda-images-stone
+PKG=${PKG:-andromeda-images-stone}
 
 (cd "$IMAGES" && sha256sum -c --quiet SHA256SUMS)
 STAGE=$(mktemp -d "$W/tmp/$PKG.XXXXXX")
@@ -49,10 +52,20 @@ Conflicts: andromeda-system-image, andromeda-vendor-image
 Replaces: andromeda-system-image, andromeda-vendor-image
 Section: misc
 Priority: optional
+$(if [ "$PKG" = andromeda-images-stone ]; then cat <<'DESC'
 Description: Android 16 images for Andromeda on stone
  Waydroid's Android 16 images (LineageOS 23.2, no Google apps) built for a
  Halium 14 host, Xiaomi's stone on Droidian: the host's HIDL services through
  host_hwbinder, the vendor's Adreno driver from /vendor_extra.
+DESC
+else cat <<'DESC'
+Description: Android 16 images for Andromeda on Droidian
+ Waydroid's Android 16 images (LineageOS 23.2, no Google apps) for Halium
+ hosts: the host's HIDL and AIDL services through host_hwbinder and
+ host_binder, the vendor's GPU driver from /vendor_extra. Which of the host's
+ HALs Android uses comes from the device's andromeda-config package.
+DESC
+fi)
 EOF
 mkdir -p "$W/debs-stone"
 OUT="$W/debs-stone/${PKG}_${VERSION}_arm64.deb"

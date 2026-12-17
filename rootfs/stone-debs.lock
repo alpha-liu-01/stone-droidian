@@ -8,10 +8,13 @@ ofono-binder-plugin-ext-qti 0.0.0+git20260513172526.599bb59.next.upgrade.gbinder
 ofono2mm 1.1.0+git20250215144254.0c3d65f.next.production+stone2 9c1e49013c2a7cd92a1f690e4fcae080af00dd9e99a9838ac05928e5ab8e5860 ofono2mm_1.1.0+git20250215144254.0c3d65f.next.production+stone2_all.deb
 # boot: APEX loop devices (rootfs/patches/droidian-apex-manager; roadmap-05 item 5)
 droidian-apex-manager 1.0.1+git20260811150812.2cbb39b.next.production+stone1 01c1352ab5a1c93ec164021c41bc1f49df92be4e30fc3a87c5cb16885932af6f droidian-apex-manager_1.0.1+git20260811150812.2cbb39b.next.production+stone1_arm64.deb
-# power (rootfs/patches/mobile-power-saver; roadmap-05 items 3, 16, 29)
+# power (rootfs/patches/mobile-power-saver, geoclue; roadmap-05 items 3, 16, 29)
 mobile-power-saver 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 c828a8768e0fc1354164a9da386f361c1cc48ad169a73cd70fbc3cf08e3eadb7 mobile-power-saver_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
 mobile-power-saver-droidian-phosh 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 168fef4d4fb6c29a9ec796990a717021819a4780be78652a1e862d313a2952a5 mobile-power-saver-droidian-phosh_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
 mobile-power-saver-gnome 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 ff6dd8f9cbda976b87c724087316abb4641eece8c820ae25d954122b6bf90f96 mobile-power-saver-gnome_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
+geoclue-2.0 2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1 de0d44ba0384e410ce3b5c344bf58bc30f18cac3c357bb775882eaaf544a1664 geoclue-2.0_2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1_arm64.deb
+libgeoclue-2-0 2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1 ffacbbd2f661f21f1a0acf39430b23eb0810395d3181a8ba2b42e778de6c094e libgeoclue-2-0_2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1_arm64.deb
+gir1.2-geoclue-2.0 2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1 d9cadd04a158d42b2c5a2fbb2e5ab6b7a134e1a77f1adc4e699128a45ea54d97 gir1.2-geoclue-2.0_2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1_arm64.deb
 # audio and Bluetooth calls (rootfs/patches/pulseaudio; roadmap-05 item 7)
 pulseaudio 14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1 8a6c391c76b358c6fdcd4b0f30e5654e27c296baea87ebc53e49ee6dec93f9d2 pulseaudio_14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1_arm64.deb
 pulseaudio-utils 14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1 167a1e00707af722b02d36e0e67e4c908106a64cc7dfa924104542f5151a21e4 pulseaudio-utils_14.2-2+droidian4+git20250504201345.dc4fdb8.next.production+stone1_arm64.deb
@@ -45,10 +48,11 @@ phosh-mobile-tweaks 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 e1c7
 xwayland 2:24.1.6-1+stone2 085887742f1b844a643f95e0cf17a53b033d3baf7e741133834d5e2099e65f50 xwayland_24.1.6-1+stone2_arm64.deb
 phosh-stone-refresh-rate-quick-setting 2 05684b52bdfd26ebb93790e5f456d79da64c32f9a92aa10873f38723e6a5d7b6 phosh-stone-refresh-rate-quick-setting_2_arm64.deb
 mesa-vulkan-turnip-kgsl 26.3.1-1~stone3 82809edff33edb7bb95054f095743f54878f70cdb87b4a525e82de9fea30c4ec mesa-vulkan-turnip-kgsl_26.3.1-1~stone3_arm64.deb
-# Android apps: Andromeda and stone's Android 16 images (rootfs/patches/andromeda, andromedafs; rootfs/packages/andromeda-images-stone; tools/waydroid; docs/android-apps.md, roadmap-05 item 30)
-andromeda 0~git20261212.a475293+stone12 61df09eb370d75afa882149718b905b0e51f463d68d0349cecbb01b3688b20e3 andromeda_0~git20261212.a475293+stone12_all.deb
+# Android apps: Andromeda, Waydroid's Android 16 images built here, and stone's device files for them (rootfs/patches/andromeda, andromedafs; rootfs/packages/andromeda-images-stone, which builds the generic andromeda-images, and andromeda-config-stone; tools/waydroid; docs/android-apps.md, roadmap-05 item 30)
+andromeda 0~git20261212.a475293+stone13 04d327079d20fc5b9f6299b3cc71bb55b52fbdeb75bc36f52cb66ff9f8677925 andromeda_0~git20261212.a475293+stone13_all.deb
 andromedafs 0~git20261206.c3312ad+stone2 c01eb0a5bc34dae79903b66d7550df317c473022d1d1df8ec45e7e2ea54e436a andromedafs_0~git20261206.c3312ad+stone2_arm64.deb
-andromeda-images-stone 16.0+lineage23.2.20261216+stone11 aa9ea5beae088093bc376d6ecbe229b9086f2b9ea10ce7b89e99d50ecde95c47 andromeda-images-stone_16.0+lineage23.2.20261216+stone11_arm64.deb
+andromeda-images 16.0+lineage23.2.20261216+stone11 887389fc6feb86a71cc0251abad455fcf7fd6b66b770b1a1726dc2e49901e6bd andromeda-images_16.0+lineage23.2.20261216+stone11_arm64.deb
+andromeda-config-stone 1 04d27ebf64a72d93627fcc1ee55455d8820572f0fc9bc20a6956a2993e228ace andromeda-config-stone_1_arm64.deb
 python3-gbinder 1.3.1+stone1 b875357480f2deef6a24e8e5e6dde2151c8772bfc2ae831652f6908afd91c631 python3-gbinder_1.3.1+stone1_arm64.deb
 # Android apps, FuriLabs' tools around Andromeda: Settings' Android panel (Droidian's gnome-control-center with it), the quick setting, Android apps in GNOME Software (rootfs/patches/gnome-control-center, store-provider, gnome-software-plugin-android; rootfs/packages/phosh-android-quick-setting)
 gnome-control-center 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 fc90b5e24b11295a28a5ff83f14c63a21bc9ebe52727386dab5c807d92796672 gnome-control-center_48.2-1~git20250927161056.64a9027.101.updates+stone2_arm64.deb
