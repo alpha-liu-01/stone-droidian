@@ -49,9 +49,9 @@ cat >"$D/DEBIAN/control" <<EOF
 Package: $PKG
 Version: $VERSION
 Architecture: arm64
-Maintainer: stone-droidian <stone@localhost>
+Maintainer: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
 Installed-Size: $SIZE
-Depends: andromeda (>= 0~git20261212.a475293+stone13)
+Depends: andromeda (>= 0~git20261212.a475293+stone15)
 Section: misc
 Priority: optional
 Description: stone's hardware for Android apps (Andromeda)

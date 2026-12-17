@@ -49,11 +49,11 @@ xwayland 2:24.1.6-1+stone2 085887742f1b844a643f95e0cf17a53b033d3baf7e741133834d5
 phosh-stone-refresh-rate-quick-setting 2 05684b52bdfd26ebb93790e5f456d79da64c32f9a92aa10873f38723e6a5d7b6 phosh-stone-refresh-rate-quick-setting_2_arm64.deb
 mesa-vulkan-turnip-kgsl 26.3.1-1~stone3 82809edff33edb7bb95054f095743f54878f70cdb87b4a525e82de9fea30c4ec mesa-vulkan-turnip-kgsl_26.3.1-1~stone3_arm64.deb
 # Android apps: Andromeda, Waydroid's Android 16 images built here, and stone's device files for them (rootfs/patches/andromeda, andromedafs; rootfs/packages/andromeda-images-stone, which builds the generic andromeda-images, and andromeda-config-stone; tools/waydroid; docs/android-apps.md, roadmap-05 item 30)
-andromeda 0~git20261212.a475293+stone14 f350aa716d2a43592851edeb7518f8d6bd7ad2b7675b0b224b2bbb3bda6b7d9e andromeda_0~git20261212.a475293+stone14_all.deb
-andromedafs 0~git20261206.c3312ad+stone2 c01eb0a5bc34dae79903b66d7550df317c473022d1d1df8ec45e7e2ea54e436a andromedafs_0~git20261206.c3312ad+stone2_arm64.deb
-andromeda-images 16.0+lineage23.2.20261217+stone13 2c6f2fd4aa9d28522ee3f20dc54779157454351f743496ff35741c723228f023 andromeda-images_16.0+lineage23.2.20261217+stone13_arm64.deb
-andromeda-config-stone 1 04d27ebf64a72d93627fcc1ee55455d8820572f0fc9bc20a6956a2993e228ace andromeda-config-stone_1_arm64.deb
-python3-gbinder 1.3.1+stone1 b875357480f2deef6a24e8e5e6dde2151c8772bfc2ae831652f6908afd91c631 python3-gbinder_1.3.1+stone1_arm64.deb
+andromeda 0~git20261212.a475293+stone15 0e6a7ef773de6cfa12f1498843678e7117c062756122d5a73f45afc5f2e56336 andromeda_0~git20261212.a475293+stone15_all.deb
+andromedafs 0~git20261206.c3312ad+stone3 e1c116306e6088f3a66e753f2d707448c5fb350c444cc900fb3315024a81b872 andromedafs_0~git20261206.c3312ad+stone3_arm64.deb
+andromeda-images 16.0+lineage23.2.20261217+stone14 53d3378d41eac7d83e435409aa4f39c16f7bd3ad596405d8884ba6d0a6a5930d andromeda-images_16.0+lineage23.2.20261217+stone14_arm64.deb
+andromeda-config-stone 2 269ef13eff1196bcd819811aefc42cfc6d4d17c3bb5209998d1b7e07def055ee andromeda-config-stone_2_arm64.deb
+python3-gbinder 1.3.1+stone2 e00f48342159374ea8bb56608a31c84fbc188d622b3ad7d7144e14866f5fdfe5 python3-gbinder_1.3.1+stone2_arm64.deb
 # Android apps, FuriLabs' tools around Andromeda: Settings' Android panel (Droidian's gnome-control-center with it), the quick setting, Android apps in GNOME Software (rootfs/patches/gnome-control-center, store-provider, gnome-software-plugin-android; rootfs/packages/phosh-android-quick-setting)
 gnome-control-center 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 fc90b5e24b11295a28a5ff83f14c63a21bc9ebe52727386dab5c807d92796672 gnome-control-center_48.2-1~git20250927161056.64a9027.101.updates+stone2_arm64.deb
 gnome-control-center-data 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 f00879d0e6982e2cdbf0f8245d0a49e176ac0f429c32c5eeb73f281b3b1b0c48 gnome-control-center-data_48.2-1~git20250927161056.64a9027.101.updates+stone2_all.deb

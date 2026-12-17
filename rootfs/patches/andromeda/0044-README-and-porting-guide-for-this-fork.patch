@@ -1,0 +1,165 @@
+From 3a18c3750d9b4de39caf874898c4a30e7c47d66d Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:47:37 -0500
+Subject: [PATCH 44/44] README and porting guide for this fork
+
+---
+ README.md       | 68 +++++++++++++++++++++++++++++++++++++++++++++++
+ docs/porting.md | 70 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 138 insertions(+)
+ create mode 100644 README.md
+ create mode 100644 docs/porting.md
+
+diff --git a/README.md b/README.md
+new file mode 100644
+index 0000000..513d40e
+--- /dev/null
++++ b/README.md
+@@ -0,0 +1,68 @@
++# Andromeda for Droidian
++
++Android apps on a [Droidian](https://droidian.org) phone, each in a window of its own on phosh. This is a fork of [FuriLabs' Andromeda](https://github.com/FuriLabs/andromeda) (their fork of Waydroid) for Droidian and Halium 14 vendors, with Waydroid's Android 16 images (LineageOS 23.2, no Google apps) built to go with it.
++
++It was brought up on the Xiaomi Redmi Note 12 5G (stone, Qualcomm SM6375, Halium 14). The image is generic; what a device lends Android comes from a small package of its own (`andromeda-config-<device>`).
++
++The `stone` branch is this fork's work; `main` follows FuriLabs.
++
++## What works (on stone)
++
++- Apps in their own windows, with their icons in the overview; a per-app switch in Settings → Android shows or hides them in the app grid.
++- Notifications, clipboard both ways, sound and microphone through PulseAudio.
++- Location through geoclue (phosh asks once for "Andromeda").
++- The phone's camera, hardware video decoding (Qualcomm's Codec2 from the host's vendor), the vibrator, the IR emitter, rotation and the compass.
++- Standby: Android running adds about 3 mA with the screen off.
++
++## Install
++
++From [the releases](https://github.com/alpha-liu-01/andromeda/releases), on a Droidian phone with a Halium 14 vendor:
++
++```sh
++sudo apt install ./python3-gbinder_*.deb ./andromedafs_*.deb ./andromeda-images_*.deb ./andromeda_*_all.deb
++# then your device's package, if there is one:
++sudo apt install ./andromeda-config-stone_*.deb
++```
++
++Droidian pins its own archive above 1000, which lets apt replace a newer local package with the archive's older one. Keep this fork's builds with a pin, for example `/etc/apt/preferences.d/50-andromeda`:
++
++```
++Package: python3-gbinder andromeda andromedafs andromeda-images andromeda-config-*
++Pin: version *+stone*
++Pin-Priority: 1003
++```
++
++Then start Android from Settings → Android (or `systemctl --user start andromeda-session`). The first start takes a few minutes.
++
++What the packages are:
++
++| Package | What it is |
++|---|---|
++| `andromeda` | this fork's tools: container, session, Android apps on phosh, the GNSS bridge |
++| `andromedafs` | FuriLabs' shared folder, with hidden files kept from Android (`~/.ssh`, `~/.config`) |
++| `python3-gbinder` | 1.3.1 with fixes; Droidian's 1.1.2 lacks what the GNSS bridge needs |
++| `andromeda-images` | Android 16 `system.img` and `vendor.img` (about 1 GB) |
++| `andromeda-config-stone` | stone's part: its host HALs, Qualcomm's Codec2 service, two properties |
++
++## Also needed on the Droidian side
++
++- **mobile-power-saver** freezes services with the screen off, and a frozen Andromeda service hangs Android's boot. Keep `andromeda-container.service`, `andromeda-notification-server.service` and `andromeda-statechange-server.service` on `suspend-system-services-blacklist`, and `andromeda-session.service` and `andromeda-gnss.service` on `suspend-user-services-blacklist` (`org.adishatz.Mps`).
++- **geoclue:** Droidian's geoclue never switches the GPS off once an app has asked for a precise location, which keeps the phone out of deep sleep (on stone: 21 mA became 64-71 mA). The fix is one line in its hybris source (`gclue_hybris_source_stop()` calls the base class's `start()` instead of `stop()`).
++
++## Another device
++
++[docs/porting.md](docs/porting.md) explains how to find what a device's vendor offers and write its `andromeda-config-<device>` package.
++
++## Limits
++
++- Only Halium 14 is tested. Lower Halium versions may work (Andromeda reads the vendor's VNDK level, and the image looks up HIDL services on the host); a report is welcome.
++- The images are `userdebug` builds signed with the public test keys, like most unofficial LineageOS builds.
++- Starting or stopping Android with the screen off takes minutes, because of mobile-power-saver's kernel settings while the screen is off.
++
++## Sources
++
++- This repository (branch `stone`): `andromeda`.
++- [alpha-liu-01/andromedafs](https://github.com/alpha-liu-01/andromedafs) and [alpha-liu-01/gbinder-python](https://github.com/alpha-liu-01/gbinder-python) (branch `stone`).
++- The images and device packages: `andromeda-images-source-*.tar.gz` in each release, with the build script, the patches and the exact revisions of the LineageOS and Waydroid trees.
++
++Licence: GPL-3.0, as FuriLabs' Andromeda and Waydroid.
+diff --git a/docs/porting.md b/docs/porting.md
+new file mode 100644
+index 0000000..26a9ad8
+--- /dev/null
++++ b/docs/porting.md
+@@ -0,0 +1,70 @@
++# Porting Android app support (Andromeda) to another Droidian device
++
++Written from bringing it up on stone (Halium 14, Qualcomm SM6375). The image is the same for every device; what a device adds is one small package. This guide is how to work out that package, and how to check it.
++
++## What a device needs
++
++- A Halium vendor with a kernel that has binderfs (`CONFIG_ANDROID_BINDERFS`) and the usual Waydroid requirements (LXC, overlayfs, `ashmem` or memfd).
++- The generic packages from this fork's releases: `andromeda`, `andromedafs`, `python3-gbinder`, `andromeda-images`, and the Droidian-side setup in the [README](../README.md).
++- One package of its own, `andromeda-config-<device>`, with:
++  - `/usr/lib/andromeda/overlay.d/<device>/vendor/…`: manifests, init scripts, links into `/vendor_extra` (the host's vendor partition, which Andromeda mounts in the container), and any library the vendor's services need from an older Android;
++  - `/usr/lib/andromeda/props.d/<device>.prop`: properties.
++
++  Use stone's package as the template: `andromeda-config-stone/` in a release's `andromeda-images-source-*.tar.gz` (its `overlay/`, `props.d/` and `build.sh`).
++
++## 1. Find what the host's vendor offers
++
++On the phone, as root:
++- `lxc-attach -n android -- /system/bin/lshal`: the HIDL HALs registered in Halium (camera provider, IR, Codec2 store, allocator, GNSS…).
++- `lxc-attach -n android -- /system/bin/service list`: the AIDL ones (`android.hardware.vibrator.IVibrator/default`, `…camera.provider.ICameraProvider/vendor_qti/0` on newer vendors).
++- `ls /vendor/etc/init/ /vendor/etc/vintf/manifest/` and `/vendor/etc/vintf/manifest.xml`: how each service is started and declared.
++
++The image's `hosthals.xml` already lets Android look up 18 HAL families on the host (camera provider, allocator and mapper, IR, vibrator, power, thermal, Codec2 and others). What decides which ones Android uses is the manifests the config package adds.
++
++## 2. HALs Android borrows from the host
++
++For each HAL Android should take from the host, add the manifest fragment the stone image gets from its build switches. Copy the matching file from the template's `overlay/vendor/etc/vintf/manifest/` and set the version and instance names to what `lshal` or `service list` showed:
++- **Camera, HIDL provider** (`android.hardware.camera.provider@2.4::ICameraProvider/legacy/0`, as on stone): `manifest_host_hidl_camera.xml`.
++- **Camera, AIDL provider** (`vendor_qti/0` and the like): Waydroid's AIDL host path. giuliac-ut's phone uses it; not done on stone.
++- **IR emitter** (`android.hardware.ir@1.0::IConsumerIr/default`): `manifest_host_hidl_ir.xml`.
++- **Vibrator** (AIDL): `manifest_host_vibrator.xml`.
++
++**GNSS is not borrowed:** Android gets a GNSS HAL from Andromeda's `andromeda-gnss-bridge.py`, fed by geoclue. The image declares it already; nothing to add.
++
++**Bluetooth and NFC are the host's.**
++
++## 3. Hardware video codecs (Qualcomm)
++
++Qualcomm's Codec2 store runs inside the container from `/vendor_extra`. Find out:
++- **The binary:** `ls /vendor/bin/hw/ | grep c2`, for example `vendor.qti.media.c2@1.0-service`. `file` tells whether it is 32- or 64-bit. That decides the seccomp policy names (`codec2.vendor.base-arm.policy` or `-arm64`) and `/vendor/lib` or `/vendor/lib64`.
++- **The HIDL version it declares:** its `.rc` and manifest in `/vendor/etc`. Stone's is `media.c2@1.0`; newer vendors declare 1.2. Use `manifest_host_qti_c2.xml` with that version.
++- **The codec list:** `ls /vendor/etc/media_codecs_*.xml`. Link `media_codecs_c2.xml` to it, as stone's package does.
++- **The target variant:** `getprop vendor.media.target_variant` in Halium (`lxc-attach -n android -- /system/bin/getprop …`). Put it in the `.prop` file, and link `media<variant>` into `/vendor_extra/etc`.
++- **Missing libraries:** start the service in the container by hand and read the linker errors. The image's libraries are Android 16's; a vendor from an older Android may need an older one. Stone's needed Android 14's `libstagefright_bufferqueue_helper`, from the VNDK prebuilts, in `/vendor/lib/c2-compat`, with `LD_LIBRARY_PATH` set in the init script. Only take the library that is missing: putting a whole older VNDK on the path broke other symbols.
++
++Check:
++- `lxc-attach -P /var/lib/andromeda/lxc -n andromeda -- /system/bin/getprop init.svc.vendor.host-qti-media-c2` should say `running`.
++- Play a video, for example in NewPipe. Its log should show `c2.qti.avc.decoder` (or `vp9`, `hevc`) being created.
++
++## 4. Host-side checks
++
++These came up on stone. They are likely elsewhere too:
++- **Device permissions after Android starts.** Android's `ueventd` cold boot replays every device's "add" event through the host. Compare `ls -l /dev` before and after Andromeda starts. On stone, `/dev/ttyHS0` (the Bluetooth UART) went from `bluetooth:net_bt` to `root:net_bt`, and bluebinder spun until a `ueventd.rc` rule in the host's vendor overlay restored the owner.
++- **The camera after phosh restarts** (Qualcomm CamX): the first camera open after the composer restarts aborts the provider. On stone a oneshot service, started after `android-service@hwcomposer`, restarts the provider in Halium (`setprop ctl.restart vendor.camera-provider-2-4`; find the name with `getprop | grep camera`), waits until `lshal` shows it registered again, then restarts Android's `cameraserver`.
++- **mobile-power-saver:** Andromeda's services must be on its blacklists, or they are frozen with the screen off and Android hangs (the GNSS bridge, `waydroid-sensord`).
++- **The disk scheduler:** stone's vendor sets BFQ, and the kernel's BFQ crashed under Android's I/O. If the vendor's init sets BFQ, try `mq-deadline`.
++
++## 5. Feature checklist
++
++With the screen on (starting and stopping Android with the screen off takes minutes under mobile-power-saver):
++- [ ] Android starts from Settings → Android, the panel's switch, or the quick setting, and stops again.
++- [ ] Apps open in windows of their own; closing a window ends the app's Android task.
++- [ ] Notifications reach phosh.
++- [ ] Clipboard both ways.
++- [ ] Sound out, the microphone in (a recorder app).
++- [ ] Location: an outdoor fix in a map in Android's browser (phosh asks for "Andromeda").
++- [ ] Camera: Aperture's preview the right way up, a photo, a video; then the host's camera app, then Aperture again.
++- [ ] Video playback with the hardware decoder.
++- [ ] Sensors: rotation, and the compass in a compass app.
++- [ ] Vibration, the IR emitter if there is one.
++- [ ] Standby drain with Android running against the same without (the battery's charge counter over 30 minutes unplugged, screen off), and `vmin` still rising in `/sys/power/soc_sleep/stats` on Qualcomm.
+-- 
+2.53.0
+

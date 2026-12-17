@@ -57,6 +57,9 @@ apply_patches() {
 
 lunch_profile() {
 	export TARGET_USE_MESA=false ANDROID_USE_GAPPS=false ANDROID_USE_WIDEVINE=false
+	# The images are published: no builder's user or host name in ro.build.user, ro.build.host
+	# and the build number (eng.<user>), which are otherwise the build computer's
+	export BUILD_USERNAME=andromeda BUILD_HOSTNAME=localhost
 	# What the device's vendor lends Android: tools/waydroid/devices/$PROFILE.conf
 	. "$ROOT/tools/waydroid/devices/$PROFILE.conf"
 	# The host's GNSS HAL is Droidian's (geoclue). Android gets an AIDL GNSS HAL served from the

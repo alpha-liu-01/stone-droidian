@@ -16,6 +16,7 @@ ROOT=$(cd "$HERE/../../.." && pwd)
 W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
 T=${WAYDROID_TREE:-/run/media/alpha/YMTC/waydroid-23.2-stone}
 IMAGES=${IMAGES:-$W/waydroid-images}
+MAINTAINER=${MAINTAINER:-alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>}
 VERSION=${1:?usage: $0 VERSION (like 16.0+lineage23.2.20261216+stone1)}
 PKG=${PKG:-andromeda-images-stone}
 
@@ -28,7 +29,7 @@ cp --reflink=auto "$IMAGES/system.img" "$IMAGES/vendor.img" "$D/usr/share/androm
 cp "$IMAGES/SHA256SUMS" "$D/usr/share/doc/$PKG/"
 # What the images were built from: the tree's manifest revision and the patches on top
 {
-	echo "Built by stone-droidian tools/waydroid/build.sh from $T"
+	echo "Built by stone-droidian tools/waydroid/build.sh (profile ${WAYDROID_PROFILE:-see package name})"
 	echo "stone-droidian: $(git -C "$ROOT" rev-parse --short HEAD)$(git -C "$ROOT" diff --quiet HEAD -- tools/waydroid || echo ' (with uncommitted changes to tools/waydroid)')"
 	echo "Waydroid vendor tree: $(cat "$T/.waydroid-patches-applied" 2>/dev/null || echo unknown)"
 	echo "giuliac-ut patches:"; ls "$T/.giuliac-patches-applied" | sed 's/^/  /'
@@ -37,19 +38,22 @@ cp "$IMAGES/SHA256SUMS" "$D/usr/share/doc/$PKG/"
 cat >"$D/usr/share/doc/$PKG/copyright" <<'EOF'
 The images are built from LineageOS 23.2 and Waydroid's vendor tree (Apache-2.0 and other
 licences of the Android Open Source Project and LineageOS), with no Google apps or Widevine.
-Sources: https://github.com/LineageOS, https://github.com/waydroid; the patches on top are in
-stone-droidian's tools/waydroid/patches/ and giuliac-ut's tools/waydroid/patches/.
+Sources: https://github.com/LineageOS, https://github.com/waydroid; giuliac-ut's patches
+(https://github.com/alpha-liu-01/giuliac-ut, tools/waydroid/patches/); stone-droidian's patches,
+build script and the tree's exact revisions in andromeda-images-source-<version>.tar.gz, published
+with each release at https://github.com/alpha-liu-01/andromeda/releases.
 EOF
 SIZE=$(du -sk "$D/usr" | cut -f1)
 cat >"$D/DEBIAN/control" <<EOF
 Package: $PKG
 Version: $VERSION
 Architecture: arm64
-Maintainer: stone-droidian <stone@localhost>
+Maintainer: $MAINTAINER
 Installed-Size: $SIZE
 Provides: andromeda-system-image, andromeda-vendor-image
 Conflicts: andromeda-system-image, andromeda-vendor-image
 Replaces: andromeda-system-image, andromeda-vendor-image
+$([ "$PKG" = andromeda-images-stone ] || echo "Breaks: andromeda (<< 0~git20261212.a475293+stone14)")
 Section: misc
 Priority: optional
 $(if [ "$PKG" = andromeda-images-stone ]; then cat <<'DESC'
@@ -67,6 +71,8 @@ Description: Android 16 images for Andromeda on Droidian
 DESC
 fi)
 EOF
+# no empty lines in the control file (the Breaks line is empty for the stone image)
+sed -i '/^$/d' "$D/DEBIAN/control"
 mkdir -p "$W/debs-stone"
 OUT="$W/debs-stone/${PKG}_${VERSION}_arm64.deb"
 dpkg-deb --root-owner-group -Zzstd -z9 --build "$D" "$OUT"
