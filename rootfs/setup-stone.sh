@@ -23,6 +23,7 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/sysctl.d/60-stone-pid-max.conf /etc/NetworkManager/conf.d/zz-stone-wifi-powersave.conf \
          /etc/NetworkManager/conf.d/stone-wlan1-unmanaged.conf \
          /etc/udisks2/mount_options.conf /etc/geoclue/conf.d/90-stone.conf /etc/systemd/system/geoclue.service.d \
+         /etc/systemd/system/timekeeper.service.d \
          /usr/lib/stone /usr/bin/stone-ir /usr/bin/zink-run /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
          /usr/share/stone /etc/systemd/user/pulseaudio.service.d /etc/udev/rules.d/71-stone-pulseaudio.rules \
          /etc/udev/rules.d/71-stone-bluetooth.rules /etc/udev/rules.d/71-stone-uhid.rules \
@@ -31,7 +32,8 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/systemd/system/ModemManager.service.d /etc/systemd/system/phosh.service.d \
          /etc/systemd/system/nfcd.service.d \
          /etc/systemd/user/stone-call-audio.service /etc/systemd/user/stone-bt-volume.service \
-         /usr/lib/droid-vendor-overlay /usr/lib/droidian/device/phosh-notch /root/.ssh \
+         /usr/lib/droid-vendor-overlay /usr/lib/droidian/device/phosh-notch \
+         /usr/lib/droidian/device/preferred-hostname /root/.ssh \
          /etc/udev/rules.d/61-stone-dynparts.rules \
          /etc/apt/preferences.d/50-stone-next /etc/systemd/system/stone-ssh-hostkeys.service; do
     if [ -e "$p" ]; then chown -R root:root "$p"; fi
@@ -122,6 +124,21 @@ glib-compile-schemas /usr/share/glib-2.0/schemas
 # (CHASSIS=handset); keep its other lines (docs/roadmap-05-hardware.md item 17).
 sed -i '/^PRETTY_HOSTNAME=/d' /etc/machine-info
 echo 'PRETTY_HOSTNAME="Redmi Note 12 5G"' >> /etc/machine-info
+# Droidian's first-boot script (runonce "hostname", droidian-quirks-hostname)
+# names the phone after the vendor's model property, lineage_stone, pretty
+# name included, unless the adaptation ships
+# /usr/lib/droidian/device/preferred-hostname (the overlay's: "Redmi Note 12
+# 5G"; hostnamectl derives the static name RedmiNote125G). The script also
+# replaces the old hostname in /etc/hosts with the new one, spaces and all:
+# give /etc/hosts the final line now, so it finds nothing to replace
+# (docs/roadmap-06-release.md item 7).
+sed -i '/^127\.0\.[01]\.1[[:space:]]/{/localhost/!d}' /etc/hosts
+printf '127.0.1.1\tRedmiNote125G\n' >> /etc/hosts
+
+# The clock's floor: systemd moves the clock to at least this file's time at
+# boot. Without it, the floor is systemd's own build date (2025), and this
+# phone's RTC counts from 1970 (timekeeper.service.d/50-stone-first-boot.conf).
+touch /usr/lib/clock-epoch
 
 # 3. e2fsprogs. Droidian keeps fsck and resize2fs in its initramfs, so the root
 #    filesystem has none. stone's boot/init grows the filesystem with the root

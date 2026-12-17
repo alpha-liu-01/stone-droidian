@@ -47,6 +47,11 @@ if [ "$MODE" != upstream ]; then
     cp "$HERE/../tools/patch-libaudioclient.py" "$SRC/stone/overlay/usr/lib/stone/"
     # Python caches from running overlay scripts on the computer stay out
     find "$SRC/stone/overlay" -name __pycache__ -type d -prune -exec rm -r {} +
+    # debos copies the modes as they are in this checkout, where a umask of 002
+    # makes files group-writable. Android's init skips such .rc files ("Skipping
+    # insecure file"), and nothing in the overlay is meant to be writable by
+    # others (docs/roadmap-06-release.md item 7).
+    chmod -R go-w "$SRC/stone/overlay"
     if [ "$MODE" = stone ]; then
         # ssh keys: host keys made here once, so the phone's host key is known
         # before its first boot. Kept on the build drive, never in git.

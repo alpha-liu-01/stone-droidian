@@ -56,14 +56,14 @@ The boot image's kernel `#23` is stone-ut's `#21` (crDroid `42e99ef7` plus `kern
 - Its tree without the fragment file is identical to the tree `#23` was built from (`kernel22/src` with its uncommitted patches): both are `8f9032e1…`.
 - Tags `boot-5c92db07` and `boot-49ae0362`: both images carry this kernel, and stone-ut's scheme names a tag after the boot image.
 
-**Not pushed yet:** pushing the branch and tags publishes them (the maintainer's call).
+**Pushed (2026-12-17, the maintainer's go-ahead):** the branch `stone-droidian` and both tags are on the fork at `cfb14bca97`. The release notes' link to `tree/boot-49ae0362` opens without logging in.
 
 ## 4. The release script
 
 `bash tools/release.sh TAG [--local]` gathers into `$W/release/stone-droidian-TAG`:
 - `boot-droidian.img`;
 - `stone-droidian-rootfs-TAG.img.xz`. If it is 2 GiB or more (GitHub's limit for an asset), it is split into `.xz.001`, `.xz.002` …, which 7-Zip opens as one archive;
-- `GPL-2.0.txt` and `GPL-3.0.txt`;
+- `LICENSE`, `NOTICE` and the licence texts in `licenses/` (item 8);
 - `SHA256SUMS`, which also lists the unpacked image, for checking before flashing;
 - `notes.md`, the release notes: the files, the default password, and the sources (the kernel fork's tag, this repository at the tag, Andromeda's releases with their source archive, and Droidian's and Debian's archives for unchanged packages).
 
@@ -104,6 +104,93 @@ It then creates a draft release, as `tools/android-release.sh` does.
 
 The phone has run images built before Andromeda, updated in place. The release image is the first one built with everything in it, and it has never booted from a fresh flash: the first-boot steps (filesystem growth, host keys, machine ID, `andromeda-init.service`) have only run one at a time. Testing it means flashing `userdata`, which erases the maintainer's phone.
 
+**The maintainer asked for the test (2026-12-17).**
+
+**Backup first:** `/home/droidian`, `/root`, `/etc`, `/var/crash`, `/var/log/stone` and the journal, 32.6 GB as `phone-backup-20261217/phone-before-release-test.tar` on the build drive. tar exited with 1: some files, such as the live journal, changed while it read them. The archive reads back whole.
+
+**Getting to fastboot without the buttons:**
+- `systemctl reboot --reboot-argument=bootloader` rebooted normally.
+- The `reboot()` system call with `LINUX_REBOOT_CMD_RESTART2` and "bootloader", made from Python after a `sync`, reached fastboot.
+- The install guide uses the buttons, so it is unaffected.
+
+**Flash** (11:50, as `docs/install.md` step 3):
+- `product: sunstone`, `current-slot: b`, `unlocked: yes`.
+- `fastboot flash userdata` of the 6.6 GB image took 141 s in 7 chunks; `fastboot flash boot` wrote `boot_b`.
+
+**First boot (image `a27f7b2f…`, boot `49ae0362…`):**
+- The USB gadget appeared 15 s after `fastboot reboot`, and sshd answered at 21 s with a new host key, not the build drive's.
+- Every login was refused: key-only, and no keys.
+- The maintainer then followed the guide's USB step: unlocked with `1234`, opened the terminal, and fetched the computer's public key into `~/.ssh/authorized_keys`, served over the USB link for that one step.
+- Over ssh:
+  - `/etc/machine-id` is new (`/var/lib/dbus/machine-id` links to it), and the host keys are made;
+  - `/` is 102 GB (resized by the init), the system is `running` with no failed unit, and `andromeda-init.service` succeeded;
+  - Android started on request (`~/.android_enable` absent, so no autostart) and reached `RUNNING`;
+  - the modem registered on Fizz (72 %), Wi-Fi was connected, and all four sensors reported.
+
+**Found, and fixed for the rebuilt image:**
+1. **Overlay files were group-writable (0664)**, 60 of them.
+   - debos copies the checkout's modes, and the build machine's umask is 002.
+   - Android's init skips such `.rc` files ("Skipping insecure file"), so three vendor-overlay files never loaded:
+     - `stone-crash-loops.rc`: `vendor.cas-default` restarted every 5 s and `vendor.dataqti` every 10 s, the CPU drain `roadmap-05-hardware.md` item 16 had removed;
+     - `stone-bt-bdaddr.rc`: the fixed Bluetooth address;
+     - `ims_rtp_daemon.rc`.
+   - **Fix:** `build.sh` runs `chmod -R go-w` on the overlay before debos copies it.
+   - **On the phone:** the same modes were fixed, then a reboot. All three files loaded, `cas-default` and `dataqti` were stopped after their first start, and `ro.vendor.bt.bdaddr_path` is set.
+   - The maintainer's phone had never shown this, because it got its overlay files by hand.
+2. **The phone was called `lineage_stone`** (Bluetooth, MTP, Settings).
+   - Droidian's first-boot script (runonce `hostname`, droidian-quirks-hostname) names the phone after the vendor's `ro.product.vendor.model`, unless the adaptation ships `/usr/lib/droidian/device/preferred-hostname`. That replaced the image's `PRETTY_HOSTNAME`.
+   - **Fix:** the overlay ships that file with "Redmi Note 12 5G". `hostnamectl` then sets that pretty name and derives the static name `RedmiNote125G`.
+   - The script also substitutes the old hostname in `/etc/hosts` with the new one, spaces included. So `setup-stone.sh` writes the final `127.0.1.1 RedmiNote125G` line at build time, and the substitution finds nothing.
+   - **On the phone:** the script was run again with the file in place. Bluetooth now shows "Redmi Note 12 5G".
+3. **The first boot ran in February 1970.** Droidian's `timekeeper.service` sets the clock to the RTC plus the offset saved at the last shutdown. A fresh install has none, so it set the raw RTC value (1970-02-19), over systemd's floor (August 2025, systemd's build date). That held until NTP answered after the Wi-Fi connected, about 2 minutes. `andromeda-init` ran then: its files are dated 1970, and TLS would have failed meanwhile.
+   - **Fix:** a `timekeeper.service` drop-in restores only when `/userdata/android-data/time/timekeep` exists, and still saves the offset at shutdown. `setup-stone.sh` also creates `/usr/lib/clock-epoch`, so systemd's floor is the image's build time.
+   - **On the phone:**
+     - The second boot restored from the saved offset ("clock set to 1797528618 (RTC 4282275 + timekeep offset 1793246343)").
+     - Then, with the offset moved aside (after stopping the unit, so it could not save a new one), a boot said "no saved clock offset yet, the clock stays as it is", and NTP took over at 12:45:51.
+4. **`stone-nr-mode` failed once** (on the old system, before the flash): "no answer to queryNrConfig", a second after ofono started.
+   - The script waited up to 120 s for qcril's service, but asked the question only once.
+   - **Fix:** it now asks again every 2 s within the same 120 s.
+   - The next boot with the new script got an answer at once ("already nsa"), so the retry path has not run on the phone yet.
+
+**Seen, not changed:**
+- **Slow sandboxed services with the screen off.** `systemd-timedated` and `systemd-hostnamed`, started by D-Bus with the screen off, outran their callers' 25 s timeout: `timedatectl` and `hostnamectl` failed. The service hangs in `umount` while setting up its mount namespace, in `synchronize_rcu_expedited`. With mobile-power-saver's screen-off RCU settings (`rcu_normal=1`, `jiffies_till_first_fqs` 250) timedated took 20.5 s to start, with the screen-on value (1) 2.3 s. It's the same cause as geoclue's slow start (`roadmap-05-hardware.md` item 16), and it affects any sandboxed unit started with the screen off.
+- **`timedatectl` gets "Access denied"** reading `RTCTimeUSec`: `/dev/rtc0` is `system:system` 0660 (Android's ueventd), and timedated can't open it. Its other properties read fine.
+- **Droidian's `getcutout` first-boot script fails** with a traceback (`getoverlay`). The port's own `halium.json` (item 24 of the hardware log) is read first, so the cutout is right.
+- **With the screen off and nothing connected**, mobile-power-saver powers Bluetooth down and freezes `bluetoothd`, so `bluetoothctl` hangs until the screen comes on. This is its setting.
+
+## 8. Licence
+
+**The maintainer's decision (2026-12-17):** MIT for this repository's own files, and every file that was already under another licence keeps it.
+
+- `LICENSE` is MIT, copyright 2026 alpha-liu-01, the same as giuliac-ut's.
+- `NOTICE` lists the exceptions:
+  - **GPL-2.0:** `kernel/patches/`, `kernel/ntsync/`, `kernel/config/`.
+  - **GPL-3.0, files copied or adapted from stone-ut:** `carryover/`, `boot/from-stone-ut/`, `boot/droidian-api32-attempt/`, the inits and `vendor-fixups.py` (their `boot/README.md` says they derive from stone-ut's), three tools, and the overlay files adopted from stone-ut. These were found by path in stone-ut's tree and by git's renames out of `carryover/`.
+  - **GPL-3.0-or-later:** the two phosh plugins, which build against phosh's own headers. One of them is FuriLabs' code.
+  - **Apache-2.0:** AOSP's `tools/mkbootimg/`.
+  - **The upstream projects' own licences:** the patches in `rootfs/patches/`, `tools/waydroid/patches/` and the Mesa package's.
+- `licenses/Apache-2.0.txt` was added, copied from stone-ut.
+- stone-ut is the maintainer's own GPL-3.0 project, so its files could be relicensed too. Under this decision they stay GPL-3.0.
+- `README.md` and the release notes (`tools/release.sh`) now say this. A release carries `LICENSE`, `NOTICE` and the texts.
+
 ## Events
 
-- 2026-12-17: items 1, 2, 4, 5 and 6 done. The release image is built and checked. Item 3's push, making the repository public, and item 7 wait for the maintainer.
+- 2026-12-17: items 1, 2, 4, 5 and 6 done; item 3 pushed.
+- 2026-12-17: item 7, the fresh install, found four problems, fixed in the sources and on the phone.
+- 2026-12-17, 12:49–13:18: the release image rebuilt with the fixes: `997c68e6d3c5fcb63cc5055b8c8be00a26eb2e426852a551cb14053a660db85d`, 6585057280 bytes, built 18:17Z. Checked with `debugfs`:
+  - no ssh keys and an empty machine ID;
+  - the overlay files are 0644 or 0755 and root-owned;
+  - `preferred-hostname` is there, and `/etc/hosts` ends in `127.0.1.1 RedmiNote125G`;
+  - the timekeeper drop-in and `/usr/lib/clock-epoch` are there;
+  - `nr-mode.py` has the retry;
+  - all 48 locked packages are installed at their versions.
+  
+- 2026-12-17, 13:25: **final check, the maintainer's go-ahead.** `997c68e6…` and boot `49ae0362…` flashed as the install guide says (userdata 146 s). The maintainer added the key with the guide's USB step again.
+  - The host key is new again, different from the first test install's, and logins were refused until the key was added.
+  - The machine ID is new, there are 6 host key files, and `/` is 102 GB. The system is `running` with no failed unit.
+  - **Hostname:** runonce `hostname` exited 0. The pretty name is "Redmi Note 12 5G" and the static name `RedmiNote125G`, `/etc/hosts` ends in `127.0.1.1 RedmiNote125G`, and Bluetooth's alias is "Redmi Note 12 5G".
+  - **Clock:** "clock not set" in the init, then the journal starts at 13:17:14, the image's build time (`clock-epoch`), not 1970. timekeeper said "no saved clock offset yet". `andromeda-init` finished at 13:17:32, and its files are dated 2026-12-17. NTP took over at 13:29:39, after the Wi-Fi came up.
+  - **Vendor overlay:** no file skipped as insecure. `vendor.cas-default` started 2 times and `vendor.dataqti` once, then they stayed stopped. `ro.vendor.bt.bdaddr_path` is set.
+  - `stone-nr-mode`: "already nsa". Android reached `RUNNING` on request. The modem is registered (Fizz), Wi-Fi is connected, and bluetoothd is up.
+
+**Item 7, done:** the release image `997c68e6…` with boot image `49ae0362…` installs and first-boots as `docs/install.md` describes.

@@ -61,6 +61,7 @@ The first boot takes longer than later ones. The boot image grows the filesystem
 
 - Phosh's lock screen asks for the user `droidian`'s password: **`1234`**. Change it in the terminal (King's Cross) with `passwd`. A numeric password is the easiest to type on the lock screen's keypad.
 - Enrol a finger in Settings → Fingerprint. A touch on the power key then unlocks the phone, with the screen off too.
+- The clock comes from the network. Until the first Wi-Fi or mobile data connection, it shows the date the image was built. The phone's hardware clock can't be set, so the time is kept across reboots from the first proper shutdown on.
 - Mobile data: put the SIM in slot 1. The second slot is off (see the README's known issues).
 
 ### Android apps

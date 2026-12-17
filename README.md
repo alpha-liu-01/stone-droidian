@@ -33,6 +33,7 @@ Tested on one `sunstone_cn` unit (Redmi Note 12 5G, China) in December 2026.
 - Rarely, the compositor crashes inside the Adreno driver while Android is running, and the session restarts. The cause is unknown (item 16).
 - HEVC and VP9 videos are decoded in software.
 - The battery's time-left estimate jumps around.
+- System services that start with the screen off can take about 20 s (mobile-power-saver's power settings). `timedatectl` or `hostnamectl` run from a terminal then time out; run them again.
 - The proximity sensor doesn't block the fingerprint sensor in a pocket. Five wrong touches lock it for 30 s.
 - Not checked: the second SIM, Bluetooth headsets other than the one tested, the recovery in the boot image.
 
@@ -81,4 +82,4 @@ bash tools/release.sh TAG     # compress, checksums, notes, a draft GitHub relea
 
 ## Licence
 
-GPL-3.0 for this repository's own files, GPL-2.0 for the kernel patches; the texts are in `licenses/`. Copied and patched files keep their own licences.
+MIT for this repository's own files ([LICENSE](LICENSE)). Files that were already under another licence keep it: the kernel patches GPL-2.0, the files from stone-ut GPL-3.0, the patches to other projects those projects' licences. [NOTICE](NOTICE) lists them, and the texts are in `licenses/`.

@@ -1,0 +1,68 @@
+stone-droidian: licences
+
+This repository's own files are under the MIT licence (LICENSE). The files
+below were already under another licence, and keep it. The licence texts are
+in licenses/.
+
+GPL-2.0 (the Linux kernel's licence)
+  kernel/patches/        patches to crDroid's kernel (0001-0015 from stone-ut;
+                         some of them are Ubuntu's and others' kernel changes,
+                         see each patch's header)
+  kernel/ntsync/         the ntsync driver from Linux, with a patch to build on 5.4
+  kernel/config/         the kernel configuration
+
+GPL-3.0 (stone-ut, the Ubuntu Touch port these files were copied or adapted from)
+  carryover/
+  boot/from-stone-ut/
+  boot/droidian-api32-attempt/
+  boot/init, boot/init-trace, boot/init-logs, boot/init-disk,
+  boot/vendor-fixups.py, boot/reboot-bootloader.c
+  tools/patch-libaudioclient.py, tools/apndb-prefer-mvno.py, tools/ueventd-to-udev.py
+  rootfs/overlay/ files adopted from stone-ut:
+    etc/NetworkManager/conf.d/stone-wlan1-unmanaged.conf
+    etc/alsa/conf.d/50-stone.conf
+    etc/systemd/system/nfcd.service.d/zz-stone-nfc-hw.conf
+    etc/systemd/system/stone-bt-address.service
+    etc/systemd/system/stone-bt-autoconnect.service
+    etc/systemd/system/stone-gnss-cacert.service
+    etc/systemd/system/stone-gnss-netstate.service
+    etc/systemd/system/stone-mms-route.service
+    etc/systemd/system/stone-netd-stub.service
+    etc/systemd/system/stone-vhci.service
+    etc/systemd/user/pulseaudio.service.d/zz-stone-audio.conf
+    etc/systemd/user/stone-bt-volume.service
+    etc/systemd/user/stone-call-audio.service
+    etc/udev/rules.d/71-stone-pulseaudio.rules
+    etc/udev/rules.d/71-stone-uhid.rules
+    etc/udisks2/mount_options.conf
+    usr/bin/stone-ir
+    usr/lib/droid-vendor-overlay/etc/init/hw/init.qcom.usb.rc
+    usr/lib/droid-vendor-overlay/etc/init/ims_rtp_daemon.rc
+    usr/lib/stone/bt-address.sh, bt-autoconnect.py, bt-volume.py,
+      call-audio-router.py, call-audio.sh, call_volume.py, ctl-write.py,
+      display-mode.py, gnss-cacert.py, gnss-netstate.py, mms-route.py,
+      netd-stub.py, voice-pcm-hold.py
+    usr/share/stone/ucm2/
+
+GPL-3.0-or-later (phosh plugins: they build against phosh's own headers)
+  rootfs/packages/phosh-android-quick-setting/   FuriLabs' furios-phosh-plugins
+                                                 (its icon: Apache-2.0, Google's
+                                                 Material Symbols; see its
+                                                 debian/copyright)
+  rootfs/packages/phosh-refresh-rate-quick-setting/
+
+Apache-2.0
+  tools/mkbootimg/       the Android Open Source Project's mkbootimg
+
+Each upstream project's own licence
+  rootfs/patches/                       patches to Droidian's and Debian's
+                                        packages (rootfs/patches/README.md
+                                        names each package)
+  rootfs/packages/mesa-vulkan-turnip-kgsl/patches/   patches to Mesa (MIT)
+  tools/waydroid/patches/               patches to LineageOS, the Android Open
+                                        Source Project and Waydroid (mostly
+                                        Apache-2.0)
+
+The images built from this repository contain much more: Droidian, Debian,
+the Halium system image, the kernel, Andromeda and its Android images. Each
+keeps its own licence; the release notes say where the sources are.

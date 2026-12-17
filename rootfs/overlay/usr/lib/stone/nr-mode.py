@@ -4,7 +4,8 @@
     nr-mode.py MODE SLOT [WAIT]
         MODE  nsa | combined | sa
         SLOT  slot1 | slot2 (IQtiRadio instance)
-        WAIT  seconds to wait for the IQtiRadio service (default 0)
+        WAIT  seconds to wait for the IQtiRadio service and its first answer
+              (default 0)
 
 With 5G standalone (SA) allowed, the modem keeps trying to register on SA
 cells. Fizz rejects that (5GMM cause #27, "N1 mode not allowed") and each
@@ -113,7 +114,12 @@ def main():
         log("%s: setCallback failed (%s)" % (slot, status))
         return 1
 
+    # Early in a boot qcril can take the callback but not answer the query yet
+    # (seen once: "no answer" a second after ofono started). Ask again until WAIT.
     current = query(client25)
+    while current is None and time.monotonic() < deadline:
+        time.sleep(2)
+        current = query(client25)
     if current is None:
         log("%s: no answer to queryNrConfig" % slot)
         return 1

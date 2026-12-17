@@ -11,7 +11,7 @@
 #                                             (sh rootfs/build.sh release), xz-compressed; split
 #                                             into .001, .002 ... when over GitHub's 2 GiB limit
 #   SHA256SUMS                                the assets, plus the image itself once unpacked
-#   GPL-2.0.txt, GPL-3.0.txt                  licences/
+#   LICENSE, NOTICE, and the texts in licenses/
 #
 # The release is created as a draft, on the commit main points to: push that commit
 # first. Publish it on GitHub (or with gh release edit TAG --draft=false) after looking
@@ -61,10 +61,10 @@ if [ "$(stat -c %s "$OUT/$R.xz")" -ge $((2 * 1024 * 1024 * 1024)) ]; then
 	split -b "$PART" -d -a 3 --numeric-suffixes=1 "$OUT/$R.xz" "$OUT/$R.xz."
 	rm "$OUT/$R.xz"
 fi
-cp "$ROOT/licenses/GPL-2.0.txt" "$ROOT/licenses/GPL-3.0.txt" "$OUT/"
+cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$ROOT"/licenses/*.txt "$OUT/"
 (
 	cd "$OUT"
-	sha256sum boot-droidian.img "$R".xz* GPL-*.txt >SHA256SUMS
+	sha256sum boot-droidian.img "$R".xz* LICENSE NOTICE ./*.txt | sed 's| \./| |' >SHA256SUMS
 	# The unpacked image, for checking it before flashing
 	echo "$(cut -d' ' -f1 "$W/out/stone-droidian-rootfs-release.img.sha256")  $R" >>SHA256SUMS
 )
@@ -99,11 +99,11 @@ The default user is \`droidian\` with the password \`1234\`: change it after the
 - Android app support (Andromeda, its images): [alpha-liu-01/andromeda releases](https://github.com/alpha-liu-01/andromeda/releases), with their source archive.
 - Everything else is Droidian's and Debian's packages unchanged, from their archives.
 
-Licences: this repository's files GPL-3.0, the kernel and its patches GPL-2.0; other parts keep their own.
+Licences: this repository's own files MIT; the kernel and its patches GPL-2.0; the files from stone-ut GPL-3.0 (\`NOTICE\` lists them); the other parts of the images their own.
 EOF
 ls -la "$OUT"
 
 [ "$LOCAL" = --local ] && exit 0
 gh release create "$TAG" --repo "$REPO" --draft --target main \
 	--title "stone-droidian $TAG" --notes-file "$OUT/notes.md" \
-	"$OUT"/boot-droidian.img "$OUT/$R".xz* "$OUT"/GPL-*.txt "$OUT/SHA256SUMS"
+	"$OUT"/boot-droidian.img "$OUT/$R".xz* "$OUT"/LICENSE "$OUT"/NOTICE "$OUT"/*.txt "$OUT/SHA256SUMS"
