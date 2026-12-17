@@ -1,0 +1,143 @@
+From 25488cbfa161eb66801c85fe8f7260372ee444fe Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 02:25:05 -0500
+Subject: [PATCH] hwcomposer: destroy a GPU buffer only once the compositor
+ released it
+
+A buffer's wl_buffer was destroyed as soon as its last reference went,
+often right after attaching the next one, while the compositor still used
+it (a sync subsurface keeps its buffer until the parent commits). On a
+libhybris compositor the EGLImage made from it then held the native
+buffer's last reference, and Adreno's eglDestroyImage frees the buffer
+before it is done with it: phoc crashed in libgsl.so, from
+subsurface_handle_parent_commit -> client_buffer_destroy ->
+gles2_texture_destroy -> wlr_egl_destroy_image, and the whole session with
+it.
+
+dmabuf and android_wlegl buffers now listen for their release: attached,
+they are busy until it comes, and a busy buffer's wl_buffer outlives the
+buffer and is destroyed by its release.
+---
+ hwcomposer/gralloc_handler.cpp | 11 ++++++----
+ hwcomposer/wayland-hwc.cpp     | 37 +++++++++++++++++++++++++++++++---
+ hwcomposer/wayland-hwc.h       | 13 ++++++++++++
+ 3 files changed, 54 insertions(+), 7 deletions(-)
+
+diff --git a/hwcomposer/gralloc_handler.cpp b/hwcomposer/gralloc_handler.cpp
+index 4fd087b..c61a80a 100644
+--- a/hwcomposer/gralloc_handler.cpp
++++ b/hwcomposer/gralloc_handler.cpp
+@@ -191,7 +191,8 @@ std::unique_ptr<buffer> create_dmabuf_wl_buffer(wl_conn *conn, const buffer_meta
+ 
+     buf->wl_buffer = zwp_linux_buffer_params_v1_create_immed(params, buf->metadata.width, buf->metadata.height, drm_format, 0);
+     zwp_linux_buffer_params_v1_destroy(params);
+-    wl_buffer_add_listener(buf->wl_buffer, &buffer_listener, nullptr);
++    wl_buffer_add_listener(buf->wl_buffer, &buffer_release_listener, buf.get());
++    buf->release_tracked = true;
+ 
+     return buf;
+ }
+@@ -241,10 +242,12 @@ std::unique_ptr<buffer> create_android_wl_buffer(wl_conn *conn, const buffer_met
+         return nullptr;
+     }
+ 
+-    if (listener)
++    if (listener) {
+         wl_buffer_add_listener(buf->wl_buffer, listener, listener_data);
+-    else
+-        wl_buffer_add_listener(buf->wl_buffer, &buffer_listener, nullptr);
++    } else {
++        wl_buffer_add_listener(buf->wl_buffer, &buffer_release_listener, buf.get());
++        buf->release_tracked = true;
++    }
+ 
+     return buf;
+ }
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index fb88c13..4e9c005 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -89,12 +89,39 @@ using ::android::hardware::hidl_string;
+ 
+ struct buffer;
+ 
++std::mutex buffer_release_lock;
++
++/* The proxy's user data: the buffer while it lives; nullptr once it is gone
++ * and only its wl_buffer is left, waiting for this release to be destroyed.
++ * Read under the lock, not from the argument: libwayland reads that before
++ * the call, and the buffer may have been destroyed in between. */
++static void
++buffer_release_handler(void *, struct wl_buffer *wl_buf)
++{
++    std::scoped_lock lock(buffer_release_lock);
++    void *data = wl_proxy_get_user_data(reinterpret_cast<struct wl_proxy *>(wl_buf));
++    if (data)
++        static_cast<struct buffer *>(data)->busy = false;
++    else
++        wl_buffer_destroy(wl_buf);
++}
++
++const struct wl_buffer_listener buffer_release_listener {
++    buffer_release_handler
++};
++
+ buffer::~buffer() {
+     if (wl_buffer) {
+-        if (conn && !conn->proxies_valid)
++        if (conn && !conn->proxies_valid) {
+             ALOGE("buffer %p outlived its connection; wl_display_disconnect already freed its wl_buffer", this);
+-        else
+-            wl_buffer_destroy(wl_buffer);
++        } else {
++            std::scoped_lock lock(buffer_release_lock);
++            if (release_tracked && busy)
++                /* Still the compositor's: destroyed when it releases it */
++                wl_proxy_set_user_data(reinterpret_cast<struct wl_proxy *>(wl_buffer), nullptr);
++            else
++                wl_buffer_destroy(wl_buffer);
++        }
+     }
+     if (isShm && shm_data && shm_data != MAP_FAILED)
+         munmap(shm_data, size);
+@@ -885,6 +912,10 @@ BufferTransform hwc_transform_to_buffer_transform(uint32_t hwc_transform) {
+ 
+ void surface_context::attach_buffer(std::shared_ptr<buffer> buf) {
+     attached_buffer = std::move(buf);
++    if (attached_buffer && attached_buffer->release_tracked) {
++        std::scoped_lock lock(buffer_release_lock);
++        attached_buffer->busy = true;
++    }
+     wl_surface_attach(surface, attached_buffer ? attached_buffer->wl_buffer : nullptr, 0, 0);
+ }
+ 
+diff --git a/hwcomposer/wayland-hwc.h b/hwcomposer/wayland-hwc.h
+index ecae78a..c8966f2 100644
+--- a/hwcomposer/wayland-hwc.h
++++ b/hwcomposer/wayland-hwc.h
+@@ -157,9 +157,22 @@ struct buffer {
+     void *shm_data = nullptr;
+     int size = 0;
+ 
++    /* A GPU buffer is not destroyed while the compositor may still use it.
++     * With libhybris, the compositor's EGLImage then holds the native buffer's
++     * last reference, and Adreno's eglDestroyImage frees the buffer before it
++     * is done with it (a crash in libgsl.so, taking the compositor and the
++     * session down). release_tracked: the wl_buffer reports its release to
++     * buffer_release_handler; busy: attached since the last release. Under
++     * buffer_release_lock. */
++    bool release_tracked = false;
++    bool busy = false;
++
+     ~buffer();
+ };
+ 
++extern std::mutex buffer_release_lock;
++extern const struct wl_buffer_listener buffer_release_listener;
++
+ enum class BufferTransform : int32_t {
+     Normal = WL_OUTPUT_TRANSFORM_NORMAL,
+     Rot_90 = WL_OUTPUT_TRANSFORM_90,
+-- 
+2.53.0
+

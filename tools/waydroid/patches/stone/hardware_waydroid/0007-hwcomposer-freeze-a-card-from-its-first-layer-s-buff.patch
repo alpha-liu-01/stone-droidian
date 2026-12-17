@@ -1,0 +1,67 @@
+From 71377af696c5b5703028b05037d5cb6d2cfe0ee1 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 02:02:46 -0500
+Subject: [PATCH] hwcomposer: freeze a card from its first layer's buffer
+
+A card is frozen by attaching a snapshot to layers[0], sized like
+last_layer_buffer. That was the buffer of whichever layer of the task came
+last in the frame: with a popup menu or a dialog open, the popup's smaller
+buffer. The snapshot then sat under layers[0]'s viewport, which still
+cropped the full window, and a source rectangle outside the buffer is a
+protocol error: the compositor disconnected the hwcomposer and every
+Android window was gone (opening a new tab from Jelly's menu did it every
+time; phoc sometimes crashed while cleaning up).
+
+last_layer_buffer now comes from the task's first layer only, and the
+snapshot gets a viewport source of its own size.
+---
+ hwcomposer/hwcomposer.cpp  | 7 ++++++-
+ hwcomposer/wayland-hwc.cpp | 7 +++++++
+ 2 files changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/hwcomposer/hwcomposer.cpp b/hwcomposer/hwcomposer.cpp
+index 06db311..8636de6 100644
+--- a/hwcomposer/hwcomposer.cpp
++++ b/hwcomposer/hwcomposer.cpp
+@@ -653,6 +653,10 @@ int apply_hwc_layer_to_window(waydroid_hwc_composer_device_1 *pdev, hwc_layer_1
+         return -1;
+     }
+ 
++    /* The card freezes onto layers[0] (snapshot_inactive_app_window), so its
++     * source is the buffer of the task's first layer, not of whatever layer came
++     * last: with a popup menu or dialog open, that was the popup's smaller buffer */
++    const bool first_layer = window->lastLayer == 0;
+     auto &window_layer = window->get_next_layer();
+ 
+     if (apply_hwc_layer_to_surface_context(pdev, hwc_layer, hwc_layer_index, window_layer, buf) != 0) {
+@@ -681,7 +685,8 @@ int apply_hwc_layer_to_window(waydroid_hwc_composer_device_1 *pdev, hwc_layer_1
+         wp_presentation_feedback_add_listener(feedback,&feedback_listener, pdev);
+     }
+ 
+-    window->last_layer_buffer = buf;
++    if (first_layer)
++        window->last_layer_buffer = buf;
+ 
+     // Snapshot buffer should be detached by now, clean up
+     window->snapshot_buffer = nullptr;
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 9849c17..fb88c13 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -219,6 +219,13 @@ void snapshot_inactive_app_window(struct display *display, struct window *window
+           from_file ? "WMS snapshot" : "buffer readback");
+ 
+     wl_surface_attach(surface, window->snapshot_buffer->wl_buffer, 0, 0);
++    /* The viewport still crops what the live layer had: a source rectangle
++     * outside the snapshot is a protocol error, and the compositor disconnects
++     * us (every Android window gone). Show the whole snapshot instead. */
++    if (window->layers[0].viewport)
++        wp_viewport_set_source(window->layers[0].viewport, wl_fixed_from_int(0), wl_fixed_from_int(0),
++                               wl_fixed_from_int(window->snapshot_buffer->metadata.width),
++                               wl_fixed_from_int(window->snapshot_buffer->metadata.height));
+     wl_surface_damage(surface, 0, 0, INT32_MAX, INT32_MAX);
+     wl_surface_commit(surface);
+ 
+-- 
+2.53.0
+

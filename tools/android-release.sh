@@ -27,7 +27,7 @@ GIULIAC_UT=${GIULIAC_UT:-$(cd "$ROOT/.." && pwd)/giuliac-ut}
 REPO=${RELEASE_REPO:-alpha-liu-01/andromeda}
 TAG=${1:?usage: $0 TAG [--local]}
 LOCAL=${2:-}
-PACKAGES="python3-gbinder andromedafs andromeda andromeda-images andromeda-config-stone"
+PACKAGES="python3-gbinder andromedafs andromeda andromeda-images andromeda-config-stone libwlroots12a"
 
 OUT=$W/release/$TAG
 [ ! -e "$OUT" ] || { echo "$OUT exists already" >&2; exit 1; }
@@ -71,6 +71,11 @@ cp -r "$GIULIAC_UT/tools/waydroid/patches" "$S/build/giuliac-ut-patches"
 git -C "$GIULIAC_UT" rev-parse HEAD >"$S/build/giuliac-ut-revision"
 cp -r "$ROOT/rootfs/packages/andromeda-images-stone" "$S/packages/andromeda-images"
 cp -r "$ROOT/rootfs/packages/andromeda-config-stone" "$S/packages/andromeda-config-stone"
+# libwlroots12a: Droidian's wlroots (droidian/wlroots bbe45e2, branch feature/next/backport-0.18)
+# with stone-droidian's patches
+mkdir -p "$S/wlroots"
+cp "$ROOT"/rootfs/patches/wlroots/*.patch "$S/wlroots/"
+echo "https://github.com/droidian/wlroots bbe45e2 (feature/next/backport-0.18), then these patches with git am" >"$S/wlroots/BASE"
 # The scripts' default paths are the build computer's; they are overridable (STONE_BUILD,
 # WAYDROID_TREE, GIULIAC_UT), so the archive names a placeholder instead
 grep -rlZ -e /run/media/ -e /home/ "$S/build/tools-waydroid" "$S/packages" | xargs -0 -r sed -i -E 's#/run/media/[^/]+/[^/]+/#/path/to/#g; s#/home/[^/ ]+/#/path/to/#g'
@@ -87,6 +92,7 @@ tree-patches/     the commits applied on top, per project (directory name: the p
 build/            the build script and device profiles (tools-waydroid/build.sh; profile generic
                   for andromeda-images), the patch sets as files, giuliac-ut's revision
 packages/         how the .debs are put together from the built system.img and vendor.img
+wlroots/          libwlroots12a: the patches on Droidian's wlroots (BASE names the commit)
 
 The scripts' default paths read /path/to/...: set STONE_BUILD, WAYDROID_TREE and GIULIAC_UT.
 
@@ -109,6 +115,7 @@ Android apps on Droidian (Halium 14 tested), with Waydroid's Android 16 images (
 | python3-gbinder | $(ver python3-gbinder) | [alpha-liu-01/gbinder-python](https://github.com/alpha-liu-01/gbinder-python/tree/stone) |
 | andromeda-images | $(ver andromeda-images) | \`andromeda-images-source-$TAG.tar.gz\` |
 | andromeda-config-stone | $(ver andromeda-config-stone) | \`andromeda-images-source-$TAG.tar.gz\` (Xiaomi Redmi Note 12 5G, stone) |
+| libwlroots12a (optional) | $(ver libwlroots12a) | Droidian's wlroots with the patches in \`andromeda-images-source-$TAG.tar.gz\` |
 
 The images are \`userdebug\` builds signed with the public test keys. Checksums in \`SHA256SUMS\`.
 EOF

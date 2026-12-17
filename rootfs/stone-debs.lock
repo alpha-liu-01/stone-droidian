@@ -39,7 +39,7 @@ fpd-unlock 0.1+git20240729155427.0f12c8f.next.production+stone1 0d9fa0b6d26e362d
 mtp-server 8+git20240802124857.2b0f798.next.production+stone1 e688304aa1233e757647eb165baf8a5a1d92e82b7a71141c92e489779a5e9169 mtp-server_8+git20240802124857.2b0f798.next.production+stone1_arm64.deb
 libmtpserver1 8+git20240802124857.2b0f798.next.production+stone1 9b66da4a05bb4d183cbcdf6fae6b63c78f79fc6f0d5eb53df760cbc6e7996b09 libmtpserver1_8+git20240802124857.2b0f798.next.production+stone1_arm64.deb
 # display and graphics (rootfs/patches/wlroots, phoc, phosh, xwayland; rootfs/packages; roadmap-05 items 24, 26-28, 31, 32)
-libwlroots12a 0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone3 56ec5344371e96d78561daf0cbdd72bae6faa4ee21f35968e3d8576afa07fa9d libwlroots12a_0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone3_arm64.deb
+libwlroots12a 0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone5 1317f4c8b77bc31465ec623dad31f239a61bd035e9e5aeed22df923a9af2eeab libwlroots12a_0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone5_arm64.deb
 phoc 0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone2 9df6aa5bc061466359abd7067ab276b59c962de125d94121a47ac831e3fb1b27 phoc_0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone2_arm64.deb
 phosh 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 b1c52f95a4d6e236427223231dacba54e361d00c5d27f37bd2d8c420cf1ffa58 phosh_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_arm64.deb
 phosh-common 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 b6e3db1e00b804704c77b17ea444dc5c5700f7dcbb7900ced7e631cc6a948385 phosh-common_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_all.deb
@@ -51,8 +51,8 @@ mesa-vulkan-turnip-kgsl 26.3.1-1~stone3 82809edff33edb7bb95054f095743f54878f70cd
 # Android apps: Andromeda, Waydroid's Android 16 images built here, and stone's device files for them (rootfs/patches/andromeda, andromedafs; rootfs/packages/andromeda-images-stone, which builds the generic andromeda-images, and andromeda-config-stone; tools/waydroid; docs/android-apps.md, roadmap-05 item 30)
 andromeda 0~git20261212.a475293+stone15 0e6a7ef773de6cfa12f1498843678e7117c062756122d5a73f45afc5f2e56336 andromeda_0~git20261212.a475293+stone15_all.deb
 andromedafs 0~git20261206.c3312ad+stone3 e1c116306e6088f3a66e753f2d707448c5fb350c444cc900fb3315024a81b872 andromedafs_0~git20261206.c3312ad+stone3_arm64.deb
-andromeda-images 16.0+lineage23.2.20261217+stone14 53d3378d41eac7d83e435409aa4f39c16f7bd3ad596405d8884ba6d0a6a5930d andromeda-images_16.0+lineage23.2.20261217+stone14_arm64.deb
-andromeda-config-stone 2 269ef13eff1196bcd819811aefc42cfc6d4d17c3bb5209998d1b7e07def055ee andromeda-config-stone_2_arm64.deb
+andromeda-images 16.0+lineage23.2.20261217+stone16 31783f9f5c50ba9239b6d5202c727e47b4b0b751744288bbe475ca5a65c195b0 andromeda-images_16.0+lineage23.2.20261217+stone16_arm64.deb
+andromeda-config-stone 3 10f6e27f5fa39e145bf24b88e88c8a0a5271c5a8a03ab50b7419ee0f8abc2db4 andromeda-config-stone_3_arm64.deb
 python3-gbinder 1.3.1+stone2 e00f48342159374ea8bb56608a31c84fbc188d622b3ad7d7144e14866f5fdfe5 python3-gbinder_1.3.1+stone2_arm64.deb
 # Android apps, FuriLabs' tools around Andromeda: Settings' Android panel (Droidian's gnome-control-center with it), the quick setting, Android apps in GNOME Software (rootfs/patches/gnome-control-center, store-provider, gnome-software-plugin-android; rootfs/packages/phosh-android-quick-setting)
 gnome-control-center 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 fc90b5e24b11295a28a5ff83f14c63a21bc9ebe52727386dab5c807d92796672 gnome-control-center_48.2-1~git20250927161056.64a9027.101.updates+stone2_arm64.deb

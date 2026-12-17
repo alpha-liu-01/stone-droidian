@@ -37,6 +37,9 @@ install -d "$D/DEBIAN" "$O" "$D/usr/lib/andromeda/props.d" "$D/usr/share/doc/$PK
 cp -a "$HERE/overlay/." "$O/"
 install -D -m 644 "$LIB" "$O/vendor/lib/c2-compat/libstagefright_bufferqueue_helper.so"
 install -m 644 "$HERE/props.d/$DEVICE.prop" "$D/usr/lib/andromeda/props.d/"
+# The host's free-memory reserve stock Android keeps on this phone (Qualcomm's
+# post-boot script expects it; Halium never sets it), applied at once too
+install -D -m 644 "$HERE/sysctl.d/60-stone-extra-free-kbytes.conf" "$D/usr/lib/sysctl.d/60-stone-extra-free-kbytes.conf"
 cat >"$D/usr/share/doc/$PKG/copyright" <<'EOF'
 The init script, manifests and property file: stone-droidian (rootfs/packages/andromeda-config-stone),
 after giuliac-ut's and Waydroid's device tree switches.
@@ -58,7 +61,17 @@ Description: stone's hardware for Android apps (Andromeda)
  What Xiaomi's stone (Redmi Note 12 5G, Halium 14) lends Android in Andromeda's
  generic image: the camera provider, the IR emitter and the vibrator from the
  host, and Qualcomm's hardware video codecs run from the host's vendor partition.
+ Also the host's free-memory reserve (vm.extra_free_kbytes) that stock Android
+ keeps on this phone.
 EOF
+cat >"$D/DEBIAN/postinst" <<'EOF'
+#!/bin/sh
+set -e
+if [ "$1" = configure ]; then
+	sysctl -q -p /usr/lib/sysctl.d/60-stone-extra-free-kbytes.conf 2>/dev/null || true
+fi
+EOF
+chmod 755 "$D/DEBIAN/postinst"
 mkdir -p "$W/debs-stone"
 OUT="$W/debs-stone/${PKG}_${VERSION}_arm64.deb"
 dpkg-deb --root-owner-group -Zzstd -z9 --build "$D" "$OUT"

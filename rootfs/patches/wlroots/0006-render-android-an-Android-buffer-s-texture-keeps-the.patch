@@ -1,0 +1,78 @@
+From eebeec6f0f6327a808d40d532ad6eda91641551b Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 02:40:03 -0500
+Subject: [PATCH 6/7] render/android: an Android buffer's texture keeps the
+ buffer locked
+
+A surface unlocks its buffer as soon as the client buffer's texture is
+made, which releases it to the client; for an android_wlegl buffer the
+texture's EGLImage still uses the native buffer. Once the client destroyed
+the wl_buffer (Waydroid's hwcomposer evicts buffers idle for 240 frames,
+while a card in the background keeps showing one), the native buffer was
+freed under the live EGLImage, and destroying the texture later crashed
+Adreno's eglDestroyImage in libgsl.so (subsurface_handle_parent_commit ->
+client_buffer_destroy -> gles2_texture_destroy -> wlr_egl_destroy_image),
+and with it the compositor.
+
+The texture now holds a lock on its android_wlegl buffer and drops it only
+after destroying the image; with the previous commit, the native buffer's
+last reference goes after that. The client also gets wl_buffer.release
+only once the buffer is really no longer used.
+---
+ include/render/gles2.h    | 7 +++++++
+ render/android/renderer.c | 4 ++++
+ render/gles2/texture.c    | 5 +++++
+ 3 files changed, 16 insertions(+)
+
+diff --git a/include/render/gles2.h b/include/render/gles2.h
+index 11a5ad94..5b5fda05 100644
+--- a/include/render/gles2.h
++++ b/include/render/gles2.h
+@@ -141,6 +141,13 @@ struct wlr_gles2_texture {
+ 	// If imported from a wlr_buffer
+ 	struct wlr_buffer *buffer;
+ 	struct wlr_addon buffer_addon;
++
++	// The android_wlegl buffer an external texture's EGLImage was made from,
++	// locked until the image is destroyed (gles2_texture_destroy). Unlocked,
++	// it is released to the client right after the import and may be
++	// destroyed with the texture still in use; Adreno's eglDestroyImage then
++	// works on a freed native buffer (a crash in libgsl.so).
++	struct wlr_buffer *android_source;
+ };
+ 
+ struct wlr_gles2_render_pass {
+diff --git a/render/android/renderer.c b/render/android/renderer.c
+index ef5f277f..e6973aff 100644
+--- a/render/android/renderer.c
++++ b/render/android/renderer.c
+@@ -335,6 +335,10 @@ static struct wlr_texture *android_texture_from_buffer(struct wlr_renderer *wlr_
+ 
+ 	if (wlr_android_wlegl_buffer_is_instance(wlr_buffer)) {
+ 		texture = gles2_texture_from_wl_drm(wlr_renderer, ((struct wlr_android_wlegl_buffer *)wlr_buffer)->inner.resource);
++		if (texture != NULL) {
++			// Held until the texture's EGLImage is destroyed
++			gles2_get_texture(texture)->android_source = wlr_buffer_lock(wlr_buffer);
++		}
+ 	} else {
+ 		texture = renderer->wlr_gles_renderer->impl->texture_from_buffer(renderer->wlr_gles_renderer, wlr_buffer);
+ 	}
+diff --git a/render/gles2/texture.c b/render/gles2/texture.c
+index ca886234..6b5ca6e5 100644
+--- a/render/gles2/texture.c
++++ b/render/gles2/texture.c
+@@ -153,6 +153,11 @@ void gles2_texture_destroy(struct wlr_gles2_texture *texture) {
+ 
+ 	wlr_egl_restore_context(&prev_ctx);
+ 
++	// Only now, with the image gone, may the native buffer go
++	if (texture->android_source != NULL) {
++		wlr_buffer_unlock(texture->android_source);
++	}
++
+ 	free(texture);
+ }
+ 
+-- 
+2.53.0
+
