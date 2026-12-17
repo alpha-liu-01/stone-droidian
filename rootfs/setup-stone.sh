@@ -33,13 +33,22 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/systemd/user/stone-call-audio.service /etc/systemd/user/stone-bt-volume.service \
          /usr/lib/droid-vendor-overlay /usr/lib/droidian/device/phosh-notch /root/.ssh \
          /etc/udev/rules.d/61-stone-dynparts.rules \
-         /etc/apt/preferences.d/50-stone-next; do
+         /etc/apt/preferences.d/50-stone-next /etc/systemd/system/stone-ssh-hostkeys.service; do
     if [ -e "$p" ]; then chown -R root:root "$p"; fi
 done
-chmod 600 /etc/ssh/ssh_host_*_key
-chmod 644 /etc/ssh/ssh_host_*_key.pub
-chmod 700 /root/.ssh
-chmod 600 /root/.ssh/authorized_keys
+# A personal build (sh rootfs/build.sh) brings the host keys and the computer's
+# key in from the build drive; a release build (sh rootfs/build.sh release)
+# brings neither, and each phone makes its own host keys on its first boot
+# (stone-ssh-hostkeys.service).
+if [ -f /root/.ssh/authorized_keys ]; then
+    RELEASE=0
+    chmod 600 /etc/ssh/ssh_host_*_key
+    chmod 644 /etc/ssh/ssh_host_*_key.pub
+    chmod 700 /root/.ssh
+    chmod 600 /root/.ssh/authorized_keys
+else
+    RELEASE=1
+fi
 
 # 1. The Halium 14 image the phone runs under Ubuntu Touch (UBports CI
 #    halium-14.0 build 594; ro.build.display.id ends in "586 test-keys").
@@ -66,8 +75,10 @@ user=$(getent passwd 32011 | cut -d: -f1)
 [ -n "$user" ] || user=droidian
 home=$(getent passwd "$user" | cut -d: -f6)
 install -d -m 700 -o "$user" -g "$user" "$home/.ssh"
-install -m 600 -o "$user" -g "$user" /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"
-systemctl enable ssh.service
+if [ "$RELEASE" = 0 ]; then
+    install -m 600 -o "$user" -g "$user" /root/.ssh/authorized_keys "$home/.ssh/authorized_keys"
+fi
+systemctl enable ssh.service stone-ssh-hostkeys.service
 systemctl enable stone-usbnet.service
 systemctl enable stone-netd-stub.service
 systemctl enable stone-nr-mode.service
@@ -123,11 +134,24 @@ fi
 # come as exFAT (docs/roadmap-05-hardware.md item 18).
 apt-get install -y --no-install-recommends dosfstools exfatprogs
 
+# A release image must not carry anything every phone would then share:
+# - the host keys openssh-server's postinst made in the chroot;
+# - the machine ID (NetworkManager's DHCP and IPv6 identifiers, the journal's
+#   directory). An empty /etc/machine-id makes systemd write a new one on the
+#   first boot, without the "first boot" presets an "uninitialized" one would
+#   apply. D-Bus reads it through the usual link.
+if [ "$RELEASE" = 1 ]; then
+    rm -f /etc/ssh/ssh_host_*
+    : > /etc/machine-id
+    ln -sf /etc/machine-id /var/lib/dbus/machine-id
+    log "release build: no ssh keys and no machine ID in the image"
+fi
+
 # 4. Build record. (The root filesystem fixes are rootfs-fixes.sh, a
 #    separate action.)
 mkdir -p /usr/share/stone
 {
-    echo "built $(date -u +%Y-%m-%dT%H:%MZ)"
+    echo "built $(date -u +%Y-%m-%dT%H:%MZ)$( [ "$RELEASE" = 1 ] && echo ', release build')"
     cat /etc/os-release 2>/dev/null | grep -E '^(PRETTY_NAME|VERSION)='
     echo "Halium image sha256 $GSI_SHA"
     dpkg-query -W -f '${Package} ${Version}\n' 'adaptation-hybris-*' \

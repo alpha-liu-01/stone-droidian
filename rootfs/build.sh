@@ -2,6 +2,8 @@
 # Build the stone-droidian root filesystem image (docs/roadmap-01-rootfs.md).
 #
 #   sh rootfs/build.sh            upstream recipe + stone layer -> out/stone-droidian-rootfs.img
+#   sh rootfs/build.sh release    the same without any ssh keys, for publishing
+#                                 -> out/stone-droidian-rootfs-release.img
 #   sh rootfs/build.sh upstream   upstream's own api34 rootfs zip, unmodified
 #
 # Needs docker (the user in the docker group) and /dev/kvm. No root: debos runs
@@ -10,7 +12,8 @@
 #
 # STONE_BUILD   work directory (default /run/media/alpha/YMTC/stone-droidian-build)
 # STONE_GSI     Halium 14 android-rootfs.img (default: stone-ut's third_party copy)
-# SSH_PUBKEY    key authorised for root and droidian (default ~/.ssh/id_ed25519.pub)
+# SSH_PUBKEY    key authorised for root and droidian (default ~/.ssh/id_ed25519.pub;
+#               not used by a release build)
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -21,6 +24,7 @@ DROIDIAN_IMAGES_COMMIT=b1fe26b4da12227094a19b7665b63cfa5e7dd2c0
 API=34
 SRC=$W/src/droidian
 MODE=${1:-stone}
+case $MODE in stone|release|upstream) ;; *) echo "usage: $0 [release|upstream]" >&2; exit 2 ;; esac
 
 mkdir -p "$W/src" "$W/tmp" "$W/logs" "$W/secrets"
 
@@ -33,17 +37,7 @@ git -C "$SRC" submodule update -q --init --depth 1
 
 (cd "$SRC" && DROIDIAN_VERSION=next python3 -W ignore generate_device_recipe.py rootfs arm64 phosh phone $API)
 
-if [ "$MODE" = stone ]; then
-    # ssh keys: host keys made here once, so the phone's host key is known
-    # before its first boot. Kept on the build drive, never in git.
-    S=$W/secrets/overlay
-    mkdir -p "$S/etc/ssh" "$S/root/.ssh"
-    for t in ed25519 rsa; do
-        [ -f "$S/etc/ssh/ssh_host_${t}_key" ] || \
-            ssh-keygen -q -t $t -N '' -C "root@stone-droidian" -f "$S/etc/ssh/ssh_host_${t}_key"
-    done
-    cp "$PUBKEY" "$S/root/.ssh/authorized_keys"
-
+if [ "$MODE" != upstream ]; then
     rm -rf "$SRC/stone"
     mkdir -p "$SRC/stone/gsi" "$SRC/stone/debs"
     cp -r "$HERE/overlay" "$HERE/stone.yaml" "$HERE/setup-stone.sh" \
@@ -51,7 +45,24 @@ if [ "$MODE" = stone ]; then
     # The phone patches the container's libaudioclient.so at boot with the
     # same tool (overlay/usr/lib/stone/libaudioclient-overlay.sh).
     cp "$HERE/../tools/patch-libaudioclient.py" "$SRC/stone/overlay/usr/lib/stone/"
-    cp -r "$S" "$SRC/stone/secrets"
+    # Python caches from running overlay scripts on the computer stay out
+    find "$SRC/stone/overlay" -name __pycache__ -type d -prune -exec rm -r {} +
+    if [ "$MODE" = stone ]; then
+        # ssh keys: host keys made here once, so the phone's host key is known
+        # before its first boot. Kept on the build drive, never in git.
+        S=$W/secrets/overlay
+        mkdir -p "$S/etc/ssh" "$S/root/.ssh"
+        for t in ed25519 rsa; do
+            [ -f "$S/etc/ssh/ssh_host_${t}_key" ] || \
+                ssh-keygen -q -t $t -N '' -C "root@stone-droidian" -f "$S/etc/ssh/ssh_host_${t}_key"
+        done
+        cp "$PUBKEY" "$S/root/.ssh/authorized_keys"
+        cp -r "$S" "$SRC/stone/secrets"
+    else
+        # A release carries no keys: the phone makes its host keys on its
+        # first boot (stone-ssh-hostkeys.service), and no login key is set.
+        mkdir -p "$SRC/stone/secrets"
+    fi
     cp "$GSI" "$SRC/stone/gsi/android-rootfs.img"
     # api34 adaptation, lxc-android 1:40 and the gbinder group from `next`
     python3 -I "$HERE/fetch-debs.py" "$W/debs-next" "$HERE/next-debs.lock"
@@ -118,20 +129,38 @@ docker run --rm --name "stone-debos-$MODE" \
     -v "$SRC:/recipes" -w /recipes \
     godebos/debos:latest --cpus=16 --memory=16G --scratchsize=60G "$RECIPE" \
     > "$LOG" 2>&1
-if [ "$MODE" = stone ]; then
+if [ "$MODE" != upstream ]; then
+    IMG=stone-droidian-rootfs.img
+    [ "$MODE" = stone ] || IMG=stone-droidian-rootfs-release.img
     mkdir -p "$W/out"
-    mv "$SRC/out/stone-droidian-rootfs.img" "$W/out/"
+    mv "$SRC/out/stone-droidian-rootfs.img" "$W/out/$IMG"
     # Droidian's build-configuration.sh writes 01proxy and polish.yaml
     # removes it; make sure the cache address never ships.
-    if /usr/sbin/debugfs -R 'ls /etc/apt/apt.conf.d' "$W/out/stone-droidian-rootfs.img" 2>/dev/null \
+    if /usr/sbin/debugfs -R 'ls /etc/apt/apt.conf.d' "$W/out/$IMG" 2>/dev/null \
             | grep -q 01proxy; then
         echo "error: /etc/apt/apt.conf.d/01proxy left in the image" >&2
         exit 1
     fi
-    (cd "$W/out" && sha256sum stone-droidian-rootfs.img > stone-droidian-rootfs.img.sha256)
-    # The phone's host key, for tools/phone (ssh before the first boot).
-    echo "10.15.19.82 $(cut -d' ' -f1,2 "$S/etc/ssh/ssh_host_ed25519_key.pub")" > "$W/secrets/known_hosts"
-    cat "$W/out/stone-droidian-rootfs.img.sha256"
+    if [ "$MODE" = release ]; then
+        # Nothing personal: no ssh keys, no login key.
+        for d in /etc/ssh /root/.ssh /home/droidian/.ssh; do
+            if /usr/sbin/debugfs -R "ls $d" "$W/out/$IMG" 2>/dev/null \
+                    | grep -Eq 'ssh_host_|authorized_keys'; then
+                echo "error: ssh keys left in $d of the release image" >&2
+                exit 1
+            fi
+        done
+        if [ -n "$(/usr/sbin/debugfs -R 'cat /etc/machine-id' "$W/out/$IMG" 2>/dev/null)" ]; then
+            echo "error: the release image has a machine ID" >&2
+            exit 1
+        fi
+    fi
+    (cd "$W/out" && sha256sum "$IMG" > "$IMG.sha256")
+    if [ "$MODE" = stone ]; then
+        # The phone's host key, for tools/phone (ssh before the first boot).
+        echo "10.15.19.82 $(cut -d' ' -f1,2 "$S/etc/ssh/ssh_host_ed25519_key.pub")" > "$W/secrets/known_hosts"
+    fi
+    cat "$W/out/$IMG.sha256"
 else
     ls -1 "$SRC/out"
 fi

@@ -1,15 +1,84 @@
 # Droidian for the Redmi Note 12 5G (stone)
 
-Groundwork for running Droidian (Debian + Phosh on Halium) on the Redmi Note 12 5G, on the same Halium 14 base as the Ubuntu Touch port [stone-ut](../stone-ut).
+A port of [Droidian](https://droidian.org) (Debian 13 with the Phosh mobile shell, on Halium) to the Xiaomi Redmi Note 12 5G (device tree `stone`).
 
-Nothing here has booted yet. Start with [docs/feasibility.md](docs/feasibility.md). Each stage of its route has its own notes: [stage 1, the root filesystem image](docs/roadmap-01-rootfs.md); [stage 2, the boot image](docs/roadmap-02-boot.md).
+- **Android side:** Halium 14 (UBports' generic arm64 system image) runs in a container on the crDroid 14 vendor. This is the same base as the Ubuntu Touch port [stone-ut](https://github.com/alpha-liu-01/stone-ut).
+- **Kernel:** crDroid's 5.4 kernel for sm6375, plus the patches in `kernel/patches/` (kernel `#23`).
+- **Boot:** a small busybox initramfs. It mounts the `userdata` partition, which holds the Droidian root filesystem, and builds the layout Droidian expects. The root filesystem is Droidian's own Phosh phone image (101 snapshot, with the api34 packages from Droidian's `next`), plus this port's layer.
+- **Android apps:** [Andromeda](https://github.com/alpha-liu-01/andromeda), FuriLabs' Waydroid fork, with LineageOS 23.2 images. Android is off until you turn it on.
+
+This is a community port. It is not affiliated with Droidian, FuriLabs, UBports, Xiaomi or crDroid.
+
+## Status
+
+Tested on one `sunstone_cn` unit (Redmi Note 12 5G, China) in December 2026.
+
+**Works:**
+- **Display:** 120 Hz, with a quick-settings tile to switch between 60 and 120 Hz; GPU composition, touch, the display cutout; screenshots, also with Power + Volume Down.
+- **GPU for apps:** OpenGL ES; Vulkan 1.3 (Turnip); OpenGL 4.6 for X11 programs (Zink).
+- **Telephony:** calls and SMS (SIM slot 1), mobile data, VoLTE, MMS, 5G (NSA).
+- **Connectivity:** Wi-Fi and hotspot; Bluetooth, including audio and LE keyboards.
+- **Audio:** speaker, earpiece, 3.5 mm and USB headsets, in-call volume.
+- **Camera:** photos and video, with flash; the flashlight; hardware H.264 decoding for video players.
+- **Sensors:** rotation, ambient light, proximity, compass.
+- **Location:** GNSS.
+- **Fingerprint:** unlock with the sensor in the power key, also from a blank screen.
+- **USB:** MTP, and a USB network for ssh. Also microSD, the IR emitter, vibration.
+- **Power:** offline charging; the clock is kept across reboots. Standby with the screen off draws about 21–34 mA, around 6 days from a full battery.
+- **Android apps:** Andromeda with GPU graphics, the camera, sound, and app icons in Phosh. Apps install from GNOME Software (F-Droid repositories) or as APK files.
+
+**Known issues:**
+- Only SIM slot 1 is used: with both slots on, ModemManager got the empty one ([hardware log](docs/roadmap-05-hardware.md), items 2 and 25).
+- No deep sleep: the phone stays awake with the screen off, at the low standby current above.
+- Rarely, the compositor crashes inside the Adreno driver while Android is running, and the session restarts. The cause is unknown (item 16).
+- HEVC and VP9 videos are decoded in software.
+- The battery's time-left estimate jumps around.
+- The proximity sensor doesn't block the fingerprint sensor in a pocket. Five wrong touches lock it for 30 s.
+- Not checked: the second SIM, Bluetooth headsets other than the one tested, the recovery in the boot image.
+
+### Variants
+
+| Model | Codename | Status |
+|---|---|---|
+| Redmi Note 12 5G (China) | `sunstone_cn` | tested |
+| Redmi Note 12 5G (India, global) | `sunstone` | untested; stone-ut works on the Indian model. The global model's NFC is hidden by this port |
+| POCO X5 5G | `moonstone` | untested |
+
+The display, audio and camera settings were made on `sunstone_cn`. Reports from other models are welcome.
+
+## Install
+
+See [docs/install.md](docs/install.md). Installing erases the phone. It needs an unlocked bootloader and crDroid 14.0 v10.11. The images are on the [releases page](https://github.com/alpha-liu-01/stone-droidian/releases).
+
+## Build
+
+The build runs on an x86_64 Linux host without root. It needs Docker (the user in the `docker` group), `/dev/kvm`, and about 80 GB free in the work directory `STONE_BUILD` (set it: the default is the maintainer's build drive).
+
+```sh
+sh boot/build.sh              # boot images -> $STONE_BUILD/out/boot/
+sh rootfs/build.sh release    # root filesystem -> $STONE_BUILD/out/stone-droidian-rootfs-release.img
+bash tools/release.sh TAG     # compress, checksums, notes, a draft GitHub release
+```
+
+- **The root filesystem** (`rootfs/build.sh`) runs Droidian's own debos recipe (`droidian-images/droidian`, pinned commit) in the `godebos/debos` container, and adds this port's layer (`rootfs/stone.yaml`, `rootfs/setup-stone.sh`, `rootfs/overlay/`). It needs:
+  - the Halium 14 image (`STONE_GSI`), which stone-ut's `tools/fetch-inputs.sh` downloads and checks;
+  - the packages in `rootfs/next-debs.lock`, which the build fetches and checks;
+  - this port's builds of Droidian packages, in `$STONE_BUILD/debs-stone/`, checked against `rootfs/stone-debs.lock`. `rootfs/patches/README.md` gives each one's upstream commit and patches; `rootfs/packages/` holds the port's own packages.
+- **Release and personal builds.** Without `release`, the image is a personal build. It carries ssh host keys made once on the build machine, and `SSH_PUBKEY` as the login key, so `tools/phone` reaches the phone over USB from the first boot. A release image carries neither, and makes its own host keys and machine ID on the first boot.
+- **The boot image** (`boot/build.sh`) packs a kernel built from [the kernel fork](https://github.com/alpha-liu-01/android_kernel_xiaomi_sm6375) (tags `boot-<first 8 hex of the image's SHA256>`), `boot/init`, the vendor fixups and stone-ut's recovery ramdisk. It also builds the debug images (`trace`, `logs`, `disk`; [boot/README.md](boot/README.md)).
+- **The Android images** are built by `tools/waydroid/build.sh` and released with Andromeda; see [docs/android-support-packaging.md](docs/android-support-packaging.md).
+
+## Repository layout
 
 | Path | What |
 |---|---|
-| `docs/feasibility.md` | Whether Droidian can run with most features working, and the route |
-| `rootfs/` | Stage 1: builds the Droidian api34 root filesystem image (`sh rootfs/build.sh`; docker, `/dev/kvm`, no root; packages cached locally by `rootfs/apt-cache.sh`) |
-| `kernel/` | Kernel patches and config from stone-ut (kernel `#21`), unchanged |
-| `boot/` | Stage 2: the boot images, kernel `#21` with an init that builds Droidian's mount layout, plus debug images and an off-device test (`sh boot/build.sh`, `sh boot/test.sh`; [boot/README.md](boot/README.md)) |
-| `carryover/` | stone-ut root filesystem files that also apply to Droidian, with what each needs changed ([carryover/README.md](carryover/README.md)) |
-| `tools/` | `phone` (ssh over the USB gadget), `mkbootimg`, the ueventd-to-udev generator, the `libaudioclient` patcher, the MVNO APN helper |
-| `licenses/` | Licences of the copied files: GPL-3.0 (stone-ut's own files), GPL-2.0 (kernel patches) |
+| `rootfs/` | The root filesystem recipe and overlay, the package locks, patches to Droidian packages (`patches/`), the port's own packages (`packages/`) |
+| `boot/` | The initramfs (`init`), the vendor fixups, the debug images, an off-device test |
+| `kernel/` | Kernel patches (`0001`–`0015` from stone-ut, `0016` the battery's power-supply ABI), config, the ntsync module |
+| `tools/` | `phone` (ssh over USB), `phone-push`, `phone-apt`, `mkbootimg`, the release scripts, measurement and test scripts, `waydroid/` (the Android image build) |
+| `carryover/` | stone-ut files not adopted yet ([carryover/README.md](carryover/README.md)) |
+| `docs/` | The development log: [feasibility](docs/feasibility.md), [root filesystem](docs/roadmap-01-rootfs.md), [boot](docs/roadmap-02-boot.md), [flash](docs/roadmap-03-flash.md), [display](docs/roadmap-04-display.md), [hardware](docs/roadmap-05-hardware.md), [release](docs/roadmap-06-release.md); [Android apps](docs/android-apps.md) and [their packaging](docs/android-support-packaging.md); a [porting guide](docs/android-porting-guide.md) for Andromeda on other Halium devices |
+
+## Licence
+
+GPL-3.0 for this repository's own files, GPL-2.0 for the kernel patches; the texts are in `licenses/`. Copied and patched files keep their own licences.

@@ -1,0 +1,13 @@
+# stone: a release image carries no ssh host keys (rootfs/setup-stone.sh), so
+# each phone makes its own on its first boot. Does nothing once they exist.
+[Unit]
+Description=stone: make the ssh host keys on the first boot
+ConditionPathExists=!/etc/ssh/ssh_host_ed25519_key
+Before=ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ssh-keygen -A
+
+[Install]
+WantedBy=ssh.service
