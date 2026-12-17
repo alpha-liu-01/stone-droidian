@@ -1,0 +1,43 @@
+From 827b84edffb8926590583cacb56d4336fc23467c Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:43:44 -0500
+Subject: [PATCH] MinimalHome: application ID lol.alphaliu01.minimalhome
+
+The maintainer's own domain in place of io.github.alphaliu01.
+---
+ MinimalHome/AndroidManifest.xml                                 | 2 +-
+ .../{io/github => lol}/alphaliu01/minimalhome/HomeActivity.java | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+ rename MinimalHome/src/{io/github => lol}/alphaliu01/minimalhome/HomeActivity.java (93%)
+
+diff --git a/MinimalHome/AndroidManifest.xml b/MinimalHome/AndroidManifest.xml
+index d29a6cc..c5e28d3 100644
+--- a/MinimalHome/AndroidManifest.xml
++++ b/MinimalHome/AndroidManifest.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+-    package="io.github.alphaliu01.minimalhome">
++    package="lol.alphaliu01.minimalhome">
+ 
+     <application
+         android:allowBackup="false"
+diff --git a/MinimalHome/src/io/github/alphaliu01/minimalhome/HomeActivity.java b/MinimalHome/src/lol/alphaliu01/minimalhome/HomeActivity.java
+similarity index 93%
+rename from MinimalHome/src/io/github/alphaliu01/minimalhome/HomeActivity.java
+rename to MinimalHome/src/lol/alphaliu01/minimalhome/HomeActivity.java
+index bb4fdef..f0bc825 100644
+--- a/MinimalHome/src/io/github/alphaliu01/minimalhome/HomeActivity.java
++++ b/MinimalHome/src/lol/alphaliu01/minimalhome/HomeActivity.java
+@@ -5,7 +5,7 @@
+  * under Andromeda it is never on screen, since each app has a window of its own on the
+  * host's desktop.
+  */
+-package io.github.alphaliu01.minimalhome;
++package lol.alphaliu01.minimalhome;
+ 
+ import android.app.Activity;
+ import android.graphics.Color;
+-- 
+2.53.0
+

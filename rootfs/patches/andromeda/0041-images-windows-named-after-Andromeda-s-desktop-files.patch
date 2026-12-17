@@ -1,0 +1,32 @@
+From bda949a36421d8291ce05e2eee1242e8fae1f094 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:17:16 -0500
+Subject: [PATCH 41/42] images: windows named after Andromeda's desktop files
+
+Waydroid's hwcomposer gives a window the app_id waydroid.<package>, after
+Waydroid's desktop files, while Andromeda writes android.<package>.desktop:
+phosh found no desktop file and showed a question mark under every
+Android app's card. waydroid.app_id_prefix=android. tells the image's
+hwcomposer (stone's hardware_waydroid 0006) to use Andromeda's names.
+---
+ tools/helpers/images.py | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/tools/helpers/images.py b/tools/helpers/images.py
+index 38084ff..e8d6757 100644
+--- a/tools/helpers/images.py
++++ b/tools/helpers/images.py
+@@ -111,6 +111,10 @@ def make_prop(args, cfg, full_props_path):
+     props.append("waydroid.xdg_runtime_dir=" + tools.config.defaults["container_xdg_runtime_dir"])
+     props.append("waydroid.pulse_runtime_path=" + tools.config.defaults["container_pulse_runtime_path"])
+     props.append("waydroid.wayland_display=" + tools.config.defaults["container_wayland_display"])
++    # Andromeda names an app's desktop file android.<package>.desktop (user_manager), and the
++    # host's shell finds a window's icon by its app_id: Waydroid's hwcomposer uses this prefix
++    # (waydroid. otherwise, the name of Waydroid's own desktop files)
++    props.append("waydroid.app_id_prefix=android.")
+ 
+     add_prop("andromeda.host.user", "user_name")
+     add_prop("andromeda.host.uid", "user_id")
+-- 
+2.53.0
+

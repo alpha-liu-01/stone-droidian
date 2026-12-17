@@ -13,7 +13,7 @@
 #   - lineage-sdk: no DMA-BUF warning when ION is there
 #   - vendor/extra, device/waydroid/waydroid: build switches for the GNSS HAL and host HIDL HALs;
 #     propwatch (vendor/extra/propwatch), which Andromeda's statechange server waits on;
-#     MinimalHome (vendor/extra/MinimalHome) in place of Trebuchet
+#     MinimalHome (vendor/extra/MinimalHome, lol.alphaliu01.minimalhome) in place of Trebuchet
 #   - hardware/waydroid: hwcomposer fixes for phosh (no window for a task just removed;
 #     calibration without mapping a window; waydroid.blacklist_apps read again when it
 #     changes, so the home app gets no window)

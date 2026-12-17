@@ -126,6 +126,7 @@ The 38 Andromeda patches, the 3 andromedafs patches and the 24 image patches wer
   - calibration without mapping a window.
 - `base-patches-36`: the Android 13 host_hwbinder lookup (`libhidl`, `libhwbinder`, `hidl-gen`) ported to Android 16, so HIDL vendors get their camera, IR and allocator again.
 - `libgui`: the `epoll_pwait` fallback for kernels without `epoll_pwait2`.
+- hwcomposer: the window app_id prefix as a property (`waydroid.app_id_prefix`, default `waydroid.`), so that a host whose desktop files have another name (Andromeda's `android.`) gets app icons in its shell.
 
 **Andromeda (FuriLabs):**
 - *Security:* andromedafs exposed the whole home folder to Android, `~/.ssh` included. `hide_dotfiles` keeps hidden files and folders out.
@@ -139,10 +140,12 @@ The 38 Andromeda patches, the 3 andromedafs patches and the 24 image patches wer
 - *GNSS:* the GNSS HAL served from geoclue (giuliac-ut's bridge, adapted).
 - *A general problem to raise with them:* each time Android starts, its `ueventd` cold boot replays about 2,400 "add" uevents through the host's sysfs. The host's udev re-processes every device, and Halium's own `ueventd` re-applies its rules. On stone that reset `/dev/ttyHS0`'s owner, which broke Bluetooth until a ueventd rule was added. Any vendor that sets device permissions in init scripts rather than `ueventd.rc` will hit it. Skipping the cold boot breaks `apexd`, so the fix has to stop the replay from reaching the host.
 
-## Questions for the maintainer
+## Decisions (the maintainer, 2026-12-16)
 
-1. Where should the fork and the packages live: under your GitHub account, a new organisation, or offered to Droidian?
-2. The package names: keep `andromeda` (FuriLabs' name, which shows FuriLabs as the origin), or rename the fork?
-3. MinimalHome's application ID is `io.github.alphaliu01.minimalhome`. Keep it, or move it under the project's name?
-4. Where to host about 1 GB of images per release.
-5. Which Halium versions to promise. Only 14 is tested. Andromeda works out the Halium version from the vendor's VNDK or SDK level, so it is not limited to 14, but the image patches (the host HIDL lookup, the service manager protocols) have only run against a Halium 14 vendor.
+1. **Where it lives:** under the maintainer's GitHub account, for now.
+2. **Package names:** keep `andromeda` (FuriLabs' name; the fork says where it comes from).
+3. **MinimalHome's application ID:** `lol.alphaliu01.minimalhome` (was `io.github.alphaliu01.minimalhome`; `tools/waydroid/patches/stone/vendor_extra/0004-…`). Done: generic images +stone12, installed and locked.
+4. **Image hosting:** GitHub releases, for now. A release asset may be up to 2 GiB, so `system.img` (1.33 GB) fits; the `.deb` holds both images compressed.
+5. **Halium versions:** only Halium 14 is tested and promised.
+   - Lower versions (9 to 13) are what Droidian's archive has adaptations for (`adaptation-hybris-api28` to `api33`; `api34` only in the `next` snapshot). Andromeda works out the Halium version from the vendor's VNDK or SDK level, and the image's host HIDL lookup is aimed at HIDL-heavy vendors, which older ones are. Likely to work, but untested: the maintainer has no such device. A tester's report would settle it.
+   - Halium 15 and 16 (Android 15 and 16 vendors, the OnePlus Ace 5 for one) have no Droidian adaptation at all, so Droidian itself does not run there yet; Android in a container comes after that.

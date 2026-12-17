@@ -1,0 +1,35 @@
+From d4fbd9e822f155004e44fdcfa671583456032ec3 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 00:16:53 -0500
+Subject: [PATCH] hwcomposer: app_id prefix from waydroid.app_id_prefix
+
+A window's app_id was always waydroid.<package>, the name of Waydroid's
+desktop files, which is how the host's shell finds the window's icon.
+Andromeda names its desktop files android.<package>.desktop, so phosh
+found none and showed a question mark under every Android app's card.
+The prefix is now read from waydroid.app_id_prefix, waydroid. when unset.
+---
+ hwcomposer/wayland-hwc.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/hwcomposer/wayland-hwc.cpp b/hwcomposer/wayland-hwc.cpp
+index 0d4c9cd..9849c17 100644
+--- a/hwcomposer/wayland-hwc.cpp
++++ b/hwcomposer/wayland-hwc.cpp
+@@ -967,7 +967,12 @@ void window::set_app_id(std::string appID) {
+     if (xdg_toplevel) {
+         const std::string &wayland_app_id = [&](){
+             if (this->appID != "Waydroid") {
+-                return "waydroid." + this->appID;
++                // The host names an app's desktop file <prefix><package>.desktop and finds a
++                // window's icon by its app_id: waydroid. for Waydroid's, android. for Andromeda's,
++                // which says so in waydroid.app_id_prefix
++                char prefix[PROPERTY_VALUE_MAX];
++                property_get("waydroid.app_id_prefix", prefix, "waydroid.");
++                return prefix + this->appID;
+             } else {
+                 return this->appID;
+             }
+-- 
+2.53.0
+

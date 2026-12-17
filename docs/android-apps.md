@@ -369,7 +369,7 @@ Checked by starting `gnome-control-center andromeda` as the user: the panel load
 
 ### MinimalHome
 
-`vendor/extra` patch 0003, build switch `WAYDROID_MINIMAL_HOME=true`, images +stone5. Android's home is now `io.github.alphaliu01.minimalhome/.HomeActivity`: 14 MB PSS. Trebuchet (`Launcher3QuickStep`, 195 MB RSS) is no longer in the image.
+`vendor/extra` patch 0003, build switch `WAYDROID_MINIMAL_HOME=true`, images +stone5. Android's home is now `io.github.alphaliu01.minimalhome/.HomeActivity` (renamed `lol.alphaliu01.minimalhome` in images +stone12, `vendor_extra` patch 0004): 14 MB PSS. Trebuchet (`Launcher3QuickStep`, 195 MB RSS) is no longer in the image.
 
 **A black window that could not be closed (images +stone6).** The maintainer opened Android's Settings app from the panel and got a black window that swiping did not close.
 - **Cause:** Android showed its home screen, and the hwcomposer gave MinimalHome a window on phosh. Android never closes its home, so swiping did nothing.
@@ -509,6 +509,8 @@ Andromeda decides, in `tools/services/user_manager.py` (`makeDesktopFile`), when
 - A fixed list is hidden with `NoDisplay=true`: Files (`com.android.documentsui`), the Android keyboard, Settings, Google Play services and Play Store, the browser (Jelly), the camera (Aperture), Messaging, Phone, and FuriOS's launcher. Phosh has its own apps for these, and Settings' Android panel opens Android's Settings.
 - Files that already exist are left alone, so editing `NoDisplay` in one by hand sticks; uninstalled apps' files are removed.
 - FuriLabs' Android panel had no setting for this. gnome-control-center +stone2 (`rootfs/patches/gnome-control-center/0004-…`) adds one: in Settings → Android → Installed Apps, each app with a desktop file has a switch that sets its `NoDisplay`. Phosh's app grid follows at once. Seen on the phone: the switches matched Andromeda's defaults (Browser and Camera off), and turning Camera on wrote `NoDisplay=false`, kept the rest of the file, and put Android's Camera in the app grid next to the host's.
+- **Icons under the app cards (2026-12-17).** Phosh finds a window's icon through its app_id: a desktop file of that name first, then `StartupWMClass` and `Exec`, but only among the apps it shows. Waydroid's hwcomposer named Android windows `waydroid.<package>` (Waydroid's own desktop files), so every Android card showed a question mark; phosh logged "Could not find application for app-id 'waydroid.…'". The hwcomposer now takes the prefix from `waydroid.app_id_prefix` (images +stone13, `hardware_waydroid/0006`), and Andromeda +stone14 sets it to `android.`. That matches the desktop file exactly, so hidden apps get their icons too.
+- **No "Andromeda" folder by itself.** Phosh's folders (`org.gnome.desktop.app-folders`) hold a fixed list of desktop files, without category rules, in phosh 0.49 and in FuriLabs' 0.58 alike. FuriLabs' public code creates no folder; Andromeda's only grouping is `data/andromeda.menu` (an XDG menu, which phosh does not read). A folder made by hand in the app grid works as for any app.
 
 ## Hardware video decoding
 
