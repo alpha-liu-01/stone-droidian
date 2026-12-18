@@ -1,0 +1,127 @@
+From d10c0a769d48fc24a6a53d240c7e978f13dbf68c Mon Sep 17 00:00:00 2001
+From: Bardia Moshiri <bardia@furilabs.com>
+Date: Sat, 26 Sep 2026 11:58:40 -0400
+Subject: [PATCH 3/9] meson: wire up wayland nested
+
+Signed-off-by: Bardia Moshiri <bardia@furilabs.com>
+
+stone: from FuriLabs' mutter (f9aa3fa2e, on mutter 51), ported to 48.4
+by alpha-liu-01: the same option, define and sources, at 48's places.
+---
+ config.h.meson  |  3 +++
+ meson.build     |  3 +++
+ meson.options   |  6 ++++++
+ src/meson.build | 34 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 46 insertions(+)
+
+diff --git a/config.h.meson b/config.h.meson
+index 5db69a1..744a030 100644
+--- a/config.h.meson
++++ b/config.h.meson
+@@ -63,6 +63,9 @@
+ /* Define if you want to enable XWayland support */
+ #mesondefine HAVE_XWAYLAND
+ 
++/* Define if you want to enable Wayland nested support */
++#mesondefine HAVE_WAYLAND_NESTED
++
+ /* Define if you want to enable X11 backend support */
+ #mesondefine HAVE_X11
+ 
+diff --git a/meson.build b/meson.build
+index 8513f14..90b9bc5 100644
+--- a/meson.build
++++ b/meson.build
+@@ -135,6 +135,7 @@ libdisplay_info_dep = dependency('libdisplay-info', version: libdisplay_info_req
+ have_wayland = get_option('wayland')
+ have_x11 = get_option('x11')
+ have_xwayland = get_option('xwayland')
++have_wayland_nested = get_option('wayland_nested')
+ have_x11_client = have_x11 or have_xwayland
+ 
+ if have_xwayland and not have_wayland
+@@ -570,6 +571,7 @@ cdata.set('HAVE_GL', have_gl)
+ cdata.set('HAVE_GLES2', have_gles2)
+ cdata.set('HAVE_WAYLAND', have_wayland)
+ cdata.set('HAVE_XWAYLAND', have_xwayland)
++cdata.set('HAVE_WAYLAND_NESTED', have_wayland_nested)
+ cdata.set('HAVE_X11', have_x11)
+ cdata.set('HAVE_X11_CLIENT', have_x11_client)
+ cdata.set('HAVE_LOGIND', have_logind)
+@@ -759,6 +761,7 @@ summary('Wayland', have_wayland, section: 'Options')
+ summary('Wayland EGLStream', have_wayland_eglstream, section: 'Options')
+ summary('X11', have_x11, section: 'Options')
+ summary('XWayland', have_xwayland, section: 'Options')
++summary('Wayland nested', have_wayland_nested, section: 'Options')
+ summary('Native Backend', have_native_backend, section: 'Options')
+ summary('EGL Device', have_egl_device, section: 'Options')
+ summary('Remote desktop', have_remote_desktop, section: 'Options')
+diff --git a/meson.options b/meson.options
+index b47b972..75ef5f7 100644
+--- a/meson.options
++++ b/meson.options
+@@ -45,6 +45,12 @@ option('xwayland',
+   description: 'Enable Xwayland support'
+ )
+ 
++option('wayland_nested',
++  type: 'boolean',
++  value: true,
++  description: 'Enable Wayland nested support'
++)
++
+ option('x11',
+   type: 'boolean',
+   value: true,
+diff --git a/src/meson.build b/src/meson.build
+index b0c103b..e2de8b3 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -132,6 +132,7 @@ endif
+ if have_wayland
+   mutter_pkg_deps += [
+     wayland_server_dep,
++    wayland_client_dep,
+   ]
+ endif
+ 
+@@ -734,6 +735,39 @@ if have_wayland
+     'wayland/meta-window-wayland.h',
+   ]
+ 
++  if have_wayland_nested
++    mutter_sources += [
++      'backends/wayland-nested/meta-backend-wayland-nested.c',
++      'backends/wayland-nested/meta-backend-wayland-nested.h',
++      'backends/wayland-nested/meta-renderer-wayland-nested.c',
++      'backends/wayland-nested/meta-renderer-wayland-nested.h',
++      'backends/wayland-nested/meta-clutter-backend-wayland-nested.c',
++      'backends/wayland-nested/meta-clutter-backend-wayland-nested.h',
++      'backends/wayland-nested/meta-cursor-renderer-wayland-nested.c',
++      'backends/wayland-nested/meta-cursor-renderer-wayland-nested.h',
++      'backends/wayland-nested/meta-sprite-wayland-nested.c',
++      'backends/wayland-nested/meta-sprite-wayland-nested.h',
++      'backends/wayland-nested/meta-seat-wayland-nested.c',
++      'backends/wayland-nested/meta-seat-wayland-nested.h',
++      'backends/wayland-nested/meta-stage-wayland-nested.c',
++      'backends/wayland-nested/meta-stage-wayland-nested.h',
++      'backends/wayland-nested/meta-barrier-wayland-nested.c',
++      'backends/wayland-nested/meta-barrier-wayland-nested.h',
++      'backends/wayland-nested/meta-monitor-manager-wayland-nested.c',
++      'backends/wayland-nested/meta-monitor-manager-wayland-nested.h',
++      'backends/wayland-nested/meta-gpu-wayland-nested.c',
++      'backends/wayland-nested/meta-gpu-wayland-nested.h',
++      'backends/wayland-nested/meta-virtual-input-device-wayland-nested.c',
++      'backends/wayland-nested/meta-virtual-input-device-wayland-nested.h',
++      'backends/wayland-nested/meta-keymap-wayland-nested.c',
++      'backends/wayland-nested/meta-keymap-wayland-nested.h',
++      'backends/wayland-nested/meta-input-device-wayland-nested.c',
++      'backends/wayland-nested/meta-input-device-wayland-nested.h',
++      'backends/wayland-nested/meta-input-settings-wayland-nested.c',
++      'backends/wayland-nested/meta-input-settings-wayland-nested.h',
++    ]
++  endif
++
+   if have_xwayland
+     mutter_sources += [
+       'wayland/meta-wayland-x11-interop.c',

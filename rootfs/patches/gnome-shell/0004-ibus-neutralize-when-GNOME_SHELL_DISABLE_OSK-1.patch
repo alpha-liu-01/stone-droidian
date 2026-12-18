@@ -1,0 +1,50 @@
+From 321bad80ad01aa669b157af5c7b1d0438eb80b0c Mon Sep 17 00:00:00 2001
+From: Bardia Moshiri <bardia@furilabs.com>
+Date: Mon, 30 Mar 2026 23:51:35 +0200
+Subject: [PATCH 4/7] ibus: neutralize when GNOME_SHELL_DISABLE_OSK=1
+
+Signed-off-by: Bardia Moshiri <bardia@furilabs.com>
+---
+ js/ui/ibusCandidatePopup.js | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/js/ui/ibusCandidatePopup.js b/js/ui/ibusCandidatePopup.js
+index 0bb4e47..8e2f0bf 100644
+--- a/js/ui/ibusCandidatePopup.js
++++ b/js/ui/ibusCandidatePopup.js
+@@ -1,5 +1,6 @@
+ import Clutter from 'gi://Clutter';
+ import GObject from 'gi://GObject';
++import GLib from 'gi://GLib';
+ import IBus from 'gi://IBus';
+ import Mtk from 'gi://Mtk';
+ import St from 'gi://St';
+@@ -8,6 +9,7 @@ import * as BoxPointer from './boxpointer.js';
+ import * as Main from './main.js';
+ 
+ const MAX_CANDIDATES_PER_PAGE = 16;
++const DISABLE_IBUS_CANDIDATE_POPUP = GLib.getenv('GNOME_SHELL_DISABLE_OSK') === '1';
+ 
+ const DEFAULT_INDEX_LABELS = [
+     '1', '2', '3', '4', '5', '6', '7', '8', '9', '0',
+@@ -148,6 +150,10 @@ export const CandidatePopup = GObject.registerClass(
+ class IbusCandidatePopup extends BoxPointer.BoxPointer {
+     _init() {
+         super._init(St.Side.TOP);
++
++        if (DISABLE_IBUS_CANDIDATE_POPUP)
++            return;
++
+         this.visible = false;
+         this.style_class = 'candidate-popup-boxpointer';
+ 
+@@ -199,6 +205,9 @@ class IbusCandidatePopup extends BoxPointer.BoxPointer {
+     }
+ 
+     setPanelService(panelService) {
++        if (DISABLE_IBUS_CANDIDATE_POPUP)
++            return;
++
+         this._panelService = panelService;
+         if (!panelService)
+             return;

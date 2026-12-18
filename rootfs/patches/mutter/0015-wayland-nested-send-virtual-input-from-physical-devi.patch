@@ -1,0 +1,161 @@
+From 4cd00d8586d2d53db8496e24df602ce06174837f Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 19:42:25 -0500
+Subject: [PATCH] wayland-nested: send virtual input from physical devices
+
+Mutter 48's Wayland seat passes an input event on to Wayland clients only
+when the event's source device is in CLUTTER_INPUT_MODE_PHYSICAL
+(event_from_supported_hardware_device()). The nested seat's pointer and
+keyboard were created without a device mode, so they were floating, and the
+virtual input devices (the virtual keyboard and pointer protocols) sent
+every event from them. GNOME Shell's own actors got the events through
+Clutter, so the overview's search took typing, but Wayland clients got no
+wl_pointer or wl_keyboard.key event at all: the keyboard entered their
+surfaces, and nothing followed. FuriLabs' backend was written for mutter
+51, whose devices have no modes.
+
+Give the seat the pairs that mutter 48 expects, as the native backend has:
+a logical pointer and keyboard, which clutter_seat_get_pointer() and
+_get_keyboard() return and which each event carries as its device, and a
+physical pointer and keyboard, which the seat lists (MetaWaylandSeat takes
+its capabilities from them) and which the virtual input devices send their
+events from.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../meta-input-device-wayland-nested.c        |  5 ++-
+ .../meta-input-device-wayland-nested.h        |  3 +-
+ .../wayland-nested/meta-seat-wayland-nested.c | 38 +++++++++++++++----
+ 3 files changed, 36 insertions(+), 10 deletions(-)
+
+diff --git a/src/backends/wayland-nested/meta-input-device-wayland-nested.c b/src/backends/wayland-nested/meta-input-device-wayland-nested.c
+index e2e8014..04e3499 100644
+--- a/src/backends/wayland-nested/meta-input-device-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-input-device-wayland-nested.c
+@@ -87,7 +87,8 @@ device_type_to_capabilities (ClutterInputDeviceType device_type)
+ 
+ ClutterInputDevice *
+ meta_input_device_wayland_nested_new (ClutterSeat            *seat,
+-                                      ClutterInputDeviceType  device_type)
++                                      ClutterInputDeviceType  device_type,
++                                      ClutterInputMode        device_mode)
+ {
+   MetaBackend *backend = NULL;
+   MetaInputDeviceWaylandNested *self;
+@@ -107,6 +108,7 @@ meta_input_device_wayland_nested_new (ClutterSeat            *seat,
+                          "seat", seat,
+                          "backend", backend,
+                          "device-type", device_type,
++                         "device-mode", device_mode,
+                          "name", name,
+                          "capabilities", caps,
+                          NULL);
+@@ -114,6 +116,7 @@ meta_input_device_wayland_nested_new (ClutterSeat            *seat,
+     self = g_object_new (META_TYPE_INPUT_DEVICE_WAYLAND_NESTED,
+                          "seat", seat,
+                          "device-type", device_type,
++                         "device-mode", device_mode,
+                          "name", name,
+                          "capabilities", caps,
+                          NULL);
+diff --git a/src/backends/wayland-nested/meta-input-device-wayland-nested.h b/src/backends/wayland-nested/meta-input-device-wayland-nested.h
+index 14ca08d..e4e0dc2 100644
+--- a/src/backends/wayland-nested/meta-input-device-wayland-nested.h
++++ b/src/backends/wayland-nested/meta-input-device-wayland-nested.h
+@@ -31,6 +31,7 @@ G_DECLARE_FINAL_TYPE (MetaInputDeviceWaylandNested,
+                       MetaInputDevice)
+ 
+ ClutterInputDevice * meta_input_device_wayland_nested_new (ClutterSeat            *seat,
+-                                                           ClutterInputDeviceType  device_type);
++                                                           ClutterInputDeviceType  device_type,
++                                                           ClutterInputMode        device_mode);
+ 
+ G_END_DECLS
+diff --git a/src/backends/wayland-nested/meta-seat-wayland-nested.c b/src/backends/wayland-nested/meta-seat-wayland-nested.c
+index b0cf9e2..7b09e69 100644
+--- a/src/backends/wayland-nested/meta-seat-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-seat-wayland-nested.c
+@@ -43,8 +43,14 @@ struct _MetaSeatWaylandNested
+ 
+   MetaBackend *backend;
+ 
++  /* The logical pointer and keyboard (clutter_seat_get_pointer() and
++   * _get_keyboard(), each event's device), and the physical ones the
++   * virtual input devices send their events from: mutter 48's Wayland seat
++   * passes on only events whose source device is physical. */
+   ClutterInputDevice *pointer_device;
+   ClutterInputDevice *keyboard_device;
++  ClutterInputDevice *physical_pointer;
++  ClutterInputDevice *physical_keyboard;
+ 
+   GList *devices;
+ 
+@@ -298,6 +304,8 @@ meta_seat_wayland_nested_dispose (GObject *object)
+ 
+   g_clear_object (&self->pointer_device);
+   g_clear_object (&self->keyboard_device);
++  g_clear_object (&self->physical_pointer);
++  g_clear_object (&self->physical_keyboard);
+ 
+   g_list_free_full (self->devices, g_object_unref);
+   self->devices = NULL;
+@@ -324,15 +332,27 @@ meta_seat_wayland_nested_constructed (GObject *object)
+   G_OBJECT_CLASS (meta_seat_wayland_nested_parent_class)->constructed (object);
+ 
+   self->pointer_device = meta_input_device_wayland_nested_new (CLUTTER_SEAT (self),
+-                                                               CLUTTER_POINTER_DEVICE);
++                                                               CLUTTER_POINTER_DEVICE,
++                                                               CLUTTER_INPUT_MODE_LOGICAL);
+ 
+   self->keyboard_device = meta_input_device_wayland_nested_new (CLUTTER_SEAT (self),
+-                                                                CLUTTER_KEYBOARD_DEVICE);
++                                                                CLUTTER_KEYBOARD_DEVICE,
++                                                                CLUTTER_INPUT_MODE_LOGICAL);
+ 
+-  if (self->pointer_device)
+-    self->devices = g_list_append (self->devices, g_object_ref (self->pointer_device));
+-  if (self->keyboard_device)
+-    self->devices = g_list_append (self->devices, g_object_ref (self->keyboard_device));
++  self->physical_pointer = meta_input_device_wayland_nested_new (CLUTTER_SEAT (self),
++                                                                 CLUTTER_POINTER_DEVICE,
++                                                                 CLUTTER_INPUT_MODE_PHYSICAL);
++
++  self->physical_keyboard = meta_input_device_wayland_nested_new (CLUTTER_SEAT (self),
++                                                                  CLUTTER_KEYBOARD_DEVICE,
++                                                                  CLUTTER_INPUT_MODE_PHYSICAL);
++
++  /* The seat's devices are the physical ones, as on the native backend;
++   * MetaWaylandSeat takes its capabilities from them. */
++  if (self->physical_pointer)
++    self->devices = g_list_append (self->devices, g_object_ref (self->physical_pointer));
++  if (self->physical_keyboard)
++    self->devices = g_list_append (self->devices, g_object_ref (self->physical_keyboard));
+ 
+   if (!self->keymap)
+     self->keymap = g_object_new (META_TYPE_KEYMAP_WAYLAND_NESTED, NULL);
+@@ -379,6 +399,8 @@ meta_seat_wayland_nested_init (MetaSeatWaylandNested *self)
+   self->backend = NULL;
+   self->pointer_device = NULL;
+   self->keyboard_device = NULL;
++  self->physical_pointer = NULL;
++  self->physical_keyboard = NULL;
+   self->devices = NULL;
+   self->keymap = NULL;
+   self->layout_index = 0;
+@@ -404,14 +426,14 @@ ClutterInputDevice *
+ meta_seat_wayland_nested_peek_pointer (MetaSeatWaylandNested *self)
+ {
+   g_return_val_if_fail (META_IS_SEAT_WAYLAND_NESTED (self), NULL);
+-  return self->pointer_device;
++  return self->physical_pointer;
+ }
+ 
+ ClutterInputDevice *
+ meta_seat_wayland_nested_peek_keyboard (MetaSeatWaylandNested *self)
+ {
+   g_return_val_if_fail (META_IS_SEAT_WAYLAND_NESTED (self), NULL);
+-  return self->keyboard_device;
++  return self->physical_keyboard;
+ }
+ 
+ void

@@ -1,0 +1,36 @@
+From 6abe90739ef2f417c545240e2262beb16fc7b46b Mon Sep 17 00:00:00 2001
+From: Bardia Moshiri <bardia@furilabs.com>
+Date: Tue, 10 Feb 2026 13:44:26 -0500
+Subject: [PATCH 3/7] js: neutralize osk when GNOME_SHELL_DISABLE_OSK=1
+
+Signed-off-by: Bardia Moshiri <bardia@furilabs.com>
+---
+ js/ui/main.js | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/js/ui/main.js b/js/ui/main.js
+index 76b917f..9971f51 100644
+--- a/js/ui/main.js
++++ b/js/ui/main.js
+@@ -207,7 +207,8 @@ async function _initializeUI() {
+ 
+     reloadThemeResource();
+     _loadIcons();
+-    _loadOskLayouts();
++    if (GLib.getenv('GNOME_SHELL_DISABLE_OSK') !== '1')
++        _loadOskLayouts();
+     _loadDefaultStylesheet();
+     _loadWorkspacesAdjustment();
+ 
+@@ -244,7 +245,10 @@ async function _initializeUI() {
+ 
+     messageTray = new MessageTray.MessageTray();
+     panel = new Panel.Panel();
+-    keyboard = new Keyboard.KeyboardManager();
++    if (GLib.getenv('GNOME_SHELL_DISABLE_OSK') === '1')
++        keyboard = null;
++    else
++        keyboard = new Keyboard.KeyboardManager();
+     notificationDaemon = new NotificationDaemon.NotificationDaemon();
+     windowAttentionHandler = new WindowAttentionHandler.WindowAttentionHandler();
+     componentManager = new Components.ComponentManager();

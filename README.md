@@ -26,6 +26,7 @@ Tested on one `sunstone_cn` unit (Redmi Note 12 5G, China) in December 2026.
 - **USB:** MTP, and a USB network for ssh. Also microSD, the IR emitter, vibration.
 - **Power:** offline charging; the clock is kept across reboots. Standby with the screen off draws about 21–34 mA, around 6 days from a full battery.
 - **Android apps:** Andromeda with GPU graphics, the camera, sound, and app icons in Phosh. Apps install from GNOME Software (F-Droid repositories) or as APK files.
+- **External desktop (in testing):** GNOME Shell beside Phosh, streamed to a PC over USB with the PC's keyboard and mouse, at up to 120 frames a second; a quick-settings tile starts it ([desktop convergence](docs/desktop-convergence.md)).
 
 **Known issues:**
 - Only SIM slot 1 is used: with both slots on, ModemManager got the empty one ([hardware log](docs/roadmap-05-hardware.md), items 2 and 25).
@@ -78,7 +79,7 @@ bash tools/release.sh TAG     # compress, checksums, notes, a draft GitHub relea
 | `kernel/` | Kernel patches (`0001`–`0015` from stone-ut, `0016` the battery's power-supply ABI), config, the ntsync module |
 | `tools/` | `phone` (ssh over USB), `phone-push`, `phone-apt`, `mkbootimg`, the release scripts, measurement and test scripts, `waydroid/` (the Android image build) |
 | `carryover/` | stone-ut files not adopted yet ([carryover/README.md](carryover/README.md)) |
-| `docs/` | The development log: [feasibility](docs/feasibility.md), [root filesystem](docs/roadmap-01-rootfs.md), [boot](docs/roadmap-02-boot.md), [flash](docs/roadmap-03-flash.md), [display](docs/roadmap-04-display.md), [hardware](docs/roadmap-05-hardware.md), [release](docs/roadmap-06-release.md); [Android apps](docs/android-apps.md) and [their packaging](docs/android-support-packaging.md); a [porting guide](docs/android-porting-guide.md) for Andromeda on other Halium devices |
+| `docs/` | The development log: [feasibility](docs/feasibility.md), [root filesystem](docs/roadmap-01-rootfs.md), [boot](docs/roadmap-02-boot.md), [flash](docs/roadmap-03-flash.md), [display](docs/roadmap-04-display.md), [hardware](docs/roadmap-05-hardware.md), [release](docs/roadmap-06-release.md); [Android apps](docs/android-apps.md) and [their packaging](docs/android-support-packaging.md); a [porting guide](docs/android-porting-guide.md) for Andromeda on other Halium devices; [desktop convergence](docs/desktop-convergence.md) (investigation) |
 
 ## Licence
 

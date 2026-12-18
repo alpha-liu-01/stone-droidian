@@ -1,0 +1,2352 @@
+From 4829234fe74733d80eca7ba7658e3aa6c31b856b Mon Sep 17 00:00:00 2001
+From: Bardia Moshiri <bardia@furilabs.com>
+Date: Thu, 19 Feb 2026 14:11:59 -0500
+Subject: [PATCH 5/9] backend: Implement native buffer backend for furios
+ screencast
+
+Introduce a native buffer backend to export compositor frames directly
+from the GPU without CPU readback/copies.
+
+The backend allocates a gralloc-backed EGLClientBuffer using
+eglHybrisCreateNativeBuffer and serializes it with
+eglHybrisSerializeNativeBuffer for transport. An EGLImage is then created
+via eglCreateImageKHR and bound to a GL texture using
+glEGLImageTargetTexture2DOES, allowing the compositor to blit its output
+into the buffer using Cogl entirely on the GPU.
+
+Android NativeBuffer objects encapsulate multiple file descriptors,
+including a dma-buf provided by modern ION-backed gralloc. This dma-buf
+can be passed to clients over D-Bus and imported into DRM using
+drmPrimeFDToHandle. A framebuffer is created with
+drmModeAddFB2WithModifiers using DRM_FORMAT_MOD_LINEAR, followed by a
+CRTC page flip for direct scanout.
+
+The NativeBuffer container is as follows
+fd 4 -> anon_inode:gralloc_extra
+fd 5 -> /dmabuf:Gralloc
+fd 6 -> /dev/ashmem6ce29d08-8583-47d6-923a-0e38d444dc4e
+
+The native buffer backend also implements optional native fence
+synchronization.
+
+Previously, glFinish was used after rendering each frame. This made sure
+that all previously submitted GL work had completed before the frame was
+published, making sure consumers would always get good frames out of the
+compositor without doing any work themselves. However, it also blocked the
+compositor and could cause consumers to miss vblank under heavier loads.
+
+Clients can now request fence support by passing:
+
+  use-fences (b) = true
+
+when creating a stream. When fences are enabled, the compositor uses
+glFlush instead of glFinish so rendering work is submitted to the GPU
+without waiting for completion.
+
+Because the compositor no longer waits for rendering to finish, the
+native buffer backend exports the synchronization fence alongside the
+frame using the FrameReadyWithFence signal instead of FrameReady.
+
+FrameReadyWithFence includes an additional:
+
+  fence_fd (h)
+
+argument. Consumers can extract this file descriptor and pass it to
+DRM/KMS through the plane's IN_FENCE_FD property during an atomic commit.
+KMS will then wait for rendering to complete before scanning out the
+framebuffer.
+
+Signed-off-by: Bardia Moshiri <bardia@furilabs.com>
+
+stone: from FuriLabs' mutter (b4c20337d, on mutter 51); the build
+changes ported to 48.4's places by alpha-liu-01.
+---
+ .../io.furios.Mutter.ScreenCast.xml           |   18 +
+ ...ios-screen-cast-stream-src-native-buffer.c | 1434 +++++++++++++++++
+ ...ios-screen-cast-stream-src-native-buffer.h |   68 +
+ src/backends/meta-furios-screen-cast-stream.c |  522 +++++-
+ src/meson.build                               |   27 +
+ 5 files changed, 2007 insertions(+), 62 deletions(-)
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-src-native-buffer.c
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-src-native-buffer.h
+
+diff --git a/data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml b/data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml
+index 4c43ef4..bd34d74 100644
+--- a/data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml
++++ b/data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml
+@@ -16,6 +16,14 @@
+     <method name="Stop"/>
+     <signal name="Closed"/>
+ 
++    <!--
++      CreateStream properties:
++        backend     (s)
++        width       (u)
++        height      (u)
++        fps         (d/u)
++        use-fences  (b)
++    -->
+     <method name="CreateStream">
+       <arg name="properties" type="a{sv}" direction="in"/>
+       <arg name="stream_path" type="o" direction="out"/>
+@@ -35,6 +43,10 @@
+       <arg name="info" type="a{sv}" direction="out"/>
+     </method>
+ 
++    <method name="GetNativeBufferHandle">
++      <arg name="info" type="a{sv}" direction="out"/>
++    </method>
++
+     <method name="RequestFrame"/>
+ 
+     <signal name="FrameReady">
+@@ -48,6 +60,12 @@
+       <arg name="damage" type="a(iiii)" direction="out"/>
+     </signal>
+ 
++    <signal name="FrameReadyWithFence">
++      <arg name="seq" type="u" direction="out"/>
++      <arg name="slot" type="u" direction="out"/>
++      <arg name="fence_fd" type="h" direction="out"/>
++    </signal>
++
+     <method name="Stop"/>
+   </interface>
+ 
+diff --git a/src/backends/meta-furios-screen-cast-stream-src-native-buffer.c b/src/backends/meta-furios-screen-cast-stream-src-native-buffer.c
+new file mode 100644
+index 0000000..c517fba
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-src-native-buffer.c
+@@ -0,0 +1,1434 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "config.h"
++
++#include "backends/meta-furios-screen-cast-stream-src-native-buffer.h"
++
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <GLES2/gl2.h>
++#include <GLES2/gl2ext.h>
++
++#include <hybris/eglplatformcommon/hybris_nativebufferext.h>
++#include <hardware/gralloc.h>
++
++#include "backends/meta-stage-private.h"
++#include "backends/meta-backend-private.h"
++
++enum
++{
++  SIGNAL_FRAME_PUBLISHED,
++  N_SIGNALS
++};
++
++static guint signals[N_SIGNALS] = { 0 };
++
++struct _MetaFuriosScreenCastStreamSrcNativeBuffer
++{
++  GObject parent_instance;
++
++  MetaBackend *backend;
++
++  guint width;
++  guint height;
++  float fps;
++
++  guint n_slots;
++
++  EGLint usage;
++  EGLint hal_format;
++  EGLint stride_pixels;
++
++  EGLClientBuffer *buffers;
++
++  int *slot_num_ints;
++  int *slot_num_fds;
++  int **slot_ints;
++  int **slot_fds;
++
++  guint seq;
++  guint last_published_slot;
++
++  guint cur_slot;
++  gboolean slots_initialized;
++
++  MtkRegion **slot_damage;
++
++  MetaStageWatch *paint_watch;
++  gboolean watch_ready;
++
++  GObject *watch_self_ref;
++
++  guint stage_kick_idle_id;
++
++  guint pending_requests;
++
++  gboolean use_fences;
++
++  EGLDisplay egl_display;
++  gboolean egl_gl_ready;
++  gboolean egl_fence_ready;
++
++  PFNEGLCREATEIMAGEKHRPROC eglCreateImageKHR;
++  PFNEGLDESTROYIMAGEKHRPROC eglDestroyImageKHR;
++  PFNGLEGLIMAGETARGETTEXTURE2DOESPROC glEGLImageTargetTexture2DOES;
++
++  PFNEGLCREATESYNCKHRPROC eglCreateSyncKHR;
++  PFNEGLDESTROYSYNCKHRPROC eglDestroySyncKHR;
++  PFNEGLDUPNATIVEFENCEFDANDROIDPROC eglDupNativeFenceFDANDROID;
++
++  EGLImageKHR *slot_images;
++  GLuint *slot_textures;
++  GLuint *slot_fbos;
++
++  CoglContext *cogl_context;
++  CoglTexture **slot_cogl_textures;
++  CoglOffscreen **slot_cogl_offscreens;
++  CoglFramebuffer **slot_cogl_fbs;
++  CoglPixelFormat *slot_cogl_formats;
++
++  PFNEGLHYBRISCREATENATIVEBUFFERPROC eglHybrisCreateNativeBuffer;
++  PFNEGLHYBRISRELEASENATIVEBUFFERPROC eglHybrisReleaseNativeBuffer;
++  PFNEGLHYBRISGETNATIVEBUFFERINFOPROC eglHybrisGetNativeBufferInfo;
++  PFNEGLHYBRISSERIALIZENATIVEBUFFERPROC eglHybrisSerializeNativeBuffer;
++};
++
++G_DEFINE_TYPE (MetaFuriosScreenCastStreamSrcNativeBuffer,
++               meta_furios_screen_cast_stream_src_native_buffer,
++               G_TYPE_OBJECT)
++
++static void
++ensure_cogl_context (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  ClutterBackend *clutter_backend;
++
++  if (self->cogl_context || !self->backend)
++    return;
++
++  clutter_backend = meta_backend_get_clutter_backend (self->backend);
++  if (!clutter_backend)
++    return;
++
++  self->cogl_context = clutter_backend_get_cogl_context (clutter_backend);
++}
++
++static gboolean
++load_entrypoints (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                  GError                                   **error)
++{
++  self->eglHybrisCreateNativeBuffer = (PFNEGLHYBRISCREATENATIVEBUFFERPROC) eglGetProcAddress ("eglHybrisCreateNativeBuffer");
++  self->eglHybrisReleaseNativeBuffer = (PFNEGLHYBRISRELEASENATIVEBUFFERPROC) eglGetProcAddress ("eglHybrisReleaseNativeBuffer");
++  self->eglHybrisGetNativeBufferInfo = (PFNEGLHYBRISGETNATIVEBUFFERINFOPROC) eglGetProcAddress ("eglHybrisGetNativeBufferInfo");
++  self->eglHybrisSerializeNativeBuffer = (PFNEGLHYBRISSERIALIZENATIVEBUFFERPROC) eglGetProcAddress ("eglHybrisSerializeNativeBuffer");
++
++  if (!self->eglHybrisCreateNativeBuffer ||
++      !self->eglHybrisReleaseNativeBuffer ||
++      !self->eglHybrisGetNativeBufferInfo ||
++      !self->eglHybrisSerializeNativeBuffer) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_NOT_SUPPORTED,
++                 "Missing hybris native-buffer entrypoints (need EGL_HYBRIS_native_buffer2): "
++                 "eglHybrisCreateNativeBuffer=%p eglHybrisReleaseNativeBuffer=%p "
++                 "eglHybrisGetNativeBufferInfo=%p eglHybrisSerializeNativeBuffer=%p",
++                 self->eglHybrisCreateNativeBuffer,
++                 self->eglHybrisReleaseNativeBuffer,
++                 self->eglHybrisGetNativeBufferInfo,
++                 self->eglHybrisSerializeNativeBuffer);
++    return FALSE;
++  }
++
++  return TRUE;
++}
++
++static void
++free_slot_data (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                guint                                      i)
++{
++  if (self->slot_ints && self->slot_ints[i]) {
++    g_free (self->slot_ints[i]);
++    self->slot_ints[i] = NULL;
++  }
++
++  if (self->slot_fds && self->slot_fds[i]) {
++    for (int k = 0; k < self->slot_num_fds[i]; k++) {
++      if (self->slot_fds[i][k] >= 0)
++        close (self->slot_fds[i][k]);
++    }
++    g_free (self->slot_fds[i]);
++    self->slot_fds[i] = NULL;
++  }
++
++  if (self->slot_num_ints)
++    self->slot_num_ints[i] = 0;
++  if (self->slot_num_fds)
++    self->slot_num_fds[i] = 0;
++}
++
++static gboolean
++alloc_and_serialize_slot (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                          guint                                      i,
++                          GError                                   **error)
++{
++  EGLClientBuffer buf = (EGLClientBuffer) 0;
++  EGLint stride = 0;
++
++  if (!self->eglHybrisCreateNativeBuffer ((EGLint) self->width,
++                                          (EGLint) self->height,
++                                          self->usage,
++                                          self->hal_format,
++                                          &stride,
++                                          &buf) || !buf) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_FAILED,
++                 "eglHybrisCreateNativeBuffer failed for slot %u",
++                 i);
++    return FALSE;
++  }
++
++  if (self->stride_pixels == 0)
++    self->stride_pixels = stride;
++
++  self->buffers[i] = buf;
++
++  int num_ints = 0;
++  int num_fds = 0;
++  if (!self->eglHybrisGetNativeBufferInfo (buf, &num_ints, &num_fds) || num_ints <= 0 || num_fds <= 0) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_FAILED,
++                 "eglHybrisGetNativeBufferInfo failed for slot %u (ints=%d fds=%d)",
++                 i, num_ints, num_fds);
++    return FALSE;
++  }
++
++  self->slot_num_ints[i] = num_ints;
++  self->slot_num_fds[i] = num_fds;
++
++  self->slot_ints[i] = g_new0 (int, num_ints);
++  self->slot_fds[i] = g_new0 (int, num_fds);
++
++  if (!self->eglHybrisSerializeNativeBuffer (buf, self->slot_ints[i], self->slot_fds[i])) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_FAILED,
++                 "eglHybrisSerializeNativeBuffer failed for slot %u",
++                 i);
++    return FALSE;
++  }
++
++  return TRUE;
++}
++
++static gboolean
++init_ring (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++           GError                                   **error)
++{
++  self->buffers = g_new0 (EGLClientBuffer, self->n_slots);
++
++  self->slot_num_ints = g_new0 (int, self->n_slots);
++  self->slot_num_fds = g_new0 (int, self->n_slots);
++  self->slot_ints = g_new0 (int*, self->n_slots);
++  self->slot_fds = g_new0 (int*, self->n_slots);
++
++  self->slot_images = g_new0 (EGLImageKHR, self->n_slots);
++  self->slot_textures = g_new0 (GLuint, self->n_slots);
++  self->slot_fbos = g_new0 (GLuint, self->n_slots);
++
++  self->slot_cogl_textures = g_new0 (CoglTexture*, self->n_slots);
++  self->slot_cogl_offscreens = g_new0 (CoglOffscreen*, self->n_slots);
++  self->slot_cogl_fbs = g_new0 (CoglFramebuffer*, self->n_slots);
++  self->slot_cogl_formats = g_new0 (CoglPixelFormat, self->n_slots);
++
++  self->slot_damage = g_new0 (MtkRegion*, self->n_slots);
++
++  for (guint i = 0; i < self->n_slots; i++) {
++    self->slot_images[i] = EGL_NO_IMAGE_KHR;
++    self->slot_cogl_formats[i] = COGL_PIXEL_FORMAT_ANY;
++    self->slot_damage[i] = mtk_region_create ();
++
++    if (!alloc_and_serialize_slot (self, i, error))
++      return FALSE;
++  }
++
++  return TRUE;
++}
++
++static gboolean
++stage_is_ready_for_kick (ClutterActor *stage_actor)
++{
++  if (!stage_actor)
++    return FALSE;
++  if (!clutter_actor_is_realized (stage_actor))
++    return FALSE;
++  return TRUE;
++}
++
++static void
++kick_stage_update (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                   ClutterActor                              *actor)
++{
++  if (!actor)
++    return;
++
++  if (!clutter_actor_has_allocation (actor))
++    clutter_actor_queue_relayout (actor);
++
++  clutter_actor_queue_redraw (actor);
++  clutter_stage_schedule_update (CLUTTER_STAGE (actor));
++}
++
++static ClutterStageView *
++get_any_stage_view (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  ClutterActor *actor;
++  ClutterStage *stage;
++  ClutterStageView *view;
++
++  actor = meta_backend_get_stage (self->backend);
++  if (!actor)
++    return NULL;
++
++  stage = CLUTTER_STAGE (actor);
++
++  view = clutter_stage_get_view_at (stage, 0.f, 0.f);
++  if (view)
++    return view;
++
++  view = clutter_stage_get_view_at (stage, 1.f, 1.f);
++  if (view)
++    return view;
++
++  view = clutter_stage_get_view_at (stage, 16.f, 16.f);
++  if (view)
++    return view;
++
++  return NULL;
++}
++
++static gboolean
++egl_has_extension (const char *extensions,
++                   const char *extension)
++{
++  if (!extensions || !extension || *extension == '\0')
++    return FALSE;
++
++  const char *p = extensions;
++  size_t len = strlen (extension);
++
++  while ((p = strstr (p, extension)) != NULL) {
++    gboolean start_ok = p == extensions || p[-1] == ' ';
++    gboolean end_ok = p[len] == '\0' || p[len] == ' ';
++
++    if (start_ok && end_ok)
++      return TRUE;
++
++    p += len;
++  }
++
++  return FALSE;
++}
++
++static gboolean
++ensure_egl_gl (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++               GError                                  **error)
++{
++  if (self->egl_gl_ready)
++    return TRUE;
++
++  self->egl_display = eglGetCurrentDisplay ();
++  if (self->egl_display == EGL_NO_DISPLAY) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_FAILED,
++                 "No current EGLDisplay (eglGetCurrentDisplay returned EGL_NO_DISPLAY)");
++    return FALSE;
++  }
++
++  self->eglCreateImageKHR = (PFNEGLCREATEIMAGEKHRPROC) eglGetProcAddress ("eglCreateImageKHR");
++  self->eglDestroyImageKHR = (PFNEGLDESTROYIMAGEKHRPROC) eglGetProcAddress ("eglDestroyImageKHR");
++  self->glEGLImageTargetTexture2DOES = (PFNGLEGLIMAGETARGETTEXTURE2DOESPROC) eglGetProcAddress ("glEGLImageTargetTexture2DOES");
++
++  if (!self->eglCreateImageKHR ||
++      !self->eglDestroyImageKHR ||
++      !self->glEGLImageTargetTexture2DOES) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_NOT_SUPPORTED,
++                 "Missing required EGL/GL entrypoints: eglCreateImageKHR=%p eglDestroyImageKHR=%p glEGLImageTargetTexture2DOES=%p",
++                 self->eglCreateImageKHR,
++                 self->eglDestroyImageKHR,
++                 self->glEGLImageTargetTexture2DOES);
++    return FALSE;
++  }
++
++  self->egl_gl_ready = TRUE;
++  return TRUE;
++}
++
++static gboolean
++ensure_egl_gl_fence (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                     GError                                  **error)
++{
++  if (self->egl_fence_ready)
++    return TRUE;
++
++  if (!ensure_egl_gl (self, error))
++    return FALSE;
++
++  const char *extensions = eglQueryString (self->egl_display, EGL_EXTENSIONS);
++
++  if (!egl_has_extension (extensions, "EGL_ANDROID_native_fence_sync")) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_NOT_SUPPORTED,
++                 "EGL_ANDROID_native_fence_sync is not supported");
++    return FALSE;
++  }
++
++  self->eglCreateSyncKHR = (PFNEGLCREATESYNCKHRPROC) eglGetProcAddress ("eglCreateSyncKHR");
++  self->eglDestroySyncKHR = (PFNEGLDESTROYSYNCKHRPROC) eglGetProcAddress ("eglDestroySyncKHR");
++  self->eglDupNativeFenceFDANDROID = (PFNEGLDUPNATIVEFENCEFDANDROIDPROC) eglGetProcAddress ("eglDupNativeFenceFDANDROID");
++
++  if (!self->eglCreateSyncKHR ||
++      !self->eglDestroySyncKHR ||
++      !self->eglDupNativeFenceFDANDROID) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_NOT_SUPPORTED,
++                 "Missing native fence EGL entrypoints: eglCreateSyncKHR=%p eglDestroySyncKHR=%p eglDupNativeFenceFDANDROID=%p",
++                 self->eglCreateSyncKHR,
++                 self->eglDestroySyncKHR,
++                 self->eglDupNativeFenceFDANDROID);
++    return FALSE;
++  }
++
++  self->egl_fence_ready = TRUE;
++
++  return TRUE;
++}
++
++static void
++destroy_slot_cogl_objects (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                           guint                                      slot)
++{
++  if (self->slot_cogl_offscreens && self->slot_cogl_offscreens[slot]) {
++    g_object_unref (self->slot_cogl_offscreens[slot]);
++    self->slot_cogl_offscreens[slot] = NULL;
++    self->slot_cogl_fbs[slot] = NULL;
++  }
++
++  if (self->slot_cogl_textures && self->slot_cogl_textures[slot]) {
++    g_object_unref (self->slot_cogl_textures[slot]);
++    self->slot_cogl_textures[slot] = NULL;
++  }
++
++  if (self->slot_cogl_formats)
++    self->slot_cogl_formats[slot] = COGL_PIXEL_FORMAT_ANY;
++}
++
++static gboolean
++ensure_slot_gl_objects (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                        guint                                      slot,
++                        GError                                   **error)
++{
++  if (slot >= self->n_slots) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "Invalid slot %u", slot);
++    return FALSE;
++  }
++
++  if (!ensure_egl_gl (self, error))
++    return FALSE;
++
++  if (self->slot_images[slot] != EGL_NO_IMAGE_KHR &&
++      self->slot_textures[slot] != 0 &&
++      self->slot_fbos[slot] != 0)
++    return TRUE;
++
++  EGLImageKHR img = self->eglCreateImageKHR (self->egl_display,
++                                             EGL_NO_CONTEXT,
++                                             EGL_NATIVE_BUFFER_ANDROID,
++                                             self->buffers[slot],
++                                             (const EGLint[]) {
++                                               EGL_IMAGE_PRESERVED_KHR, EGL_TRUE,
++                                               EGL_NONE
++                                             });
++  if (img == EGL_NO_IMAGE_KHR) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "eglCreateImageKHR(EGL_NATIVE_BUFFER_ANDROID) failed for slot %u (eglGetError=0x%04x)",
++                 slot, eglGetError ());
++    return FALSE;
++  }
++
++  GLuint tex = 0;
++  glGenTextures (1, &tex);
++  glBindTexture (GL_TEXTURE_2D, tex);
++  glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++  glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++  glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++  glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++
++  self->glEGLImageTargetTexture2DOES (GL_TEXTURE_2D, (GLeglImageOES) img);
++
++  GLuint fbo = 0;
++  glGenFramebuffers (1, &fbo);
++  glBindFramebuffer (GL_FRAMEBUFFER, fbo);
++  glFramebufferTexture2D (GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
++
++  GLenum status = glCheckFramebufferStatus (GL_FRAMEBUFFER);
++  glBindFramebuffer (GL_FRAMEBUFFER, 0);
++  glBindTexture (GL_TEXTURE_2D, 0);
++
++  if (status != GL_FRAMEBUFFER_COMPLETE) {
++    glDeleteFramebuffers (1, &fbo);
++    glDeleteTextures (1, &tex);
++    self->eglDestroyImageKHR (self->egl_display, img);
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "Destination FBO incomplete for slot %u (0x%04x)",
++                 slot, (unsigned) status);
++    return FALSE;
++  }
++
++  self->slot_images[slot] = img;
++  self->slot_textures[slot] = tex;
++  self->slot_fbos[slot] = fbo;
++
++  destroy_slot_cogl_objects (self, slot);
++
++  return TRUE;
++}
++
++static gboolean
++ensure_slot_cogl_framebuffer (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                              guint                                      slot,
++                              CoglPixelFormat                            desired_format,
++                              GError                                   **error)
++{
++  if (slot >= self->n_slots) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "Invalid slot %u", slot);
++    return FALSE;
++  }
++
++  ensure_cogl_context (self);
++  if (!self->cogl_context) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "No CoglContext available");
++    return FALSE;
++  }
++
++  if (!ensure_slot_gl_objects (self, slot, error))
++    return FALSE;
++
++  /* if we already have a dst fb with the right premult bit, reuse it */
++  if (self->slot_cogl_fbs[slot] && self->slot_cogl_formats[slot] == desired_format)
++    return TRUE;
++
++  /* otherwise recreate Cogl wrappers for this slot */
++  destroy_slot_cogl_objects (self, slot);
++
++  g_autoptr (GError) local_error = NULL;
++
++  CoglTexture *cogl_tex = cogl_texture_2d_new_from_egl_image (self->cogl_context,
++                                                              (int) self->width,
++                                                              (int) self->height,
++                                                              desired_format,
++                                                              self->slot_images[slot],
++                                                              COGL_EGL_IMAGE_FLAG_NONE,
++                                                              &local_error);
++
++  if (!cogl_tex) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "cogl_texture_2d_new_from_egl_image failed for slot %u: %s",
++                 slot, local_error ? local_error->message : "unknown");
++    return FALSE;
++  }
++
++  CoglOffscreen *offscreen = cogl_offscreen_new_with_texture (cogl_tex);
++  if (!offscreen) {
++    g_object_unref (cogl_tex);
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "cogl_offscreen_new_with_texture failed for slot %u",
++                 slot);
++    return FALSE;
++  }
++
++  CoglFramebuffer *dst_fb = COGL_FRAMEBUFFER (offscreen);
++
++  if (!cogl_framebuffer_allocate (dst_fb, &local_error)) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "cogl_framebuffer_allocate failed for slot %u: %s",
++                 slot, local_error ? local_error->message : "unknown");
++    g_object_unref (offscreen);
++    g_object_unref (cogl_tex);
++    return FALSE;
++  }
++
++  self->slot_cogl_textures[slot] = cogl_tex;
++  self->slot_cogl_offscreens[slot] = offscreen;
++  self->slot_cogl_fbs[slot] = dst_fb;
++  self->slot_cogl_formats[slot] = desired_format;
++
++  return TRUE;
++}
++
++static MtkRegion *
++create_full_damage_region (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  MtkRectangle rect = {
++    .x = 0,
++    .y = 0,
++    .width = (int) self->width,
++    .height = (int) self->height,
++  };
++
++  return mtk_region_create_rectangle (&rect);
++}
++
++static void
++clear_slot_damage (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                   guint                                      slot)
++{
++  if (!self->slot_damage || slot >= self->n_slots)
++    return;
++
++  if (self->slot_damage[slot])
++    mtk_region_unref (self->slot_damage[slot]);
++
++  self->slot_damage[slot] = mtk_region_create ();
++}
++
++static void
++clear_all_slot_damage (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  if (!self->slot_damage)
++    return;
++
++  for (guint slot = 0; slot < self->n_slots; slot++) {
++    clear_slot_damage (self, slot);
++  }
++}
++
++static void
++accumulate_slot_damage (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                        const MtkRegion                            *redraw_clip)
++{
++  if (!self->slot_damage)
++    return;
++
++  MtkRegion *damage;
++
++  if (redraw_clip && !mtk_region_is_empty (redraw_clip))
++    damage = mtk_region_copy (redraw_clip);
++  else
++    damage = create_full_damage_region (self);
++
++  MtkRectangle bounds = {
++    .x = 0,
++    .y = 0,
++    .width = (int) self->width,
++    .height = (int) self->height,
++  };
++
++  mtk_region_intersect_rectangle (damage, &bounds);
++
++  if (!mtk_region_is_empty (damage)) {
++    for (guint slot = 0; slot < self->n_slots; slot++) {
++      mtk_region_union (self->slot_damage[slot], damage);
++    }
++  }
++
++  mtk_region_unref (damage);
++}
++
++static gboolean
++blit_stage_view_into_slot (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                           ClutterStageView                          *view,
++                           guint                                      slot,
++                           GError                                   **error)
++{
++  if (!view) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "No stage view");
++    return FALSE;
++  }
++
++  CoglFramebuffer *src_fb = clutter_stage_view_get_framebuffer (view);
++  if (!src_fb) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "No stage view framebuffer");
++    return FALSE;
++  }
++
++  const int width = (int) self->width;
++  const int height = (int) self->height;
++
++  if (width <= 0 || height <= 0) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "Invalid capture size");
++    return FALSE;
++  }
++
++  if (!ensure_slot_cogl_framebuffer (self, slot, COGL_PIXEL_FORMAT_RGBX_8888, error))
++    return FALSE;
++
++  CoglFramebuffer *dst_fb = self->slot_cogl_fbs[slot];
++  if (!dst_fb) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "No destination framebuffer");
++    return FALSE;
++  }
++
++  g_autoptr (GError) local_error = NULL;
++  if (!cogl_framebuffer_blit (src_fb,
++                              dst_fb,
++                              0, 0,
++                              0, 0,
++                              width, height,
++                              &local_error)) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "cogl_framebuffer_blit failed: %s",
++                 local_error ? local_error->message : "unknown");
++    return FALSE;
++  }
++
++  return TRUE;
++}
++
++static gboolean
++blit_stage_view_damage_into_slot (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                  ClutterStageView                          *view,
++                                  guint                                      slot,
++                                  const MtkRegion                            *damage,
++                                  GError                                   **error)
++{
++  if (!view) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "No stage view");
++    return FALSE;
++  }
++
++  if (!damage || mtk_region_is_empty (damage))
++    return TRUE;
++
++  CoglFramebuffer *src_fb = clutter_stage_view_get_framebuffer (view);
++  if (!src_fb) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "No stage view framebuffer");
++    return FALSE;
++  }
++
++  if (!ensure_slot_cogl_framebuffer (self, slot, COGL_PIXEL_FORMAT_RGBX_8888, error))
++    return FALSE;
++
++  CoglFramebuffer *dst_fb = self->slot_cogl_fbs[slot];
++  if (!dst_fb) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "No destination framebuffer");
++    return FALSE;
++  }
++
++  int n_rectangles = mtk_region_num_rectangles (damage);
++
++  for (int i = 0; i < n_rectangles; i++) {
++    MtkRectangle rect = mtk_region_get_rectangle (damage, i);
++
++    if (rect.width <= 0 || rect.height <= 0)
++      continue;
++
++    g_autoptr (GError) local_error = NULL;
++
++    if (!cogl_framebuffer_blit (src_fb,
++                                dst_fb,
++                                rect.x,
++                                rect.y,
++                                rect.x,
++                                rect.y,
++                                rect.width,
++                                rect.height,
++                                &local_error)) {
++      g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                   "cogl_framebuffer_blit failed for damage rectangle %d: %s",
++                   i,
++                   local_error ? local_error->message : "unknown");
++      return FALSE;
++    }
++  }
++
++  return TRUE;
++}
++
++static gboolean
++create_native_fence_fd (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                        int                                       *out_fence_fd,
++                        GError                                   **error)
++{
++  if (!out_fence_fd)
++    return FALSE;
++
++  *out_fence_fd = -1;
++
++  if (!self->use_fences)
++    return TRUE;
++
++  if (!ensure_egl_gl_fence (self, error))
++    return FALSE;
++
++  const EGLint attribs[] = {
++    EGL_NONE
++  };
++
++  EGLSyncKHR sync = self->eglCreateSyncKHR (self->egl_display,
++                                            EGL_SYNC_NATIVE_FENCE_ANDROID,
++                                            attribs);
++  if (sync == EGL_NO_SYNC_KHR) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_FAILED,
++                 "eglCreateSyncKHR(EGL_SYNC_NATIVE_FENCE_ANDROID) failed (eglGetError=0x%04x)",
++                 eglGetError ());
++    return FALSE;
++  }
++
++  glFlush ();
++
++  int fence_fd = self->eglDupNativeFenceFDANDROID (self->egl_display,
++                                                   sync);
++
++  self->eglDestroySyncKHR (self->egl_display, sync);
++
++  if (fence_fd == EGL_NO_NATIVE_FENCE_FD_ANDROID) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_FAILED,
++                 "eglDupNativeFenceFDANDROID failed (eglGetError=0x%04x)",
++                 eglGetError ());
++    return FALSE;
++  }
++
++  *out_fence_fd = fence_fd;
++
++  return TRUE;
++}
++
++static gboolean
++copy_stage_view_into_slot (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                           ClutterStageView                          *view,
++                           guint                                      slot,
++                           int                                       *out_fence_fd,
++                           GError                                   **error)
++{
++  if (!out_fence_fd)
++    return FALSE;
++
++  *out_fence_fd = -1;
++
++  if (!self->slot_damage || slot >= self->n_slots)
++    return FALSE;
++
++  MtkRegion *damage = self->slot_damage[slot];
++
++  if (!damage || mtk_region_is_empty (damage))
++    return TRUE;
++
++  if (!blit_stage_view_damage_into_slot (self,
++                                         view,
++                                         slot,
++                                         damage,
++                                         error))
++    return FALSE;
++
++  if (self->use_fences) {
++    if (!create_native_fence_fd (self, out_fence_fd, error))
++      return FALSE;
++  } else {
++    glFinish ();
++  }
++
++  clear_slot_damage (self, slot);
++
++  return TRUE;
++}
++
++static void
++publish_slot (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++              guint                                      slot,
++              int                                        fence_fd)
++{
++  self->seq++;
++  self->last_published_slot = slot;
++
++  g_signal_emit (self,
++                 signals[SIGNAL_FRAME_PUBLISHED],
++                 0,
++                 self->seq,
++                 slot,
++                 fence_fd);
++
++  if (fence_fd >= 0)
++    close (fence_fd);
++}
++
++static gboolean
++initialize_slots_from_stage_view (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                  ClutterStageView                          *view,
++                                  int                                       *out_fence_fd,
++                                  GError                                   **error)
++{
++  if (!self || !view || !out_fence_fd)
++    return FALSE;
++
++  *out_fence_fd = -1;
++
++  for (guint slot = 0; slot < self->n_slots; slot++) {
++    if (!blit_stage_view_into_slot (self, view, slot, error))
++      return FALSE;
++  }
++
++  if (self->use_fences) {
++    if (!create_native_fence_fd (self, out_fence_fd, error))
++      return FALSE;
++  } else {
++    glFinish ();
++  }
++
++  clear_all_slot_damage (self);
++
++  self->slots_initialized = TRUE;
++
++  return TRUE;
++}
++
++static void
++on_after_paint (MetaStage        *stage,
++                ClutterStageView *view,
++                const MtkRegion  *redraw_clip,
++                ClutterFrame     *frame,
++                gpointer          user_data)
++{
++  (void) stage;
++  (void) frame;
++
++  MetaFuriosScreenCastStreamSrcNativeBuffer *self = user_data;
++
++  if (!self)
++    return;
++
++  if (self->slots_initialized)
++    accumulate_slot_damage (self, redraw_clip);
++
++  if (!self->pending_requests)
++    return;
++
++  GError *local_error = NULL;
++  int fence_fd = -1;
++
++  if (!self->slots_initialized) {
++    if (!initialize_slots_from_stage_view (self,
++                                           view,
++                                           &fence_fd,
++                                           &local_error)) {
++      if (local_error) {
++        g_warning ("native-buffer screencast: initial capture failed: %s", local_error->message);
++        g_clear_error (&local_error);
++      }
++
++      /* keep pending_requests set so a future paint can satisfy it */
++      return;
++    }
++
++    self->cur_slot = self->n_slots > 1 ? 1 : 0;
++
++    publish_slot (self, 0, fence_fd);
++
++    self->pending_requests = 0;
++
++    return;
++  }
++
++  guint slot = self->cur_slot;
++
++  if (!self->slot_damage[slot] ||
++      mtk_region_is_empty (self->slot_damage[slot]))
++    return;
++
++  if (!copy_stage_view_into_slot (self,
++                                  view,
++                                  slot,
++                                  &fence_fd,
++                                  &local_error)) {
++    if (local_error) {
++      g_warning ("native-buffer screencast: capture failed: %s", local_error->message);
++      g_clear_error (&local_error);
++    }
++
++    /* keep pending_requests set so a future paint can satisfy it */
++    return;
++  }
++
++  self->cur_slot = (self->cur_slot + 1) % self->n_slots;
++
++  publish_slot (self, slot, fence_fd);
++
++  /* satisfy exactly one request. coalesce multiple requests into 1 capture */
++  self->pending_requests = 0;
++}
++
++static void
++ensure_stage_watch (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  MetaStage *meta_stage;
++  ClutterStageView *view;
++
++  if (self->watch_ready)
++    return;
++  if (!self->backend)
++    return;
++
++  ClutterActor *actor = meta_backend_get_stage (self->backend);
++  if (!actor || !clutter_actor_is_realized (actor))
++    return;
++
++  meta_stage = META_STAGE (actor);
++  if (!meta_stage)
++    return;
++
++  view = get_any_stage_view (self);
++  if (!view)
++    return;
++
++  if (!self->watch_self_ref)
++    self->watch_self_ref = G_OBJECT (g_object_ref (self));
++
++  self->paint_watch = meta_stage_watch_view (meta_stage,
++                                             view,
++                                             META_STAGE_WATCH_AFTER_PAINT,
++                                             on_after_paint,
++                                             self);
++
++  self->watch_ready = TRUE;
++
++  ensure_cogl_context (self);
++}
++
++static gboolean
++stage_kick_idle_cb (gpointer user_data)
++{
++  MetaFuriosScreenCastStreamSrcNativeBuffer *self = user_data;
++
++  if (!self)
++    return G_SOURCE_REMOVE;
++
++  if (!self->backend) {
++    self->stage_kick_idle_id = 0;
++    return G_SOURCE_REMOVE;
++  }
++
++  if (self->slots_initialized || !self->pending_requests) {
++    self->stage_kick_idle_id = 0;
++    return G_SOURCE_REMOVE;
++  }
++
++  ClutterActor *actor = meta_backend_get_stage (self->backend);
++  if (!stage_is_ready_for_kick (actor))
++    return G_SOURCE_CONTINUE;
++
++  ensure_stage_watch (self);
++
++  kick_stage_update (self, actor);
++
++  self->stage_kick_idle_id = 0;
++  return G_SOURCE_REMOVE;
++}
++
++static void
++ensure_stage_kick_scheduled (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  if (self->stage_kick_idle_id != 0)
++    return;
++
++  self->stage_kick_idle_id = g_idle_add_full (G_PRIORITY_DEFAULT_IDLE,
++                                              stage_kick_idle_cb,
++                                              g_object_ref (self),
++                                              (GDestroyNotify) g_object_unref);
++}
++
++static void
++destroy_slot_gl_objects (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                         guint                                      i)
++{
++  destroy_slot_cogl_objects (self, i);
++
++  if (self->slot_fbos && self->slot_fbos[i]) {
++    glDeleteFramebuffers (1, &self->slot_fbos[i]);
++    self->slot_fbos[i] = 0;
++  }
++
++  if (self->slot_textures && self->slot_textures[i]) {
++    glDeleteTextures (1, &self->slot_textures[i]);
++    self->slot_textures[i] = 0;
++  }
++
++  if (self->slot_images && self->slot_images[i] != EGL_NO_IMAGE_KHR) {
++    if (self->egl_gl_ready && self->eglDestroyImageKHR && self->egl_display != EGL_NO_DISPLAY)
++      self->eglDestroyImageKHR (self->egl_display, self->slot_images[i]);
++    self->slot_images[i] = EGL_NO_IMAGE_KHR;
++  }
++}
++
++static void
++meta_furios_screen_cast_stream_src_native_buffer_dispose (GObject *object)
++{
++  MetaFuriosScreenCastStreamSrcNativeBuffer *self = META_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (object);
++
++  if (self->paint_watch) {
++    ClutterActor *actor = meta_backend_get_stage (self->backend);
++    MetaStage *meta_stage = actor ? META_STAGE (actor) : NULL;
++    if (meta_stage)
++      meta_stage_remove_watch (meta_stage, self->paint_watch);
++
++    self->paint_watch = NULL;
++    self->watch_ready = FALSE;
++  }
++
++  g_clear_object (&self->watch_self_ref);
++
++  if (self->stage_kick_idle_id) {
++    g_source_remove (self->stage_kick_idle_id);
++    self->stage_kick_idle_id = 0;
++  }
++
++  if (self->slot_images || self->slot_textures || self->slot_fbos) {
++    for (guint i = 0; i < self->n_slots; i++)
++      destroy_slot_gl_objects (self, i);
++  }
++
++  g_clear_pointer (&self->slot_images, g_free);
++  g_clear_pointer (&self->slot_textures, g_free);
++  g_clear_pointer (&self->slot_fbos, g_free);
++
++  g_clear_pointer (&self->slot_cogl_textures, g_free);
++  g_clear_pointer (&self->slot_cogl_offscreens, g_free);
++  g_clear_pointer (&self->slot_cogl_fbs, g_free);
++  g_clear_pointer (&self->slot_cogl_formats, g_free);
++
++  if (self->slot_damage) {
++    for (guint i = 0; i < self->n_slots; i++) {
++      if (self->slot_damage[i])
++        mtk_region_unref (self->slot_damage[i]);
++    }
++
++    g_free (self->slot_damage);
++    self->slot_damage = NULL;
++  }
++
++  if (self->buffers) {
++    for (guint i = 0; i < self->n_slots; i++) {
++      free_slot_data (self, i);
++
++      if (self->buffers[i] && self->eglHybrisReleaseNativeBuffer)
++        self->eglHybrisReleaseNativeBuffer (self->buffers[i]);
++      self->buffers[i] = (EGLClientBuffer) 0;
++    }
++  }
++
++  g_clear_pointer (&self->buffers, g_free);
++  g_clear_pointer (&self->slot_num_ints, g_free);
++  g_clear_pointer (&self->slot_num_fds, g_free);
++  g_clear_pointer (&self->slot_ints, g_free);
++  g_clear_pointer (&self->slot_fds, g_free);
++
++  g_clear_object (&self->backend);
++
++  G_OBJECT_CLASS (meta_furios_screen_cast_stream_src_native_buffer_parent_class)->dispose (object);
++}
++
++static void
++meta_furios_screen_cast_stream_src_native_buffer_class_init (MetaFuriosScreenCastStreamSrcNativeBufferClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  object_class->dispose = meta_furios_screen_cast_stream_src_native_buffer_dispose;
++
++  signals[SIGNAL_FRAME_PUBLISHED] = g_signal_new ("frame-published",
++                                                  G_TYPE_FROM_CLASS (klass),
++                                                  G_SIGNAL_RUN_LAST,
++                                                  0,
++                                                  NULL, NULL,
++                                                  NULL,
++                                                  G_TYPE_NONE,
++                                                  3,
++                                                  G_TYPE_UINT,
++                                                  G_TYPE_UINT,
++                                                  G_TYPE_INT);
++}
++
++static void
++meta_furios_screen_cast_stream_src_native_buffer_init (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  self->backend = NULL;
++
++  self->width = 0;
++  self->height = 0;
++  self->fps = 0.0f;
++  self->use_fences = FALSE;
++
++  self->n_slots = 3;
++
++  self->usage = GRALLOC_USAGE_HW_TEXTURE |
++                GRALLOC_USAGE_HW_RENDER  |
++                GRALLOC_USAGE_HW_FB;
++
++  self->hal_format = HAL_PIXEL_FORMAT_RGBX_8888;
++  self->stride_pixels = 0;
++
++  self->buffers = NULL;
++
++  self->slot_num_ints = NULL;
++  self->slot_num_fds = NULL;
++  self->slot_ints = NULL;
++  self->slot_fds = NULL;
++
++  self->seq = 0;
++  self->last_published_slot = 0;
++  self->cur_slot = 0;
++  self->slots_initialized = FALSE;
++
++  self->slot_damage = NULL;
++
++  self->paint_watch = NULL;
++  self->watch_ready = FALSE;
++  self->watch_self_ref = NULL;
++
++  self->stage_kick_idle_id = 0;
++  self->pending_requests = 0;
++
++  self->use_fences = FALSE;
++
++  self->egl_display = EGL_NO_DISPLAY;
++  self->egl_gl_ready = FALSE;
++  self->egl_fence_ready = FALSE;
++
++  self->eglCreateImageKHR = NULL;
++  self->eglDestroyImageKHR = NULL;
++  self->glEGLImageTargetTexture2DOES = NULL;
++
++  self->eglCreateSyncKHR = NULL;
++  self->eglDestroySyncKHR = NULL;
++  self->eglDupNativeFenceFDANDROID = NULL;
++
++  self->slot_images = NULL;
++  self->slot_textures = NULL;
++  self->slot_fbos = NULL;
++
++  self->cogl_context = NULL;
++  self->slot_cogl_textures = NULL;
++  self->slot_cogl_offscreens = NULL;
++  self->slot_cogl_fbs = NULL;
++  self->slot_cogl_formats = NULL;
++
++  self->eglHybrisCreateNativeBuffer = NULL;
++  self->eglHybrisReleaseNativeBuffer = NULL;
++  self->eglHybrisGetNativeBufferInfo = NULL;
++  self->eglHybrisSerializeNativeBuffer = NULL;
++}
++
++MetaFuriosScreenCastStreamSrcNativeBuffer *
++meta_furios_screen_cast_stream_src_native_buffer_new (MetaBackend  *backend,
++                                                      guint         width,
++                                                      guint         height,
++                                                      float         fps,
++                                                      GError      **error)
++{
++  MetaFuriosScreenCastStreamSrcNativeBuffer *self = g_object_new (META_TYPE_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER, NULL);
++
++  self->backend = backend ? g_object_ref (backend) : NULL;
++  self->width = width;
++  self->height = height;
++  self->fps = fps;
++
++  if (!load_entrypoints (self, error)) {
++    g_object_unref (self);
++    return NULL;
++  }
++
++  if (!init_ring (self, error)) {
++    g_object_unref (self);
++    return NULL;
++  }
++
++  ensure_stage_watch (self);
++
++  return self;
++}
++
++void
++meta_furios_screen_cast_stream_src_native_buffer_request_frame_async (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
++{
++  g_return_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (self));
++
++  ensure_stage_watch (self);
++
++  /* coalesce multiple requests. only need 1 pending capture */
++  self->pending_requests = 1;
++
++  if (self->slots_initialized)
++    return;
++
++  ClutterActor *actor = meta_backend_get_stage (self->backend);
++
++  if (stage_is_ready_for_kick (actor)) {
++    kick_stage_update (self, actor);
++    return;
++  }
++
++  ensure_stage_kick_scheduled (self);
++}
++
++static GVariant *
++variant_new_int_array (const int *data, int n)
++{
++  GVariantBuilder b;
++  g_variant_builder_init (&b, G_VARIANT_TYPE ("ai"));
++  for (int i = 0; i < n; i++)
++    g_variant_builder_add (&b, "i", data[i]);
++  return g_variant_builder_end (&b);
++}
++
++static GVariant *
++variant_new_handle_array (const int *fd_indices, int n)
++{
++  GVariantBuilder b;
++  g_variant_builder_init (&b, G_VARIANT_TYPE ("ah"));
++  for (int i = 0; i < n; i++)
++    g_variant_builder_add (&b, "h", fd_indices[i]);
++  return g_variant_builder_end (&b);
++}
++
++gboolean
++meta_furios_screen_cast_stream_src_native_buffer_get_handle_info (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                  GUnixFDList                               *fd_list,
++                                                                  GVariant                                 **out_info,
++                                                                  GError                                   **error)
++{
++  g_return_val_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (self), FALSE);
++  g_return_val_if_fail (G_IS_UNIX_FD_LIST (fd_list), FALSE);
++  g_return_val_if_fail (out_info != NULL, FALSE);
++
++  GVariantBuilder top;
++  g_variant_builder_init (&top, G_VARIANT_TYPE_VARDICT);
++
++  GVariantBuilder buf_arr;
++  g_variant_builder_init (&buf_arr, G_VARIANT_TYPE ("aa{sv}"));
++
++  for (guint s = 0; s < self->n_slots; s++) {
++    const int num_ints = self->slot_num_ints[s];
++    const int num_fds = self->slot_num_fds[s];
++
++    if (num_ints <= 0 || num_fds <= 0 || !self->slot_ints[s] || !self->slot_fds[s]) {
++      g_set_error (error,
++                   G_IO_ERROR,
++                   G_IO_ERROR_FAILED,
++                   "slot %u has no serialized data (ints=%d fds=%d)",
++                   s, num_ints, num_fds);
++      return FALSE;
++    }
++
++    int *fd_indices = g_new0 (int, num_fds);
++    for (int i = 0; i < num_fds; i++) {
++      g_autoptr (GError) local_error = NULL;
++      int idx = g_unix_fd_list_append (fd_list, self->slot_fds[s][i], &local_error);
++      if (idx < 0) {
++        g_set_error (error,
++                     G_IO_ERROR,
++                     G_IO_ERROR_FAILED,
++                     "Failed to append fd for slot %u: %s",
++                     s, local_error ? local_error->message : "unknown");
++        g_free (fd_indices);
++        return FALSE;
++      }
++      fd_indices[i] = idx;
++    }
++
++    GVariantBuilder one;
++    g_variant_builder_init (&one, G_VARIANT_TYPE_VARDICT);
++
++    g_variant_builder_add (&one, "{sv}", "slot", g_variant_new_uint32 (s));
++    g_variant_builder_add (&one, "{sv}", "width", g_variant_new_uint32 (self->width));
++    g_variant_builder_add (&one, "{sv}", "height", g_variant_new_uint32 (self->height));
++    g_variant_builder_add (&one, "{sv}", "stride_pixels", g_variant_new_uint32 ((guint) self->stride_pixels));
++    g_variant_builder_add (&one, "{sv}", "hal_format", g_variant_new_int32 ((gint32) self->hal_format));
++    g_variant_builder_add (&one, "{sv}", "usage", g_variant_new_uint32 ((guint32) self->usage));
++
++    g_variant_builder_add (&one, "{sv}", "num_ints", g_variant_new_int32 (num_ints));
++    g_variant_builder_add (&one, "{sv}", "num_fds", g_variant_new_int32 (num_fds));
++    g_variant_builder_add (&one, "{sv}", "ints", variant_new_int_array (self->slot_ints[s], num_ints));
++    g_variant_builder_add (&one, "{sv}", "fds", variant_new_handle_array (fd_indices, num_fds));
++
++    g_free (fd_indices);
++
++    g_variant_builder_add (&buf_arr, "@a{sv}", g_variant_builder_end (&one));
++  }
++
++  g_variant_builder_add (&top, "{sv}", "type", g_variant_new_string ("native-buffer"));
++  g_variant_builder_add (&top, "{sv}", "buffer_count", g_variant_new_uint32 (self->n_slots));
++  g_variant_builder_add (&top, "{sv}", "width", g_variant_new_uint32 (self->width));
++  g_variant_builder_add (&top, "{sv}", "height", g_variant_new_uint32 (self->height));
++  g_variant_builder_add (&top, "{sv}", "stride_pixels", g_variant_new_uint32 ((guint) self->stride_pixels));
++  g_variant_builder_add (&top, "{sv}", "hal_format", g_variant_new_int32 ((gint32) self->hal_format));
++  g_variant_builder_add (&top, "{sv}", "usage", g_variant_new_uint32 ((guint32) self->usage));
++  g_variant_builder_add (&top, "{sv}", "buffers", g_variant_builder_end (&buf_arr));
++
++  *out_info = g_variant_builder_end (&top);
++  return TRUE;
++}
++
++gboolean
++meta_furios_screen_cast_stream_src_native_buffer_ensure_egl_gl (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                GError                                   **error)
++{
++  g_return_val_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (self), FALSE);
++
++  return ensure_egl_gl (self, error);
++}
++
++gboolean
++meta_furios_screen_cast_stream_src_native_buffer_ensure_egl_gl_fence (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                      GError                                   **error)
++{
++  g_return_val_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (self), FALSE);
++
++  return ensure_egl_gl_fence (self, error);
++}
++
++void
++meta_furios_screen_cast_stream_src_native_buffer_set_use_fences (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                 gboolean                                   use_fences)
++{
++  g_return_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (self));
++
++  self->use_fences = use_fences;
++}
++
++void
++meta_furios_screen_cast_stream_src_native_buffer_add_info (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                           GVariantBuilder                           *builder)
++{
++  g_return_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (self));
++  g_return_if_fail (builder != NULL);
++
++  g_variant_builder_add (builder, "{sv}", "buffer_count", g_variant_new_uint32 (self->n_slots));
++  g_variant_builder_add (builder, "{sv}", "stride_pixels", g_variant_new_uint32 ((guint) self->stride_pixels));
++  g_variant_builder_add (builder, "{sv}", "hal_format", g_variant_new_int32 ((gint32) self->hal_format));
++  g_variant_builder_add (builder, "{sv}", "usage", g_variant_new_uint32 ((guint32) self->usage));
++  g_variant_builder_add (builder, "{sv}", "use-fences", g_variant_new_boolean (self->use_fences));
++}
+diff --git a/src/backends/meta-furios-screen-cast-stream-src-native-buffer.h b/src/backends/meta-furios-screen-cast-stream-src-native-buffer.h
+new file mode 100644
+index 0000000..0eacd07
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-src-native-buffer.h
+@@ -0,0 +1,68 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#pragma once
++
++#include <gio/gio.h>
++
++#include "backends/meta-backend-types.h"
++
++G_BEGIN_DECLS
++
++#define META_TYPE_FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER (meta_furios_screen_cast_stream_src_native_buffer_get_type ())
++
++G_DECLARE_FINAL_TYPE (MetaFuriosScreenCastStreamSrcNativeBuffer,
++                      meta_furios_screen_cast_stream_src_native_buffer,
++                      META, FURIOS_SCREEN_CAST_STREAM_SRC_NATIVE_BUFFER,
++                      GObject)
++
++MetaFuriosScreenCastStreamSrcNativeBuffer *
++meta_furios_screen_cast_stream_src_native_buffer_new (MetaBackend  *backend,
++                                                      guint         width,
++                                                      guint         height,
++                                                      float         fps,
++                                                      GError      **error);
++
++gboolean
++meta_furios_screen_cast_stream_src_native_buffer_get_handle_info (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                  GUnixFDList                               *fd_list,
++                                                                  GVariant                                 **out_info,
++                                                                  GError                                   **error);
++
++gboolean
++meta_furios_screen_cast_stream_src_native_buffer_ensure_egl_gl (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                GError                                   **error);
++
++gboolean
++meta_furios_screen_cast_stream_src_native_buffer_ensure_egl_gl_fence (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                      GError                                   **error);
++
++void
++meta_furios_screen_cast_stream_src_native_buffer_set_use_fences (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                                 gboolean                                   use_fences);
++
++void
++meta_furios_screen_cast_stream_src_native_buffer_add_info (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
++                                                           GVariantBuilder                           *builder);
++
++void
++meta_furios_screen_cast_stream_src_native_buffer_request_frame_async (MetaFuriosScreenCastStreamSrcNativeBuffer *self);
++
++G_END_DECLS
+diff --git a/src/backends/meta-furios-screen-cast-stream.c b/src/backends/meta-furios-screen-cast-stream.c
+index 500fb30..2c13ba4 100644
+--- a/src/backends/meta-furios-screen-cast-stream.c
++++ b/src/backends/meta-furios-screen-cast-stream.c
+@@ -26,6 +26,27 @@
+ #include "backends/meta-furios-screen-cast-session.h"
+ #include "backends/meta-furios-screen-cast-stream-eis.h"
+ 
++#include "backends/meta-furios-screen-cast-stream-src-memfd.h"
++
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++#include "backends/meta-furios-screen-cast-stream-src-native-buffer.h"
++#endif
++
++typedef enum
++{
++  META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD = 0,
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++  META_FURIOS_SCREEN_CAST_STREAM_BACKEND_NATIVE_BUFFER = 1,
++#endif
++} MetaFuriosScreenCastStreamBackendType;
++
++typedef enum
++{
++  META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_UNSET = 0,
++  META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_MEMFD,
++  META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_NATIVE_BUFFER,
++} MetaFuriosScreenCastStreamBackendForce;
++
+ struct _MetaFuriosScreenCastStream
+ {
+   MetaDBusMutterScreenCastStreamSkeleton parent_instance;
+@@ -36,11 +57,22 @@ struct _MetaFuriosScreenCastStream
+   char *object_path;
+   char *mapping_id;
+ 
+-  MetaFuriosScreenCastStreamSrcMemfd *src;
++  MetaFuriosScreenCastStreamBackendType backend_type;
++
++  MetaFuriosScreenCastStreamSrcMemfd *src_memfd;
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++  MetaFuriosScreenCastStreamSrcNativeBuffer *src_native_buffer;
++#endif
+ 
+   MetaFuriosScreenCastStreamEis *eis;
+ 
+   guint32 last_emitted_seq;
++
++  guint width;
++  guint height;
++  float fps;
++
++  gboolean use_fences;
+ };
+ 
+ static void
+@@ -80,7 +112,15 @@ handle_get_memfd (MetaDBusMutterScreenCastStream *skeleton,
+     return TRUE;
+   }
+ 
+-  int fd = meta_furios_screen_cast_stream_src_memfd_dup_fd (self->src);
++  if (self->backend_type != META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD || !self->src_memfd) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "GetMemfd not available for this stream type");
++    return TRUE;
++  }
++
++  int fd = meta_furios_screen_cast_stream_src_memfd_dup_fd (self->src_memfd);
+   if (fd < 0) {
+     g_dbus_method_invocation_return_error (invocation,
+                                            G_DBUS_ERROR,
+@@ -111,6 +151,58 @@ handle_get_memfd (MetaDBusMutterScreenCastStream *skeleton,
+   return TRUE;
+ }
+ 
++static gboolean
++handle_get_native_buffer_handle (MetaDBusMutterScreenCastStream *skeleton,
++                                 GDBusMethodInvocation          *invocation)
++{
++#ifndef HAVE_FURIOS_NATIVE_BUFFER
++  (void) skeleton;
++  (void) invocation;
++  return TRUE;
++#else
++  MetaFuriosScreenCastStream *self = META_FURIOS_SCREEN_CAST_STREAM (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  if (self->backend_type != META_FURIOS_SCREEN_CAST_STREAM_BACKEND_NATIVE_BUFFER ||
++      !self->src_native_buffer) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "GetNativeBufferHandle not available for this stream type");
++    return TRUE;
++  }
++
++  g_autoptr (GUnixFDList) fd_list = g_unix_fd_list_new ();
++  g_autoptr (GError) error = NULL;
++  g_autoptr (GVariant) info = NULL;
++
++  if (!meta_furios_screen_cast_stream_src_native_buffer_get_handle_info (self->src_native_buffer,
++                                                                         fd_list,
++                                                                         &info,
++                                                                         &error)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "%s", error ? error->message : "Failed to build native buffer handle");
++    return TRUE;
++  }
++
++  GVariant *out = g_variant_new ("(@a{sv})", g_steal_pointer (&info));
++
++  g_dbus_method_invocation_return_value_with_unix_fd_list (invocation,
++                                                           out,
++                                                           g_steal_pointer (&fd_list));
++  return TRUE;
++#endif
++}
++
+ static gboolean
+ handle_get_eis_fd (MetaDBusMutterScreenCastStream *skeleton,
+                    GDBusMethodInvocation          *invocation)
+@@ -164,6 +256,107 @@ handle_get_eis_fd (MetaDBusMutterScreenCastStream *skeleton,
+   return TRUE;
+ }
+ 
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++static gboolean
++emit_frame_ready_with_fence (MetaFuriosScreenCastStream *self,
++                             guint32                     seq,
++                             guint32                     slot,
++                             int                         fence_fd,
++                             GError                    **error)
++{
++  if (!self || !self->connection || !self->object_path)
++    return FALSE;
++
++  if (fence_fd < 0) {
++    g_set_error (error,
++                 G_IO_ERROR,
++                 G_IO_ERROR_INVALID_ARGUMENT,
++                 "Invalid native fence FD");
++    return FALSE;
++  }
++
++  g_autoptr (GUnixFDList) fd_list = g_unix_fd_list_new ();
++
++  int fd_index = g_unix_fd_list_append (fd_list,
++                                        fence_fd,
++                                        error);
++  if (fd_index < 0)
++    return FALSE;
++
++  g_autoptr (GDBusMessage) message = g_dbus_message_new_signal (self->object_path,
++                                                                "io.furios.Mutter.ScreenCast.Stream",
++                                                                "FrameReadyWithFence");
++
++  if (self->peer_name)
++    g_dbus_message_set_destination (message, self->peer_name);
++
++  g_dbus_message_set_body (message,
++                           g_variant_new ("(uuh)",
++                                          seq,
++                                          slot,
++                                          fd_index));
++
++  g_dbus_message_set_unix_fd_list (message, fd_list);
++
++  if (!g_dbus_connection_send_message (self->connection,
++                                       message,
++                                       G_DBUS_SEND_MESSAGE_FLAGS_NONE,
++                                       NULL,
++                                       error))
++    return FALSE;
++
++  return TRUE;
++}
++
++static void
++on_native_buffer_frame_published (MetaFuriosScreenCastStreamSrcNativeBuffer *src,
++                                  guint                                      seq,
++                                  guint                                      slot,
++                                  gint                                       fence_fd,
++                                  gpointer                                   user_data)
++{
++  (void) src;
++
++  MetaFuriosScreenCastStream *self = user_data;
++  if (!self)
++    return;
++
++  if (self->backend_type != META_FURIOS_SCREEN_CAST_STREAM_BACKEND_NATIVE_BUFFER)
++    return;
++
++  /* avoid duplicates */
++  if (seq == self->last_emitted_seq)
++    return;
++
++  if (self->use_fences) {
++    g_autoptr (GError) error = NULL;
++
++    if (fence_fd < 0) {
++      g_warning ("native-buffer frame %u has no fence FD", seq);
++      return;
++    }
++
++    if (!emit_frame_ready_with_fence (self,
++                                      (guint32) seq,
++                                      (guint32) slot,
++                                      fence_fd,
++                                      &error)) {
++      g_warning ("Failed to emit FrameReadyWithFence: %s", error ? error->message : "unknown error");
++      return;
++    }
++
++    self->last_emitted_seq = seq;
++    return;
++  }
++
++  self->last_emitted_seq = seq;
++
++  meta_dbus_mutter_screen_cast_stream_emit_frame_ready (META_DBUS_MUTTER_SCREEN_CAST_STREAM (self),
++                                                        (guint32) seq,
++                                                        (guint32) slot);
++}
++#endif
++
+ static gboolean
+ handle_request_frame (MetaDBusMutterScreenCastStream *skeleton,
+                       GDBusMethodInvocation          *invocation)
+@@ -182,41 +375,75 @@ handle_request_frame (MetaDBusMutterScreenCastStream *skeleton,
+   guint slot = 0;
+   g_autoptr (GError) error = NULL;
+ 
+-  if (!meta_furios_screen_cast_stream_src_memfd_request_frame (self->src,
+-                                                               &seq,
+-                                                               &slot,
+-                                                               &error)) {
+-    g_dbus_method_invocation_return_error (invocation,
+-                                           G_DBUS_ERROR,
+-                                           G_DBUS_ERROR_FAILED,
+-                                           "%s", error->message);
++  if (self->backend_type == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD) {
++    if (!self->src_memfd) {
++      g_dbus_method_invocation_return_error (invocation,
++                                             G_DBUS_ERROR,
++                                             G_DBUS_ERROR_FAILED,
++                                             "No memfd backend");
++      return TRUE;
++    }
++
++    if (!meta_furios_screen_cast_stream_src_memfd_request_frame (self->src_memfd,
++                                                                 &seq,
++                                                                 &slot,
++                                                                 &error)) {
++      g_dbus_method_invocation_return_error (invocation,
++                                             G_DBUS_ERROR,
++                                             G_DBUS_ERROR_FAILED,
++                                             "%s", error->message);
++      return TRUE;
++    }
++
++    /* only emit when we actually produced a new frame */
++    if (seq != self->last_emitted_seq) {
++      self->last_emitted_seq = seq;
++
++      gboolean should_emit_damage = FALSE;
++      g_autoptr (GVariant) damage = NULL;
++      gboolean has_damage_info;
++
++      has_damage_info = meta_furios_screen_cast_stream_src_memfd_get_last_damage (self->src_memfd,
++                                                                                  &should_emit_damage,
++                                                                                  &damage);
++      if (has_damage_info && should_emit_damage && damage != NULL)
++        meta_dbus_mutter_screen_cast_stream_emit_frame_ready_with_damage (META_DBUS_MUTTER_SCREEN_CAST_STREAM (self),
++                                                                          seq,
++                                                                          slot,
++                                                                          damage);
++      else
++        meta_dbus_mutter_screen_cast_stream_emit_frame_ready (META_DBUS_MUTTER_SCREEN_CAST_STREAM (self),
++                                                              seq,
++                                                              slot);
++    }
++
++    meta_dbus_mutter_screen_cast_stream_complete_request_frame (skeleton,
++                                                                invocation);
+     return TRUE;
+   }
+ 
+-  /* only emit when we actually produced a new frame */
+-  if (seq != self->last_emitted_seq) {
+-    self->last_emitted_seq = seq;
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++  if (self->backend_type == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_NATIVE_BUFFER) {
++    if (!self->src_native_buffer) {
++      g_dbus_method_invocation_return_error (invocation,
++                                             G_DBUS_ERROR,
++                                             G_DBUS_ERROR_FAILED,
++                                             "No native-buffer backend");
++      return TRUE;
++    }
++
++    meta_furios_screen_cast_stream_src_native_buffer_request_frame_async (self->src_native_buffer);
+ 
+-    gboolean should_emit_damage = FALSE;
+-    g_autoptr (GVariant) damage = NULL;
+-    gboolean has_damage_info;
+-
+-    has_damage_info = meta_furios_screen_cast_stream_src_memfd_get_last_damage (self->src,
+-                                                                                &should_emit_damage,
+-                                                                                &damage);
+-    if (has_damage_info && should_emit_damage && damage != NULL)
+-      meta_dbus_mutter_screen_cast_stream_emit_frame_ready_with_damage (META_DBUS_MUTTER_SCREEN_CAST_STREAM (self),
+-                                                                        seq,
+-                                                                        slot,
+-                                                                        damage);
+-    else
+-      meta_dbus_mutter_screen_cast_stream_emit_frame_ready (META_DBUS_MUTTER_SCREEN_CAST_STREAM (self),
+-                                                            seq,
+-                                                            slot);
++    meta_dbus_mutter_screen_cast_stream_complete_request_frame (skeleton,
++                                                                invocation);
++    return TRUE;
+   }
++#endif
+ 
+-  meta_dbus_mutter_screen_cast_stream_complete_request_frame (skeleton,
+-                                                              invocation);
++  g_dbus_method_invocation_return_error (invocation,
++                                         G_DBUS_ERROR,
++                                         G_DBUS_ERROR_FAILED,
++                                         "Unknown stream backend type");
+   return TRUE;
+ }
+ 
+@@ -236,12 +463,27 @@ handle_get_info (MetaDBusMutterScreenCastStream *skeleton,
+ 
+   GVariantBuilder b;
+   g_variant_builder_init (&b, G_VARIANT_TYPE_VARDICT);
+-  g_variant_builder_add (&b, "{sv}", "type", g_variant_new_string ("memfd"));
++
++  g_variant_builder_add (&b, "{sv}", "width", g_variant_new_uint32 (self->width));
++  g_variant_builder_add (&b, "{sv}", "height", g_variant_new_uint32 (self->height));
++  g_variant_builder_add (&b, "{sv}", "fps", g_variant_new_double ((double) self->fps));
++
++  if (self->backend_type == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD) {
++    g_variant_builder_add (&b, "{sv}", "type", g_variant_new_string ("memfd"));
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++  } else if (self->backend_type == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_NATIVE_BUFFER) {
++    g_variant_builder_add (&b, "{sv}", "type", g_variant_new_string ("native-buffer"));
++
++    if (self->src_native_buffer)
++      meta_furios_screen_cast_stream_src_native_buffer_add_info (self->src_native_buffer, &b);
++#endif
++  } else {
++    g_variant_builder_add (&b, "{sv}", "type", g_variant_new_string ("unknown"));
++  }
+ 
+   meta_dbus_mutter_screen_cast_stream_complete_get_info (skeleton,
+                                                          invocation,
+                                                          g_variant_builder_end (&b));
+-
+   return TRUE;
+ }
+ 
+@@ -272,6 +514,7 @@ meta_furios_screen_cast_stream_init_iface (MetaDBusMutterScreenCastStreamIface *
+   iface->handle_get_info = handle_get_info;
+   iface->handle_stop = handle_stop;
+   iface->handle_get_eis_fd = handle_get_eis_fd;
++  iface->handle_get_native_buffer_handle = handle_get_native_buffer_handle;
+ }
+ 
+ static void
+@@ -282,7 +525,10 @@ meta_furios_screen_cast_stream_dispose (GObject *object)
+   meta_furios_screen_cast_stream_close (self);
+ 
+   g_clear_object (&self->eis);
+-  g_clear_object (&self->src);
++  g_clear_object (&self->src_memfd);
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++  g_clear_object (&self->src_native_buffer);
++#endif
+   g_clear_object (&self->connection);
+   g_clear_pointer (&self->peer_name, g_free);
+   g_clear_pointer (&self->object_path, g_free);
+@@ -305,6 +551,19 @@ meta_furios_screen_cast_stream_init (MetaFuriosScreenCastStream *self)
+ {
+   self->last_emitted_seq = 0;
+   self->mapping_id = NULL;
++
++  self->backend_type = META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD;
++
++  self->src_memfd = NULL;
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++  self->src_native_buffer = NULL;
++#endif
++
++  self->width = 0;
++  self->height = 0;
++  self->fps = 0.0f;
++
++  self->use_fences = FALSE;
+ }
+ 
+ void
+@@ -342,6 +601,81 @@ parse_resolution_env (const char *s,
+   return TRUE;
+ }
+ 
++static MetaFuriosScreenCastStreamBackendForce
++parse_backend_force_env (const char *s)
++{
++  if (!s || *s == '\0')
++    return META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_UNSET;
++  if (g_ascii_strcasecmp (s, "memfd") == 0)
++    return META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_MEMFD;
++  if (g_ascii_strcasecmp (s, "native-buffer") == 0)
++    return META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_NATIVE_BUFFER;
++  return META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_UNSET;
++}
++
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++static gboolean
++try_init_native_buffer_backend (MetaFuriosScreenCastStream *self,
++                                MetaBackend                *backend,
++                                guint                       width,
++                                guint                       height,
++                                float                       fps,
++                                gboolean                    request_fences,
++                                GError                    **out_error)
++{
++  g_autoptr (GError) local_error = NULL;
++
++  self->src_native_buffer = meta_furios_screen_cast_stream_src_native_buffer_new (backend,
++                                                                                  width,
++                                                                                  height,
++                                                                                  fps,
++                                                                                  &local_error);
++  if (!self->src_native_buffer) {
++    if (out_error)
++      *out_error = g_steal_pointer (&local_error);
++
++    return FALSE;
++  }
++
++  if (!meta_furios_screen_cast_stream_src_native_buffer_ensure_egl_gl (self->src_native_buffer,
++                                                                       &local_error)) {
++    g_clear_object (&self->src_native_buffer);
++
++    if (out_error)
++      *out_error = g_steal_pointer (&local_error);
++
++    return FALSE;
++  }
++
++  self->use_fences = FALSE;
++
++  if (request_fences) {
++    if (meta_furios_screen_cast_stream_src_native_buffer_ensure_egl_gl_fence (self->src_native_buffer,
++                                                                              &local_error)) {
++      self->use_fences = TRUE;
++    } else {
++      g_debug ("native-buffer fence support unavailable, continuing without fences: %s",
++               local_error ? local_error->message : "unknown error");
++
++      g_clear_error (&local_error);
++    }
++  }
++
++  meta_furios_screen_cast_stream_src_native_buffer_set_use_fences (self->src_native_buffer,
++                                                                   self->use_fences);
++
++  g_signal_connect_object (self->src_native_buffer,
++                           "frame-published",
++                           G_CALLBACK (on_native_buffer_frame_published),
++                           self,
++                           0);
++
++  self->backend_type = META_FURIOS_SCREEN_CAST_STREAM_BACKEND_NATIVE_BUFFER;
++
++  return TRUE;
++}
++#endif
++
+ MetaFuriosScreenCastStream *
+ meta_furios_screen_cast_stream_new (MetaFuriosScreenCastSession *session,
+                                     GDBusConnection             *connection,
+@@ -363,46 +697,55 @@ meta_furios_screen_cast_stream_new (MetaFuriosScreenCastSession *session,
+   guint id = ++stream_counter;
+ 
+   self->object_path = g_strdup_printf ("/io/furios/Mutter/ScreenCast/Stream/u%u", id);
+-
+   self->mapping_id = g_strdup_printf ("furios-screencast-stream-%u", id);
+ 
+   guint width = 1920;
+   guint height = 1080;
+   float fps = 0.0f;
++  gboolean use_fences = FALSE;
+ 
+   int pref_w = 1920;
+   int pref_h = 1080;
+   float pref_rr = 0.0f;
+ 
+-  if (properties && g_variant_is_of_type (properties,
+-                                         G_VARIANT_TYPE_VARDICT)) {
++  MetaFuriosScreenCastStreamBackendForce force = META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_UNSET;
++
++  if (properties && g_variant_is_of_type (properties, G_VARIANT_TYPE_VARDICT)) {
+     GVariant *v = NULL;
+ 
+-    if ((v = g_variant_lookup_value (properties,
+-                                     "width",
+-                                     G_VARIANT_TYPE_UINT32))) {
++    if ((v = g_variant_lookup_value (properties, "width", G_VARIANT_TYPE_UINT32))) {
+       width = g_variant_get_uint32 (v);
+       g_variant_unref (v);
+     }
+ 
+-    if ((v = g_variant_lookup_value (properties,
+-                                     "height",
+-                                     G_VARIANT_TYPE_UINT32))) {
++    if ((v = g_variant_lookup_value (properties, "height", G_VARIANT_TYPE_UINT32))) {
+       height = g_variant_get_uint32 (v);
+       g_variant_unref (v);
+     }
+ 
+-    if ((v = g_variant_lookup_value (properties,
+-                                     "fps",
+-                                     G_VARIANT_TYPE_DOUBLE))) {
++    if ((v = g_variant_lookup_value (properties, "fps", G_VARIANT_TYPE_DOUBLE))) {
+       fps = (float) g_variant_get_double (v);
+       g_variant_unref (v);
+-    } else if ((v = g_variant_lookup_value (properties,
+-                                            "fps",
+-                                            G_VARIANT_TYPE_UINT32))) {
++    } else if ((v = g_variant_lookup_value (properties, "fps", G_VARIANT_TYPE_UINT32))) {
+       fps = (float) g_variant_get_uint32 (v);
+       g_variant_unref (v);
+     }
++
++    if ((v = g_variant_lookup_value (properties, "backend", G_VARIANT_TYPE_STRING))) {
++      const char *backend_name = g_variant_get_string (v, NULL);
++
++      force = parse_backend_force_env (backend_name);
++
++      if (force == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_UNSET)
++        g_warning ("Unknown screencast backend '%s', using automatic selection", backend_name);
++
++      g_variant_unref (v);
++    }
++
++    if ((v = g_variant_lookup_value (properties, "use-fences", G_VARIANT_TYPE_BOOLEAN))) {
++      use_fences = g_variant_get_boolean (v);
++      g_variant_unref (v);
++    }
+   }
+ 
+   const char *env = g_getenv ("MUTTER_WAYLAND_NESTED_DISPLAY_RESOLUTION");
+@@ -411,16 +754,76 @@ meta_furios_screen_cast_stream_new (MetaFuriosScreenCastSession *session,
+     height = (guint) pref_h;
+   }
+ 
++  self->width = width;
++  self->height = height;
++  self->fps = fps;
++  self->use_fences = FALSE;
++
++  self->backend_type = META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD;
++
+   MetaBackend *backend = meta_furios_screen_cast_session_get_backend (session);
+ 
+-  self->src = meta_furios_screen_cast_stream_src_memfd_new (backend,
+-                                                            width,
+-                                                            height,
+-                                                            fps,
+-                                                            error);
+-  if (!self->src) {
+-    g_object_unref (self);
+-    return NULL;
++  if (force == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_UNSET) {
++    const char *force_env = g_getenv ("MUTTER_FURIOS_SCREENCAST_BACKEND");
++    force = parse_backend_force_env (force_env);
++  }
++
++#ifdef HAVE_FURIOS_NATIVE_BUFFER
++  if (force == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_NATIVE_BUFFER ||
++      force == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_UNSET) {
++    g_autoptr (GError) nb_error = NULL;
++
++    if (!try_init_native_buffer_backend (self,
++                                         backend,
++                                         width,
++                                         height,
++                                         fps,
++                                         use_fences,
++                                         &nb_error)) {
++      if (force == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_NATIVE_BUFFER) {
++        if (nb_error)
++          g_debug ("native-buffer backend forced but unavailable, falling back to memfd: %s",
++                   nb_error->message);
++        else
++          g_debug ("native-buffer backend forced but unavailable, falling back to memfd");
++      } else {
++        if (nb_error)
++          g_debug ("native-buffer backend unavailable, falling back to memfd: %s",
++                   nb_error->message);
++        else
++          g_debug ("native-buffer backend unavailable, falling back to memfd");
++      }
++
++      self->backend_type = META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD;
++      self->use_fences = FALSE;
++    }
++  } else if (force == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_MEMFD) {
++    self->backend_type = META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD;
++    self->use_fences = FALSE;
++  }
++#else
++  if (force == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_FORCE_NATIVE_BUFFER)
++    g_debug ("native-buffer backend forced but not built, falling back to memfd");
++
++  self->backend_type = META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD;
++  self->use_fences = FALSE;
++#endif
++
++  if (self->backend_type == META_FURIOS_SCREEN_CAST_STREAM_BACKEND_MEMFD) {
++    self->src_memfd = meta_furios_screen_cast_stream_src_memfd_new (backend,
++                                                                    width,
++                                                                    height,
++                                                                    fps,
++                                                                    error);
++    if (!self->src_memfd) {
++      g_object_unref (self);
++      return NULL;
++    }
++
++    meta_furios_screen_cast_stream_src_memfd_set_dbus (self->src_memfd,
++                                                       self->connection,
++                                                       self->object_path,
++                                                       self->peer_name);
+   }
+ 
+   self->eis = meta_furios_screen_cast_stream_eis_new (backend,
+@@ -436,10 +839,5 @@ meta_furios_screen_cast_stream_new (MetaFuriosScreenCastSession *session,
+     return NULL;
+   }
+ 
+-  meta_furios_screen_cast_stream_src_memfd_set_dbus (self->src,
+-                                                     self->connection,
+-                                                     self->object_path,
+-                                                     self->peer_name);
+-
+   return self;
+ }
+diff --git a/src/meson.build b/src/meson.build
+index 881872f..01068d8 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -12,6 +12,10 @@ mutter_lib_deps = [
+   m_dep,
+ ]
+ 
++hybris_common_dep = cc.find_library('hybris-common', required: false)
++gralloc_dep = cc.find_library('gralloc', required: false)
++have_furios_native_buffer = hybris_common_dep.found() and gralloc_dep.found()
++
+ mutter_pkg_deps = [
+   cairo_dep,
+   gio_unix_dep,
+@@ -60,6 +64,17 @@ if have_egl
+   ]
+ endif
+ 
++if have_furios_native_buffer
++  mutter_pkg_private_deps += [
++    hybris_common_dep,
++    gralloc_dep,
++  ]
++
++  mutter_includes += [
++    include_directories('/usr/include/android')
++  ]
++endif
++
+ if have_libgudev
+   mutter_pkg_private_deps += [
+     gudev_dep,
+@@ -183,6 +198,10 @@ if get_option('verbose')
+   ]
+ endif
+ 
++if have_furios_native_buffer
++  mutter_c_args += [ '-DHAVE_FURIOS_NATIVE_BUFFER=1' ]
++endif
++
+ mutter_sources = [
+   'backends/edid.h',
+   'backends/edid-parse.c',
+@@ -592,6 +611,14 @@ if have_remote_desktop
+     'backends/meta-furios-screen-cast-stream-src-memfd.h',
+     'backends/meta-furios-screen-cast-memfd-protocol.h',
+   ]
++
++  # stone: FuriLabs' native-buffer screencast (gralloc through libhybris)
++  if have_furios_native_buffer
++    mutter_sources += [
++      'backends/meta-furios-screen-cast-stream-src-native-buffer.c',
++      'backends/meta-furios-screen-cast-stream-src-native-buffer.h',
++    ]
++  endif
+ endif
+ 
+ if have_wayland

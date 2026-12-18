@@ -1,0 +1,6 @@
+[Plugin]
+Id=@name@
+Name=External Desktop Quick Setting
+Types=quick-setting;
+Comment=Start or stop the external desktop streamed to a PC
+Plugin=@plugins_dir@/libphosh-plugin-@name@.so

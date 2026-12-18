@@ -1,0 +1,12 @@
+[Unit]
+Description=stone external desktop: the H.264 stream to the PC (stone-cast)
+BindsTo=stone-desktop.service
+PartOf=stone-desktop.service
+After=stone-desktop.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/stone-desktop/stone-desktop cast
+Restart=on-failure
+RestartSec=2

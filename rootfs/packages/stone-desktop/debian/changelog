@@ -1,0 +1,24 @@
+stone-desktop (3) unstable; urgency=medium
+
+  * End the external desktop's apps when it stops (ExecStopPost stop-apps):
+    they run in their own scopes and outlived it; Firefox hung without its
+    display and kept its profile, so a new Firefox never showed.
+
+ -- stone-droidian <stone@localhost>  Thu, 17 Dec 2026 23:55:00 -0500
+
+stone-desktop (2) unstable; urgency=medium
+
+  * The external desktop's sound to the PC: its apps play to a null sink,
+    stone-desktop (PULSE_SINK), and stone-audio.service streams the sink's
+    monitor to stone-view (TCP 5604, 48 kHz 16-bit stereo PCM). audio=phone
+    in ~/.config/stone/desktop keeps it on the phone.
+
+ -- stone-droidian <stone@localhost>  Thu, 17 Dec 2026 23:45:00 -0500
+
+stone-desktop (1) unstable; urgency=medium
+
+  * Initial release: the external desktop (GNOME Shell beside Phosh,
+    stone-cast, stone-input) as systemd user services; Firefox without the
+    mobile configuration on it.
+
+ -- stone-droidian <stone@localhost>  Thu, 17 Dec 2026 22:30:00 -0500

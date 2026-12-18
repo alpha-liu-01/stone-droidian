@@ -1,0 +1,47 @@
+From 6051a0241848416b2b140c4e1dc0e324e32a5575 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 18:43:44 -0500
+Subject: [PATCH 13/14] wayland/surface: Don't free a buffer whose attach
+ failed
+
+A pending buffer is held without a reference: the pending state only
+connects to its resource-destroyed signal. Commit disconnects that handler,
+then takes a reference once the buffer is attached. When the attach fails,
+commit posts an error and returns with pending->buffer still set, holding
+neither the handler nor a reference.
+
+The client is disconnected for the error. Clearing the pending state then
+finds no handler and unrefs the buffer with g_clear_object(), dropping the
+reference that belongs to the wl_buffer resource. The MetaWaylandBuffer is
+freed while its destroy listener is still linked into the resource, and
+destroying the resource right after crashes the compositor in
+wl_list_remove(), from wl_client_destroy().
+
+Seen with a GLES client whose libhybris buffers mutter couldn't import
+("Unsupported buffer format 12762"): the whole GNOME Shell went down with
+the client. Forget the buffer on that path, as the handler is gone and no
+reference was taken.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ src/wayland/meta-wayland-surface.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/src/wayland/meta-wayland-surface.c b/src/wayland/meta-wayland-surface.c
+index 27a3abe..65e8ae0 100644
+--- a/src/wayland/meta-wayland-surface.c
++++ b/src/wayland/meta-wayland-surface.c
+@@ -1018,6 +1018,13 @@ meta_wayland_surface_commit (MetaWaylandSurface *surface)
+                                   "Failed to attach buffer to surface %i: %s",
+                                   wl_resource_get_id (surface->resource),
+                                   error->message);
++
++          /* The pending state holds no reference on the buffer, only the
++           * resource-destroyed handler cleared above. Without either,
++           * clearing the state later would unref the buffer, which its
++           * wl_buffer resource still owns, and free it with its destroy
++           * listener still linked. */
++          pending->buffer = NULL;
+           return;
+         }
+ 

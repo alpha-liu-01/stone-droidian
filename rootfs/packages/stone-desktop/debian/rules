@@ -1,0 +1,9 @@
+#!/usr/bin/make -f
+%:
+	dh $@
+
+override_dh_auto_install:
+	$(MAKE) install DESTDIR=$(CURDIR)/debian/stone-desktop PREFIX=/usr
+
+override_dh_installdocs:
+	dh_installdocs README

@@ -1,0 +1,83 @@
+From e59c6a1d3903a10dced64dfe9113bb19d6e86762 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:05:56 -0500
+Subject: [PATCH] js: leave phosh's session bus names alone when
+ GNOME_SHELL_SKIP_DBUS=1
+
+Nested beside phosh, GNOME Shell still took three session bus names with
+REPLACE: org.gnome.Shell.Screenshot and org.gtk.MountOperationHandler, which
+phosh owns, and org.gtk.Notifications, which nobody owned. While the nested
+shell ran, the phone's screenshots (Power + Volume Down, phosh's menu) went to
+it and were refused ("Screenshot is not allowed"), mount dialogs would have
+shown on the external desktop, and GTK apps on the phone would have sent
+their notifications to it rather than to phosh. phosh got the first two back
+only when the nested shell stopped.
+
+With GNOME_SHELL_SKIP_DBUS=1 (FuriLabs' switch, which already skips
+shell_dbus_init() and so org.gnome.Shell), don't own these three. The objects
+are still exported, unused. Apps on the external desktop then notify
+through the portal or org.freedesktop.Notifications, phosh's.
+
+Mutter's own names (org.gnome.Mutter.ScreenCast and the rest,
+org.freedesktop.a11y.Manager) were not owned by anyone before and are kept.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ js/ui/notificationDaemon.js  |  5 ++++-
+ js/ui/screenshot.js          |  5 ++++-
+ js/ui/shellMountOperation.js | 10 +++++++---
+ 3 files changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/js/ui/notificationDaemon.js b/js/ui/notificationDaemon.js
+index 07ef7be..8942ab3 100644
+--- a/js/ui/notificationDaemon.js
++++ b/js/ui/notificationDaemon.js
+@@ -586,7 +586,10 @@ class GtkNotificationDaemon {
+ 
+         this._loadNotifications();
+ 
+-        Gio.DBus.session.own_name('org.gtk.Notifications', Gio.BusNameOwnerFlags.REPLACE, null, null);
++        // stone: nested beside phosh (GNOME_SHELL_SKIP_DBUS=1), leave this name
++        // to the phone's session: phosh has it, or the phone's apps would use it
++        if (GLib.getenv('GNOME_SHELL_SKIP_DBUS') !== '1')
++            Gio.DBus.session.own_name('org.gtk.Notifications', Gio.BusNameOwnerFlags.REPLACE, null, null);
+     }
+ 
+     _ensureAppSource(appId) {
+diff --git a/js/ui/screenshot.js b/js/ui/screenshot.js
+index 058dd1d..5e75d66 100644
+--- a/js/ui/screenshot.js
++++ b/js/ui/screenshot.js
+@@ -2445,7 +2445,10 @@ export class ScreenshotService {
+ 
+         this._lockdownSettings = new Gio.Settings({schema_id: 'org.gnome.desktop.lockdown'});
+ 
+-        Gio.DBus.session.own_name('org.gnome.Shell.Screenshot', Gio.BusNameOwnerFlags.REPLACE, null, null);
++        // stone: nested beside phosh (GNOME_SHELL_SKIP_DBUS=1), leave this name
++        // to the phone's session: phosh has it, or the phone's apps would use it
++        if (GLib.getenv('GNOME_SHELL_SKIP_DBUS') !== '1')
++            Gio.DBus.session.own_name('org.gnome.Shell.Screenshot', Gio.BusNameOwnerFlags.REPLACE, null, null);
+     }
+ 
+     async _createScreenshot(invocation, needsDisk = true, restrictCallers = true) {
+diff --git a/js/ui/shellMountOperation.js b/js/ui/shellMountOperation.js
+index 1ce3f3f..5f9277a 100644
+--- a/js/ui/shellMountOperation.js
++++ b/js/ui/shellMountOperation.js
+@@ -538,9 +538,13 @@ export class GnomeShellMountOpHandler {
+     constructor() {
+         this._dbusImpl = Gio.DBusExportedObject.wrapJSObject(GnomeShellMountOpIface, this);
+         this._dbusImpl.export(Gio.DBus.session, '/org/gtk/MountOperationHandler');
+-        Gio.bus_own_name_on_connection(Gio.DBus.session,
+-            'org.gtk.MountOperationHandler',
+-            Gio.BusNameOwnerFlags.REPLACE, null, null);
++        // stone: nested beside phosh (GNOME_SHELL_SKIP_DBUS=1), leave this name
++        // to the phone's session: phosh has it, or the phone's apps would use it
++        if (GLib.getenv('GNOME_SHELL_SKIP_DBUS') !== '1') {
++            Gio.bus_own_name_on_connection(Gio.DBus.session,
++                'org.gtk.MountOperationHandler',
++                Gio.BusNameOwnerFlags.REPLACE, null, null);
++        }
+ 
+         this._dialog = null;
+ 

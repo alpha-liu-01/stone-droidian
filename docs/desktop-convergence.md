@@ -1,0 +1,809 @@
+# Desktop convergence: investigation
+
+Goal: a desktop on an external monitor, with keyboard and mouse, from a phone whose only port is USB 2.0 without DisplayPort alternate mode. The FuriLabs FLX1s does this. Latency matters most.
+
+This is the investigation (2026-12-17): what FuriLabs built, what can be reused here, the routes open to stone, and a first measurement of the phone's hardware encoder. Nothing of the desktop is implemented yet.
+
+## Answers first
+
+- **What runs on FuriLabs' external monitor is GNOME Shell, not Phosh.** It runs *at the same time as* Phosh, in the same user session. Phosh keeps the phone's screen, and a second compositor (GNOME Shell on FuriLabs' patched mutter) draws the external desktop. It is not Phosh's built-in docked mode.
+- **Both run at once because GNOME Shell runs "nested" and offscreen.** It doesn't drive any display itself. It renders into GPU buffers, through Phosh's compositor (phoc) for GPU access, and hands each frame to a separate program. That program shows the frames on the USB display.
+- **The USB display is a DisplayLink dock** (the FLH1 Convergence Hub, Synaptics DL-6950 chip). DisplayLink compresses the picture enough for USB 2.0. Its Linux driver is open source in the kernel (`evdi`) but proprietary in userspace (DisplayLink Manager).
+- **Almost all of FuriLabs' part is open source** (GPL): the mutter and gnome-shell patches, the frame streamer, the input redirector and the External Displays app. It is built on libhybris, the same Android-GPU layer stone uses. The pieces after the streamer are not tied to DisplayLink: they work with any display that Linux exposes as a KMS device.
+
+## What FuriLabs built
+
+Read from their public repositories (github.com/FuriLabs, 2026-12-17).
+
+| Part | Repository | What it does |
+|---|---|---|
+| External Displays app | `external-displays` (Python, GTK 4) | The user's switch. It checks for the dock (USB), starts the services below, then turns the phone's screen into a touchpad, a keyboard and modifier keys for the external desktop. |
+| `externaldisplay.service` | same, `data/start-externaldisplay` | A user service. It starts `mutter-furios-screencast-streamer` and `gnome-shell --wayland --nested` on its own socket (`wayland-1`), with `GNOME_SHELL_SKIP_DBUS=1` and `GNOME_SHELL_DISABLE_OSK=1`. |
+| mutter fork | `mutter` (Debian's 50.x plus 8 commits) | See below. |
+| gnome-shell fork | `gnome-shell` | Small changes: the D-Bus services are skipped, because Phosh already owns those names on the session bus. The on-screen keyboard and IBus are turned off. D-Bus-activatable apps are launched directly in the nested setup. |
+| Streamer | `mutter-furios-screencast-streamer` (C, ~4,200 lines) | Takes mutter's frames and shows them on a DRM/KMS device (`--card 1`), with page flips timed to its vblank. |
+| Input redirector | `input-redirector` (C) | A D-Bus service. It feeds key, pointer, scroll and touch events from the app (and from chosen input devices) into the nested GNOME Shell, through the virtual keyboard and virtual pointer Wayland protocols. |
+| DisplayLink | `displaylink-driver.service`, package `evdi-userspace` | The `evdi` kernel module makes a virtual DRM device (`/sys/class/drm/card1`). DisplayLink's proprietary manager compresses whatever is shown on it and sends it to the dock. FuriLabs' repositories don't contain these parts; they come from their package archive. |
+| WiDiStream | `widistream`, `widistreamd` | A fork of gnome-network-displays: Miracast and Chromecast. Its description talks of streaming video files. `widistreamd` has a MediaTek Wi-Fi manager. It isn't part of the desktop pipeline. |
+
+**The mutter commits** (FuriLabs' `mutter`, on Debian's 50.5):
+
+| Commit | Lines | What |
+|---|---|---|
+| `a0688383f` backend: offscreen Wayland nested backend | +4,394 | GNOME Shell without a display. It connects to the host compositor (phoc) only for EGL: `eglGetPlatformDisplayEXT(EGL_PLATFORM_WAYLAND_KHR)` with pbuffer configs. It draws its monitors into offscreen Cogl framebuffers and serves apps on its own Wayland socket. The commit says why: "to run GNOME Shell headless with hardware rendering". |
+| `eb38e4d17`, `f9aa3fa2e` | +100 | Wire the backend into core and meson. |
+| `5d34f8489` backend: screencast through memfd | +3,014 | D-Bus API `io.furios.Mutter.ScreenCast`: session, stream, `GetMemfd`, `FrameReady`/`FrameReadyWithDamage`, `RequestFrame`. Frames are copied into shared memory (CPU readback). |
+| `b4c20337d` backend: native buffer backend | +2,006 | No copies. The frame is blitted on the GPU into a gralloc buffer (`eglHybrisCreateNativeBuffer`, from libhybris' `EGL_HYBRIS_native_buffer2`). The buffer's dma-buf goes over D-Bus. The streamer imports it into DRM (`drmPrimeFDToHandle`, `drmModeAddFB2WithModifiers`, linear) and flips to it. Optional Android native fences (`FrameReadyWithFence`, plane `IN_FENCE_FD`) replace a `glFinish` per frame. |
+| `84c741671`, `478a46ad5` | +1,197 | The `virtual_keyboard_unstable_v1` and `wlr_virtual_pointer_unstable_v1` protocols, for the input redirector. |
+| `730c9e873` | +39 | Set `DISPLAY` later at startup (Xwayland). |
+
+**Why this design, and why upstream GNOME can't simply be used.** Upstream mutter can run headless with virtual monitors (`--headless --virtual-monitor`, used by GNOME Remote Desktop). That uses its native backend, which needs a DRM render node with GBM. On Halium the GPU is reached only through Android's drivers via libhybris (Adreno through KGSL on stone), with no GBM. stone does have `/dev/dri/card0` and `renderD128`, but they belong to Qualcomm's display driver, which Android's composer holds, not to the GPU. FuriLabs' nested backend borrows phoc's EGL instead.
+
+**What FuriLabs says about latency:** "Less input lag when using an external monitor for interactive work", and "fewer dropped frames during demanding workloads such as video playback, screen sharing, and gaming". That's FuriLabs' post "External Display updates" (furilabs.com/blog, 2026-11-29, release 14.1.0), which gives no figures. The fences above are probably part of that.
+
+## What carries over to stone
+
+- **libhybris, gralloc, dma-buf, native fences:** the same mechanisms here. Stone's wlroots already imports gralloc buffers (`android_wlegl`), and the Adreno driver exports native fences.
+  - FLX1s is MediaTek. Its gralloc handle holds a MediaTek "gralloc_extra" fd, the dma-buf and an ashmem fd.
+  - Qualcomm's gralloc handle has a different layout. The streamer already tries each fd until one imports, so that may just work.
+  - The risk is the buffer's layout. The streamer asks for `DRM_FORMAT_MOD_LINEAR`. Qualcomm gralloc may hand out UBWC-compressed buffers for GPU-rendered usage, so the usage flags must ask for linear.
+- **GNOME Shell next to Phosh:** Droidian's archive has GNOME Shell and mutter 48.4 (Debian trixie). FuriLabs' patches are on mutter 50, so they need porting to 48 (about 10,000 added lines, mostly new files), or newer GNOME built for trixie.
+- **The phone's own frames reach phoc** through stone's wlroots (`libwlroots12a` +stone5). The nested GNOME Shell is one more phoc client for EGL, but it puts no window on the phone's screen.
+- **USB on stone:** the Type-C port is dual-role (`/sys/class/typec/port0`: `port_type` dual, now device and sink). Host mode, which a DisplayLink dock needs, is there; it hasn't been tried. Charging while hosting needs a dock that supplies power, as the FLH1 does.
+- **The kernel** has `CONFIG_DRM`, the KMS and GEM-shmem helpers, LZ4, xHCI and HID. It has no USB display driver (`CONFIG_DRM_UDL` is off; GUD is newer than 5.4). `evdi` would be an out-of-tree module, like ntsync.
+- **The hardware video encoder:** Qualcomm's Codec2 encoder, reachable through gst-droid (`droidvenc`, `docs/roadmap-05-hardware.md` item 15), and the V4L2 nodes `/dev/video32`/`33`. This is what makes streaming over a network practical.
+
+## Routes for stone
+
+USB 2.0 carries about 35–40 MB/s in practice. An uncompressed 1080p60 desktop is about 500 MB/s, so every route compresses or sends only what changed.
+
+| Route | How the picture gets out | Needs | Latency (estimate) | Open source |
+|---|---|---|---|---|
+| **A. DisplayLink dock** (FuriLabs' route) | Streamer → `evdi` → DisplayLink Manager → dock | A DisplayLink dock with power pass-through; `evdi` built for kernel 5.4; DisplayLink Manager for arm64 (FuriOS runs one, so it exists; its licence and availability are to be checked) | low, one or two frames (DisplayLink's codec) | No: DisplayLink Manager is proprietary |
+| **B. GUD display** (Generic USB Display) | Streamer → `gud` (a KMS device) → USB → a small computer acting as the display (Raspberry Pi Zero 2 W or Pi 4 in USB device mode) → HDMI | The `gud` host driver backported from Linux 5.13 to 5.4; the GUD gadget on the Pi (`notro/gud`) | very low per update (no encoder; LZ4 and damaged areas only), but full-screen motion is limited by USB 2.0 (a few full 1080p frames a second) | Yes, all of it |
+| **C. Hardware H.264 over the USB network**, PC or single-board computer as the receiver | Mutter's frames → Codec2 H.264 encoder → RTP over the existing NCM link → decode → screen | A sender (GStreamer with `droidvenc`, or V4L2); a receiver program on the PC/SBC that also sends keyboard and mouse back | about 30–60 ms in total (encode, transfer and decode, each a few ms to about 15), to be measured | Yes |
+| **D. The same over Wi-Fi** | as C, over Wi-Fi | as C | C plus Wi-Fi jitter | Yes |
+| **E. Miracast** (gnome-network-displays, FuriLabs' WiDiStream) | H.264 to any Miracast TV or dongle | Wi-Fi Direct on stone's Wi-Fi chip (untested) | usually 100–300 ms (the TV buffers) | Yes, on the phone's side |
+
+Notes on the routes:
+- **A** needs nothing new from FuriLabs: their streamer, mutter and gnome-shell would run unchanged apart from the port. It's the only route that is proven on a USB 2.0 phone. It depends on a proprietary binary and specific hardware.
+- **B** reuses the same streamer, since GUD is a KMS device too. It replaces DisplayLink with open hardware and software. The phone is the USB host, as in A, so it has the same power question. Its weak spot is bandwidth for video: GUD sends raw (LZ4-compressed) pixels, so it suits office work more than films.
+- **C** turns the arrangement around: the phone stays a USB *device*, as now, and the receiver powers it over the same cable. That also settles charging. The PC is a quick first receiver for testing; an SBC behind the monitor later makes a dock. Video and motion stay smooth, because H.264 handles them well. Latency depends on the encoder's low-latency settings (no B-frames, slices, one frame in flight), and those have to be measured on SM6375. Input goes back over the same link into the input redirector.
+- **D** is C without the cable; the latency costs are Wi-Fi's.
+- **E** works with TVs without extra hardware, but its latency suits films more than desktop work.
+
+**One more option for the desktop itself, not the transport:** phoc could add a virtual (headless) output beside the phone's screen. wlroots has the headless backend. Phosh's docked mode would then extend onto it, with one session and apps movable between screens, and frames captured with `wlr-screencopy` or dma-buf export for any of the routes above. But phoc doesn't create such outputs today, and Phosh's docked mode is a phone shell with floating windows rather than a desktop. FuriLabs chose a full GNOME Shell instead.
+
+## Suggested plan
+
+1. **The external desktop, common to every route:**
+   - Port FuriLabs' mutter commits (nested backend, memfd screencast, virtual keyboard and pointer) to Droidian's mutter 48.4, and the gnome-shell changes to 48.4.
+   - Run GNOME Shell nested next to Phosh on stone.
+   - Check it with the streamer's memfd backend writing to a file or a test sink.
+2. **The native buffer path on Qualcomm gralloc:** linear buffers, dma-buf import, native fences. This removes the CPU copies, which matters for latency at 1080p.
+3. **The input redirector and the External Displays app** (the touchpad and keyboard on the phone's screen), packaged like the Andromeda pieces.
+4. **The first transport.** Route C to a PC needs no new hardware: H.264 over the USB network with a small receiver, and measured glass-to-glass latency (a camera filming both screens, or timestamps in the frames). Route A or B follow if the hardware is at hand.
+5. **Later:** an SBC receiver as a dock (C), Wi-Fi (D), and documentation for other Halium devices (`docs/android-porting-guide.md` has the pattern).
+
+## The maintainer's answers (2026-12-17)
+
+1. **Hardware:**
+   - A DisplayLink dock, the Lenovo ThinkPad USB 3.0 Pro Dock (DK1522). Whether it works on USB 2.0 is unknown.
+   - No single-board computer. One will be bought only if the encoding side is fast enough.
+   - A Linux PC, the build machine.
+2. **Mutter 48 first:** port FuriLabs' patches to Droidian's mutter 48.4.
+3. **Encoder latency:** unknown, so measured below.
+4. **Host mode with power at the same time:** stone does it (the maintainer).
+5. **Qualcomm gralloc and linear buffers:** unknown, so still open.
+
+## The DK1522 dock
+
+Seen on the build machine, where it is plugged in:
+- Its DisplayLink device is `17e9:433f` ("ThinkPad USB 3.0 Pro Dock"), a DL-3 generation chip, connected at 5 Gbit/s.
+- The dock also has a hub (`17ef:1016`/`1017`).
+- It runs from its own power adapter, and its upstream port feeds no power back. With this dock, stone would be the USB host on battery, not charging.
+
+**On stone (2026-12-17, the maintainer plugged it in).** No driver was needed for this.
+- **The port:** it switched by itself. `/sys/class/typec/port0` went to `data_role` host and `power_role` source.
+- **Enumeration:** the xHCI controller enumerated the dock at high speed (480 Mbit/s):
+  - the hub `17ef:1016`, with a second hub `17ef:1017` behind it;
+  - the DisplayLink device `17e9:433f` (USB 2.10, one configuration, self-powered).
+- **The DisplayLink device's interfaces at USB 2.0:**
+
+  | Interface | Class | Endpoints | Driver |
+  |---|---|---|---|
+  | 0 | vendor-specific (`ff/00/03`) | bulk OUT `0x02` and bulk IN `0x84`, 512 bytes each | none yet: this is DisplayLink's video interface, for DisplayLink Manager through `evdi` |
+  | 1 | `fe/01/01` (DFU, firmware update) | | |
+  | 2–4 | USB audio | | `snd-usb-audio` ("Lenovo Audio"), working |
+  | 5–6 | CDC NCM ("Lenovo Giga Ethernet") | | none: `CONFIG_USB_NET_CDC_NCM` is off in stone's kernel |
+
+- So the dock's video function is offered over USB 2.0, and the next test is whether DisplayLink Manager drives it at a usable rate.
+- **The phone runs on its battery while hosting:** it was discharging at 281 mA (screen on, the dock attached).
+- **The USB network link is gone while the dock is attached:** the port is a host. ssh works over Wi-Fi instead (10.0.0.118, the same host key).
+
+**DisplayLink's software:**
+- `evdi` is in Droidian's archive as `evdi-dkms` 1.14.8, but it would be built against stone's 5.4 kernel as an out-of-tree module, like ntsync.
+- DisplayLink Manager is proprietary, and it encodes the picture on the phone's CPU. Its arm64 build exists, since FuriOS runs it.
+- **revdi** (github.com/FireBurn/revdi) is an early Rust rewrite of `evdi` and `libevdi`. It mentions an open DL3 control-plane driver ("vino") and starts on a DisplayLink Manager replacement, targeting DL3 docks like this one. It needs a current kernel with Rust DRM bindings, so it is no use on 5.4. Worth watching.
+
+## Measured: DisplayLink on stone over USB 2.0 (route A)
+
+**Setup (2026-12-17, the maintainer's go-ahead):**
+- **DisplayLink's Ubuntu package 6.4.0-22** (2026-10, `DisplayLink USB Graphics Software for Ubuntu6.4-EXE.zip`) from synaptics.com.
+  - Its SHA256 `7e1a81d2…296d` matches the Arch package's.
+  - The `.run` installer was unpacked without running it: its embedded tar.gz was cut out at the header's offset and checked against the header's MD5.
+  - The download and the unpacked files are on the build drive under `displaylink/`. Synaptics' licence (`LICENSE`) stays with them; nothing of it goes into this repository.
+- **`evdi` 1.15.1** (the package's `evdi.tar.gz`) built as an out-of-tree module against kernel `#23`'s tree. Same toolchain and flags as `#23` (clang 21, `LLVM=1`), so the vermagic is `5.4.283~positron/42e99ef7 SMP preempt mod_unload modversions aarch64`. It built without a change or a warning.
+- **On the phone:**
+  - the module is `/lib/modules/stone/evdi.ko`, loaded by hand with `insmod … initial_device_count=1`;
+  - `libevdi.so.1.15.1` is built on the phone;
+  - `DisplayLinkManager` (aarch64, needs glibc 2.30, `RUNPATH $ORIGIN`), its `libusb` and the `.spkg` firmware files are in `/opt/displaylink`, as the installer lays them out;
+  - DisplayLink Manager runs by hand as root from `/opt/displaylink`. There's no service and no udev rule yet, so none of this survives a reboot.
+  - Tools installed for the tests: `libdrm-dev`, `libdrm-tests`, `pkgconf`, `make`, `strace`.
+
+**What happened:**
+- `evdi` made `card1` with a `DVI-I-1` connector. DisplayLink Manager opened the dock (`/dev/bus/usb/002/…`), reset it once (it re-enumerated) and talked to it normally: it claims interface 0, and its bulk transfers complete.
+- **With the monitor on the dock's DVI port, the dock reported no monitor.** DisplayLink Manager never asked `evdi` for a display, and the connector stayed disconnected, also after a restart.
+- **On the dock's DisplayPort output it worked at once:**
+  - `evdi: Attaching to usb:2-1.1` … `Connector state: connected`;
+  - the monitor's EDID: 600×340 mm (27"), 27 modes, native 2560×1440 at 59.95 Hz.
+- DisplayLink Manager's own logs (`DisplayLinkManager.log`, `FirmwareTrace.log`) are encrypted.
+
+**Rates** (`tools/convergence/kmsflip.c`: a mode set, then page flips between two dumb buffers, waiting for each flip's event; 1920×1080):
+
+| Content | Pacing | Frames/s accepted | Flip → event, p50 / p99 (ms) | DisplayLink Manager CPU |
+|---|---|---|---|---|
+| still | as fast as accepted | 140.7 | 7.0 / 9.3 | about 91 % of a core |
+| a 256×256 square moving | as fast as accepted | 153.9 | 5.1 / 14.6 | about 107 % |
+| every pixel changing | as fast as accepted | 18.5 | 50.6 / 97.9 | about 87 % |
+| a 256×256 square moving | 60 per second (as a compositor) | 60.0, none late | 2.5 / 4.5 | 78 % |
+| nothing (picture standing) | none | — | — | about 0.1 % |
+
+**Reading the numbers:**
+- **The monitor showed the test picture correctly** (the maintainer: the gradient and the moving square).
+- **Motion stutters, even with the phone sending exactly 60 frames a second.** The flips are accepted at once, so the stutter comes after `evdi`: DisplayLink Manager takes frames at its own pace, compresses them on the CPU, and the dock shows them on its own clock, without frame pacing to the source. The kernel has no `usbmon` (`CONFIG_USB_MON` is off), so the frames that actually crossed the bus weren't counted.
+- **When the whole screen changes**, DisplayLink over USB 2.0 manages about 18 frames a second at 1080p.
+- **Desktop work** (small changes) is within its reach. Video and scrolling will look choppy.
+- **The CPU cost is real:** about one core while the picture changes, close to nothing while it doesn't.
+- **Power:** the phone drew 372 mA from its battery while hosting the dock (screen on, picture still); this dock doesn't charge it.
+- **Not measured:** the time from a flip to light on the monitor. That needs a camera, or a photodiode on the monitor.
+
+**For the routes:** DisplayLink works on stone over USB 2.0 and needs nothing beyond `evdi` and the proprietary manager, so FuriLabs' route is open as it is. Its limits are motion smoothness, about 18 fps for full-screen change at 1080p, and the CPU. Route C's encoder kept 60 fps at 1080p with every frame out in about 20 ms, so C should do better on motion. Comparing them fairly needs the same test on both, measured on the monitor.
+
+## Porting FuriLabs' mutter and gnome-shell to 48 (the maintainer: mutter 48 first, 2026-12-17)
+
+**Sources:**
+- Debian's `mutter` 48.4-2 and `gnome-shell` 48.4-1, the versions Droidian installs. They come from snapshot.debian.org, checked against the `.dsc`.
+- FuriLabs' `mutter` and `gnome-shell` at their heads of 2026-12-17. Both are on 51.0.
+- The work trees are on the build drive (`src/mutter-port/`, `src/shell-port/`), with Debian's patches applied and one commit per change.
+
+**mutter: `rootfs/patches/mutter/0001`–`0009`, as `debian/patches/stone/`.**
+- **FuriLabs' eight commits** (0001–0008, Bardia Moshiri the author):
+  - 0001, the offscreen nested backend (28 new files), applied as it is.
+  - 0002–0008 had 31 rejected hunks in 15 files: the build files, `meta-backend.c`, `meta-barrier.c`, `display.c`, `meta-context-main.c` and `meta-wayland.c`. They were ported to 48's places, each commit saying how.
+  - One real conflict: 48 still has an X11 nested backend behind `--nested`. With `wayland_nested` built in, `--nested` creates the Wayland nested backend instead, as in 51, so FuriLabs' `gnome-shell --wayland --nested` works unchanged.
+- **0009 (ours): FuriLabs' new code on mutter 48's API.** About 9,200 lines written against 51. The first build of the patched tree gave about 50 errors:
+  - **backend:** 48's synchronous `set_keymap`/`get_keymap`/`lock_layout_group` instead of `set_keymap_async` with `MetaKeymapDescription`; a cursor renderer per input device, not per sprite.
+  - **renderer:** 48 has no `MetaRendererEgl`. The Cogl renderer gets a custom winsys instead, as 48's native renderer does: a copy of Cogl's EGL winsys whose EGLDisplay is the render device's (the host compositor's, phoc on the phone, initialized here). FuriLabs' EGL hooks (pbuffer configs, a dummy surface without surfaceless contexts) are its platform vtable.
+  - **Clutter backend:** only 48's hooks; 51's sprites, key focus and cursors are gone, and so is `MetaSpriteWaylandNested`.
+  - **cursor renderer:** 48's `update_cursor` on a `MetaCursorSprite`, returning TRUE, so the stage paints the cursor into the offscreen view, and with it into the stream.
+  - **seat:** `get_pointer`/`get_keyboard`, and `query_state` per device and sequence.
+  - **input settings:** the accel profiles without a custom config.
+  - **virtual input devices:** 48's scroll event constructors; libxkbcommon 1.8's modifier names defined when missing (trixie has 1.7).
+  - **screencast:** `update_logical_state`, `meta-monitor.h`, `MetaCursorSprite`, and `meta_eis_new` taking the device types.
+- **It builds:** the whole tree compiles and links in a Debian trixie container (amd64, without libhybris, so without the native-buffer screencast). The only warning in the new code is a variable used only by the native-buffer path.
+- **The package:** `mutter 48.4-2+stone1`. The series is in `debian/patches/stone/`, and `debian/control` gains `libhybris-dev [arm64]` and `android-headers-30 [arm64]`, as FuriLabs' does. It is building on the phone with `nocheck`, where meson finds `hybris-common` and `gralloc`, so the native-buffer screencast is compiled there.
+- **Build dependencies on the phone:** checked with `apt-get -s` first. 286 packages, nothing removed. Among them are libglvnd's development files, `libgles1`, and NVIDIA's EGL-Wayland platform (for Debian's EGLStream option). These don't touch libhybris' EGL.
+
+**gnome-shell: `rootfs/patches/gnome-shell/0001`–`0007`.**
+- FuriLabs' functional commits:
+  - `GNOME_SHELL_SKIP_DBUS`: "phosh already provides all this stuff which GS can reuse". Ported: 48's `shell_dbus_init()` takes the replace flag.
+  - Apps launched on `GNOME_SHELL_WAYLAND_SOCKET` (two commits).
+  - `GNOME_SHELL_DISABLE_OSK` for the on-screen keyboard and IBus (three commits).
+  - A null mobile device.
+- Six applied cleanly. Two weren't taken: they fix code that 48 doesn't have.
+- Also not taken: the upstream, Ubuntu and speed patches in FuriLabs' branch (box shadows, the swipe tracker).
+- It compiles in the trixie container against Debian's mutter 48. The package is `gnome-shell 48.4-1+stone1`.
+
+**Built on the phone (2026-12-17):**
+- `mutter 48.4-2+stone1`: 2907 build steps, no warning in the new code. Meson found `hybris-common` and `gralloc`, so the native-buffer screencast is compiled.
+- `gnome-shell 48.4-1+stone1`. Its build needs `libpulse-dev`, which must match `libpulse0` exactly. The phone has this port's `+stone1` PulseAudio, built without `-dev` packages; its only patch is to a Bluetooth module, so the headers are the same. Droidian's `libpulse-dev` was installed with `dpkg --force-depends` for the build and removed afterwards.
+- The packages are on the build drive in `debs-stone/`.
+- Installed (with `apt-get -s` first; no removals):
+  - the mutter libraries and `-dev`, with `mutter-common` going from 48.4-2 to `+stone1`;
+  - `gnome-shell` and `gnome-shell-common`, with 9 runtime packages (6 `gir1.2-*`, `gstreamer1.0-pipewire`).
+  - GNOME Shell's session units are static, so nothing starts by itself.
+
+**First run** (`gnome-shell --wayland --nested` with FuriLabs' environment, from the session over ssh):
+- It took `wayland-1` next to phoc's `wayland-0`, made the monitor "FuriLabs-Convergence" (1920×1080) and started Xwayland on `:1`.
+- **Then it crashed on its first frame:** a NULL call in `cogl_buffer_impl_gl_unmap`, from the journal's vertex upload.
+  - Cogl's GLES2 driver offers buffer mapping when GLES 3's `glMapBufferRange` is there, but looks up `glUnmapBuffer` only with `GL_OES_mapbuffer`.
+  - Adreno 619 (OpenGL ES 3.2 V@0530.0 through libhybris) lists neither `GL_OES_mapbuffer` nor `GL_EXT_map_buffer_range`, although `glUnmapBuffer` resolves both through `eglGetProcAddress` and from `libGLESv2.so.2`. A small EGL/GLES probe on phoc's Wayland display showed all three.
+  - Mutter 51 has the same code. FuriLabs' MediaTek (Mali) driver must list the extension.
+  - **Fix: patch 0010** (`cogl/gles2`, ours, worth sending upstream). With `glMapBufferRange` and no `glUnmapBuffer`, it looks the latter up as a core function; without it, mapping through `glMapBufferRange` is not offered.
+- With only `libmutter-cogl` rebuilt and swapped in, **GNOME Shell started and stayed up**: "GNOME Shell started"; registering with GDM fails, as expected without GDM.
+- **A frame through the screencast** (`tools/convergence/furios-screencast-grab.py`, memfd stream):
+  - a valid header: 1920×1080 BGRX, 1 slot, frame counter 2;
+  - the overview, rendered offscreen on the Adreno GPU: the top bar (clock, Wi-Fi, volume, battery), the search field, the workspace with Debian's wallpaper, the dash, and the pointer.
+- **The API is a pull model:** `RequestFrame` returns at once and starts a frame if the stage has damage. `FrameReady` for the new frame is emitted on a later `RequestFrame`. The test client now polls at 60 Hz.
+- **Rebuilding** as `mutter 48.4-2+stone2`, with 0010.
+
+**Next:**
+1. Install `+stone2`, and restore the swapped Cogl library by doing so.
+2. A test client on `wayland-1`, to see apps drawn into the stream and to time a frame from the client's commit to the stream.
+3. The output routes:
+   - FuriLabs' streamer onto `evdi` (route A; the dock back on the phone);
+   - the stream into the H.264 encoder towards the PC (route C).
+4. The input redirector and the External Displays app (the phone as touchpad and keyboard).
+5. The native-buffer path on Qualcomm gralloc.
+
+## Route C, first version: H.264 from the nested desktop to the PC (2026-12-17)
+
+**The maintainer asked for it** after the DisplayLink test.
+
+**On the phone, `tools/convergence/stone-cast.c`:**
+- It polls `RequestFrame` at 60 Hz on FuriLabs' memfd screencast. Each new frame (the shared header's counter moved) is converted from BGRX to NV12 with libyuv, then queued to the vendor's Codec2 H.264 encoder through libdroidmedia (raw input, 1080p, declared at 60 fps, CBR 20 Mbit/s, a header before each sync frame).
+- The access units go to one TCP client (port 5600, `TCP_NODELAY`), each followed by an access unit delimiter.
+- `-k` repeats the last frame on a still screen. `-m` measures (below).
+
+**On this PC:** no GStreamer tools, but `mpv`/`ffplay` with NVDEC. To watch:
+
+    mpv --profile=low-latency --untimed --no-cache --hwdec=auto --demuxer-lavf-format=h264 tcp://10.15.19.82:5600
+
+**Things learned on the way:**
+- **libdroidmedia leaves the sync flag unset on encoder output.** `stone-cast` finds sync frames by their NAL units (SPS 7, IDR 5); there is about one every 2 s.
+- **Encoded frames come back stamped in nanoseconds**, though they go in as microseconds. An early `stone-cast` matched them wrongly, and showed encode times of seconds that weren't real.
+- **A raw H.264 stream has no timestamps.** ffmpeg's constant-rate output then keeps one frame per timestamp (2 frames in 12 s), so the measurement uses `-fps_mode passthrough`.
+- **The nested desktop's virtual keyboard works:** `wtype -k Escape` on `wayland-1` closed the overview (FuriLabs' patch 0006).
+- **Apps on the nested desktop:** the measurement app uses GTK's software renderer (`GSK_RENDERER=cairo`). Which apps get the GPU there was checked later ("Apps on the GPU on the nested desktop", below).
+
+**Measuring the whole chain** (`tools/convergence/latency-clock.py`, `udp-time-echo.py`, `latency-measure.py`):
+- On the nested desktop, a fullscreen window shows the phone's `CLOCK_REALTIME` (ms) as a barcode, redrawn every frame.
+- The PC estimates the clock offset from 200 UDP round trips over USB (best round trip about 1.9 ms, so the offset is good to about 1 ms).
+- `stone-cast -m` reads the barcode from each captured frame. It times drawing → capture and drawing → encoded, and sends both with each frame as an SEI user-data message.
+- On the PC, `latency-measure.py` notes each frame's arrival from the SEI, and its decoding by reading the barcode out of ffmpeg's output (software decoder, low-delay flags, cropped to the barcode).
+
+**Results** (1080p60, USB network, the phone's screen on; medians, ms):
+
+| Stage | Median | Notes |
+|---|---|---|
+| drawn → captured (the frame in shared memory) | 32–40 | the app's software drawing, compositing, mutter's readback of the frame into the memfd, and up to one 60 Hz poll |
+| captured → encoded | about 24 | conversion 2–7 ms, encoding 16–18 ms (max about 26) |
+| drawn → encoded (phone) | 56–75 | varies with the phone's load |
+| encoded → arrived on the PC | about 1 | the USB network |
+| arrived → decoded on the PC | about 22 | ffmpeg: about one frame time, plus a few ms |
+| **drawn → decoded on the PC** | **81–106** | five runs. Not included: the PC monitor's own delay, on average half a refresh plus its processing |
+
+- **On the PC, ffmpeg's settings changed little:** frame threads, slice threads, one thread and CUDA decoding all gave 81–89 ms. `h264_cuvid` produced no frames in this setup.
+- **The phone produced 45–60 new frames a second** with the measurement app drawing a full 1080p window in software at 60 Hz. The encoder kept up with every one.
+
+**So, against the estimate (35–45 ms to the monitor), the first version is at about 90–110 ms. The causes, in order:**
+1. **Capture (32–40 ms):** the memfd path reads each frame back from the GPU and copies it. The pull model adds up to a frame. FuriLabs' native-buffer path (a gralloc buffer, a GPU blit, no readback, optional fences) is compiled into `+stone2`, and is next.
+2. **Encoder input:** a CPU conversion and a copy of each 3 MB frame through libdroidmedia. A GPU conversion into a gralloc NV12 buffer handed to the encoder would remove both.
+3. **The encoder's low-latency mode:** Codec2 has Qualcomm vendor parameters for it, which libdroidmedia doesn't pass.
+4. **The receiver's decoder (about 22 ms):** a hardware decoder in a low-latency mode, or a player that shows the frame as it is decoded. The display delay is still to be measured on the monitor itself.
+
+**Still open:** the measurement app's own drawing cost (software, full screen) is part of the first figure; a normal desktop, mostly still, draws less.
+
+## Route C: the native-buffer capture (2026-12-17)
+
+**The maintainer asked to try FuriLabs' native-buffer path against the capture delay.**
+
+**How it differs from the memfd path:**
+- `CreateStream` with `backend` `native-buffer`. Mutter blits each frame on the GPU into one of three gralloc buffers (`eglHybrisCreateNativeBuffer`, `RGBX_8888`).
+- `GetNativeBufferHandle` returns each slot's serialized native handle: ints, plus two fds (the buffer's dma-buf and a 32 KB gralloc metadata buffer).
+- Frames are pushed: `FrameReady(seq, slot)` when mutter publishes one. A `RequestFrame` asks for the next capture.
+- `stone-cast -n` maps each slot's dma-buf, brackets the read with `DMA_BUF_IOCTL_SYNC`, and converts from it (`ABGRToNV12`).
+- It runs without fences (`use-fences` false, so mutter finishes rendering before publishing). A fence fd comes in the signal message, which a plain GDBus subscription can't reach.
+
+**First try: compressed buffers.**
+- The buffers were 8,392,704 bytes, 98,304 more than 1920×1080×4.
+- A dump of one (`STONE_CAST_DUMP`) was black, with scattered dots near the barcode's rows.
+- With the GPU-only usage FuriLabs chose (`HW_TEXTURE | HW_RENDER | HW_FB`), Qualcomm's gralloc allocates **UBWC**-compressed buffers. Only the GPU and the display engine read those. CPU reads of them were also slow: 15–18 ms to convert, uncached.
+- This affects FuriLabs' streamer on Qualcomm as well: it imports the same buffer into KMS as linear. Their MediaTek (Mali) phones have no UBWC.
+
+**Fix: mutter patch 0011 (ours, `+stone3`).**
+- A `cpu-read` stream property adds `GRALLOC_USAGE_SW_READ_OFTEN`, which rules UBWC out and makes the buffers cached. Without it nothing changes.
+- With it: 8,294,400 bytes (linear), a correct frame, conversion 3–4 ms.
+- Tested first with only `libmutter-16` rebuilt and swapped in. Then built as `48.4-2+stone3` and installed (`dpkg -V` clean), and checked again: usage `0x1303`, drawn → captured 16–19 ms, drawn → encoded 36–39 ms. The packages are on the build drive in `debs-stone/`.
+
+**Results** (1080p60, USB, the same measurement as above; medians, ms):
+
+| Stage | memfd | native buffers (`cpu-read`) |
+|---|---|---|
+| drawn → captured | 32–40 | **17** (max 21–28) |
+| drawn → encoded (phone) | 56–75 | **40–41** |
+| drawn → arrived on the PC | 57–76 | **42** |
+| drawn → decoded on the PC | 81–106 | **61–78** (two runs: 61 and 78) |
+| new frames a second | 45–60 | 60 |
+
+- The capture now costs about a frame time: mutter's own composite, its blit, and the push.
+- The phone's share is half what it was.
+- The PC's decoding share varied between runs, 19 and 36 ms. That's the next thing to look at, along with:
+  - the encoder (16–20 ms; Codec2's low-latency vendor parameters);
+  - its input (the CPU conversion and copy, 3–4 ms plus libdroidmedia's copy);
+  - fences, which take the `glFinish` out of mutter's frame.
+
+## Route C: the receiver (2026-12-17)
+
+**The maintainer asked to work on the decoding delay on the PC.**
+
+**Where the PC's 19–36 ms went:**
+- **Not to decoding.** `tools/convergence/stone-recv.c` calls libavcodec directly:
+  - it cuts the stream into frames at `stone-cast`'s access unit delimiters;
+  - it sends each frame to the decoder (low delay, slice threads) as soon as its last byte has arrived;
+  - it reads the barcode from the decoded luma plane.
+- Decoding takes 1.1 ms (median) in software with one or four threads, and 1.2 ms with CUDA (NVDEC). Arrived → decoded: 1 ms.
+- **So the time went into the ffmpeg command-line chain:** its H.264 parser holding each frame until the next one starts, the queues between its demuxer, decoder, filter and muxer threads, and the two pipes.
+
+**`tools/convergence/stone-view.c`, the viewer:** the same receiving and decoding, then each picture as a GTK 4 memory texture in its own YUV 4:2:0 format (`GDK_MEMORY_G8_B8_R8_420`, BT.709 narrow range), in a GtkPicture. GTK's renderer does the colour conversion on the GPU. With `-m` it takes the presentation time the compositor reports for the frame that first showed each picture (GTK's frame timings, wp_presentation).
+
+**Results** (1080p60, USB, the phone as in the native-buffer section; medians, ms):
+
+| | ffmpeg CLI chain | stone-recv / stone-view |
+|---|---|---|
+| arrived → decoded | 19–36 | **1** |
+| drawn on the phone → decoded here | 61–78 | **43** |
+| drawn on the phone → presented on the PC's screen | — | **52–56** (p99 62–65, max 64–72; five 5-s windows, 60 pictures a second) |
+
+- Decoded → presented, about 11 ms, is GTK waiting for its next frame plus the desktop compositor (here GNOME on Wayland, windowed).
+- Not included: the monitor's own processing.
+
+**Players:** `mpv` and `ffplay` read a raw H.264 stream through libavformat's demuxer and parser, so they would add the same parser wait. `stone-view` is the receiver to use; build it with `gcc -O2 -o stone-view stone-view.c $(pkg-config --cflags --libs gtk4 libavcodec libavutil)` and run `stone-view [-f] [-m]`.
+
+**Where the 52–56 ms go now:**
+1. Drawn → captured on the phone: 17 ms.
+2. Captured → encoded: about 23 ms (conversion 3–4, encoder 16–20).
+3. The USB link: 1–2 ms.
+4. Decoding: 1 ms.
+5. Presenting: about 11 ms.
+
+The encoder is now the biggest single step.
+
+## Route C: the encoder (2026-12-17)
+
+**The maintainer asked to work on the encoder delay on the phone.**
+
+**What doesn't move it:**
+- **A higher declared frame rate through libdroidmedia** (`enclat`'s new DECLARED_FPS): at 120 fps and up the encoder never produced a frame. Android's logcat aborts here, so there's no codec log.
+- **libdroidmedia's H.264 `profile` field:** ignored. The same frames came out at the same speed.
+- **Through Android's NDK MediaCodec instead** (`tools/convergence/ndkenc.c`: `libmediandk.so` loaded with libhybris' `android_dlopen`, the frame written straight into the codec's input buffer, libdroidmedia's `droid_media_init()` for the binder thread pool):
+  - defaults: 21.1 ms median, p99 about 44 ms;
+  - `priority` 0, `operating-rate` 120 or 240, `latency` 1, `max-bframes` 0, `vendor.qti-ext-enc-low-latency.enable`/`.value`: each within ±1 ms;
+  - the codec's output format lists only `priority` of these, so whether the others were taken can't be seen.
+- **Every frame queued twice**, to raise the input rate the encoder's clock follows: 37.7 ms. At 1080p each encode, even of an unchanged picture, costs about a full frame, so the encoder falls behind.
+- **The encoder's clock follows the measured input load**, not the declared rates:
+
+  | Input | p50 (ms) |
+  |---|---|
+  | 960×540 at 30 fps | 16.7 |
+  | 960×540 at 60 fps | 16.2 |
+  | 960×540 at 120 fps | 11.2 |
+  | 1920×1080 at 30 fps | 29.5 |
+  | 1920×1080 at 60 fps | 21.1 |
+
+  The kernel has no debugfs, so `msm_vidc`'s clock-scaling switches aren't reachable.
+
+**What does: the Baseline profile.** CAVLC instead of High's CABAC, `profile` 1 through the NDK.
+
+| 1080p60, NDK | min | p50 | p90 | p99 | max | frame |
+|---|---|---|---|---|---|---|
+| High (default) | 19.1 | 21.1 | 23.4 | 45.3 | 45.9 | 36.7 KB |
+| Baseline | 13.4 | 15.2 | 17.0 | 19.5 | 20.9 | 38.5 KB |
+| Baseline, `priority` 0, `operating-rate` 240, QTI low latency | 13.2 | **14.5** | 15.3 | 17.2 | 19.0 | 38.5 KB |
+
+- 6 ms faster per frame, and no long tail, for about 5 % more bits.
+- Resolution, for reference (High profile, NDK): 1600×900 20.2 ms, 1280×720 15.7 ms, 960×540 16.3 ms at p50. Below 1080p the clock drops with the load, so smaller frames gain less than their size suggests.
+
+**`stone-cast` now encodes through the NDK:**
+- Baseline, realtime priority, operating rate 240, QTI low latency (`-H` for High, to compare).
+- Each frame converted straight into the codec's input buffer, without libdroidmedia's copy.
+- With native-buffer capture (`-n`): encoding 13.7–14.4 ms average (max mostly 15–17), conversion 2.6–3.7 ms, drawn → encoded about 32 ms (was 40).
+
+**End to end** (`stone-view -m` and `stone-recv`; medians, ms):
+
+| | libdroidmedia, High | NDK, Baseline |
+|---|---|---|
+| drawn → arrived on the PC | 42 | **38** |
+| drawn → decoded on the PC | 43 | **39** |
+| drawn → presented on the PC's screen | 52–56 | **51–54** (p99 about 60) |
+
+The PC presents at its refresh (60 Hz here), which absorbs part of the gain.
+
+**Where the time goes now** (medians, ms): drawn → captured 15; conversion 3; encoding 14; USB 1–2; decoding 1; presenting about 12. On the phone, capture and encoding are left, and capture is now mutter's own frame plus the blit.
+
+## Route C: slices (2026-12-17)
+
+**The maintainer asked to send each frame in slices as they're encoded.**
+
+**The most it could gain:** a receiver shows a frame only once all its slices are decoded. Slices therefore only overlap the steps after encoding (here USB about 1 ms, decoding about 1 ms), unless the encoder delivers slices earlier than it delivers the whole frame today.
+
+**The encoder's slice settings** (from `libqcodec2_v4l2codec.so`: `qti-ext-enc-slice` with fields `mode`/`spacing`; modes `SLICEMODE_MB_COUNT = 1`, `SLICEMODE_BYTE_COUNT = 2`). Tested with `ndkenc` (Baseline, realtime priority, operating rate 240, QTI low latency; 1080p60):
+
+| Setting | Slices per frame | Output buffers per frame | Partial | First output, p50 | Complete, p50 |
+|---|---|---|---|---|---|
+| none | 1 | 1.00 | 0 | 14.5 ms | 14.5 ms |
+| `vendor.qti-ext-enc-slice.mode` 1, `.spacing` 2040 | 4 | 1.00 | 0 | 14.4 ms | 14.4 ms |
+| mode 1, spacing 1020 | 8 | 1.00 | 0 | 14.4 ms | 14.4 ms |
+| mode 2, spacing 10000 | 1 (not taken) | 1.00 | 0 | 14.4 ms | 14.4 ms |
+
+**The encoder slices the frame, but Codec2 hands the frame out in one buffer when all of it is done:**
+- no `BUFFER_FLAG_PARTIAL_FRAME`;
+- no second buffer;
+- the library has no slice-delivery mode (no "delivery" or "partial" among its strings).
+
+So on this phone slices give no earlier output, and `stone-cast` leaves them off.
+
+**Not worth trying:** splitting the picture into strips with one encoder session each. The sessions share the one video core, so the last strip is still ready only after the whole frame's work.
+
+## Route C: a 1366×768 desktop, scaled up on the PC (2026-12-17)
+
+**The maintainer asked to try encoding at 1366×768 and scaling up on the PC.**
+
+**How:**
+- The nested desktop itself runs at 1366×768 (`MUTTER_WAYLAND_NESTED_DISPLAY_RESOLUTION=1366x768`; `nested-run.sh` takes it as `NESTED_RES`). So rendering, the blit, conversion and encoding all shrink.
+- `stone-cast -n -w 1366 -h 768`.
+- `stone-view` scales the picture to its window on the GPU (GTK's picture, contain).
+- The alternative, a 1080p desktop scaled down on the phone before encoding, was not tried. It would add a CPU scaling step and soften text twice.
+
+**Details:**
+- gralloc lays the 1366-px buffers out at a 1408-px stride (`stride_pixels`); `stone-cast` reads that from the handle.
+- The encoder takes a 1366 stride as it is.
+- The measurement barcode now uses 40-px squares (1040 px wide) in all five tools, so it fits a 1366-px desktop.
+
+**The encoder alone** (`ndkenc`, Baseline, realtime priority, operating rate 240, QTI low latency, 60 fps):
+
+| | p50 | p99 | max | frame |
+|---|---|---|---|---|
+| 1920×1080, 20 Mbit/s | 14.4 ms | 22.1 ms | 23.9 ms | 38.5 KB |
+| 1366×768, 10 Mbit/s | **10.1 ms** | 12.8 ms | 13.3 ms | 19.3 KB |
+| 1366×768, 14 Mbit/s | 10.5 ms | 12.6 ms | 12.9 ms | 25.2 KB |
+
+**End to end** (the same session, back to back; USB; `stone-cast` at 20 Mbit/s for both; medians, ms):
+
+| | 1920×1080 | 1366×768 |
+|---|---|---|
+| conversion (avg) | 3.8–4.3 | 2.0–2.1 |
+| encoding (avg) | 14.9–15.3 | 10.1–10.2 |
+| drawn → captured (avg) | 14.6 | 14.1–15.4 |
+| drawn → encoded (avg) | 32 | 24–25 |
+| drawn → arrived on the PC | 38 | **31** |
+| decoding on the PC (decode call) | 1.3 | 0.8 |
+| drawn → decoded on the PC | 39 | **31** |
+| drawn → presented on the PC's screen | 48–50 (p99 57–60) | **45** (p99 47–54) |
+
+- **The phone's share falls by 8 ms.** Capture stays about one frame time, the nested desktop's own frame.
+- **On the screen it's 3–5 ms,** because the PC presents at its 60 Hz refresh: a frame that is ready 8 ms earlier often still waits for the same refresh.
+- **The cost:** the desktop really is 1366×768. Apps lay out for that size, and the PC's monitor shows it enlarged, so text is softer than at 1080p.
+
+## Apps on the GPU on the nested desktop (2026-12-17)
+
+**The question:** do apps on the external desktop lose GPU acceleration?
+
+They draw on the phone. The PC (or a single-board computer later) only decodes a video, so its GPU doesn't matter here. What matters is whether the nested mutter takes the apps' GPU buffers.
+
+**What mutter offers its clients** (`wayland-1`, listed with a small registry client):
+- `android_wlegl` v2, `wl_shm`, presentation time, viewporter, fractional scale, FIFO and commit timing.
+- No linux-dmabuf and no `wl_drm`.
+- `android_wlegl` comes from libhybris' server side: mutter binds its EGL to the display (`eglBindWaylandDisplayWL`), and libhybris then registers the protocol, as it does for phoc.
+
+**Measured** (the nested desktop at 1920×1080, 60 Hz; phoc's display for comparison):
+
+| Client | On the nested desktop | On phoc |
+|---|---|---|
+| GTK 4, GL renderer (libhybris GLES) | GPU, 58–59 fps | 117 fps |
+| GTK 4, Vulkan renderer (Turnip, drawing straight into the `android_wlegl` buffers) | GPU, 55.5 fps | 110 fps |
+| Desktop OpenGL 4.6 through Zink (`zink-run`, without the session's `LD_PRELOAD`) | GPU, 60 fps | as before |
+| `es2gears_wayland` (libhybris GLES) | **mutter refuses the buffer, and GNOME Shell crashes** | runs |
+| X11 programs (GLX) on the shell's own Xwayland | **llvmpipe (CPU)** | Zink on Turnip |
+
+So Wayland apps keep the GPU on the nested desktop, through the same `android_wlegl` path as on the phone. The 60 fps is the nested output's refresh. Two things were broken (fixed below):
+
+**1. Mutter refuses buffers that libhybris reports as `EGL_TEXTURE_EXTERNAL_WL` (0x31DA, 12762).**
+- Mutter 48 handles only the RGB, RGBA and YUV texture formats (`Unsupported buffer format 12762`), so it disconnects the client.
+- libhybris reports external for the gralloc formats it doesn't map to RGB or RGBA. GTK's RGBA buffers are fine; `es2gears`' config isn't.
+- Disconnecting the client then crashes GNOME Shell: `SIGSEGV` in `wl_list_remove` under `wl_client_destroy` (a destroy listener on freed memory). One such app takes the whole external desktop down.
+- **What to fix, in mutter:** import these buffers, and find the listener behind the crash, so that a refused buffer only disconnects its own client. Done in 0013 and 0014, below.
+
+**2. X11 programs fall back to the CPU because of Droidian's GTK workaround.**
+- The session preloads `libgtk6216workaround.so` (libdroidian-workarounds, from `/etc/profile.d/zz-tls-padding.sh`). It replaces `epoxy_has_gl_extension` to hide `GL_EXT_texture_format_BGRA8888` from GTK.
+- glamor needs that extension (`GL_EXT_texture_format_BGRA8888 required`, then `falling back to sw`), so Xwayland's hybris glamor never starts. Without DRI3, Mesa's GLX falls back to llvmpipe.
+- phoc's Xwayland runs without the preload (phoc starts from systemd, not a login shell), so it isn't affected. Mutter starts its Xwayland with its own environment, which has the preload.
+- Test Xwaylands on the nested desktop, one preload at a time:
+  - `libgtk6216workaround.so` alone breaks glamor;
+  - `libtls-padding.so` or `libglesshadercache.so` alone don't;
+  - with no preload, GLX is "zink Vulkan 1.3 (Turnip Adreno 619)", accelerated, and `glxgears` runs at 650 fps.
+- **What to fix, in mutter:** drop `libgtk6216workaround.so` from `LD_PRELOAD` in the environment mutter gives Xwayland. GTK apps that GNOME Shell launches keep it. Done in 0012, below.
+
+**Fixed in mutter `48.4-2+stone4`** (patches 0012–0014, `rootfs/patches/mutter/`):
+- **0012:** mutter leaves `libgtk6216workaround.so` out of the `LD_PRELOAD` it gives Xwayland. The rest of the preload stays, and programs started by the shell keep all of it.
+- **0013, the crash:** an upstream mutter 48 bug.
+  - A pending buffer is held without a reference, through a "resource-destroyed" handler.
+  - Commit disconnects that handler, and takes a reference only once the attach succeeds.
+  - When the attach failed, commit returned with the buffer still pending. Clearing the state later unreffed it anyway, freeing the `MetaWaylandBuffer` while its destroy listener was still linked into the `wl_buffer`. Destroying the client then crashed in `wl_list_remove`; at the fault, the listener's links were zero.
+  - Now the failure path forgets the buffer, so a refused buffer only disconnects its own client. (Not reproduced after the fix: with 0014, the only client that triggered it no longer fails.)
+- **0014, the format:** the "external" buffers are RGBX_8888 (gralloc format 2).
+  - libhybris reports RGBA as `EGL_TEXTURE_RGBA` and RGBX as external. `es2gears` asks for an RGBX buffer as well as RGBA ones, as `WAYLAND_DEBUG` on phoc shows.
+  - The Adreno driver binds an RGBX gralloc buffer as an ordinary 2D texture, so mutter now imports these as opaque 2D textures. If a driver refuses, the buffer is refused as before, with the reason.
+  - **Tried first:** a `GL_TEXTURE_EXTERNAL_OES` texture through Cogl's external EGL image support and a texture-lookup snippet, as mutter's EGLStream path does. The window showed the 2D texture bound on unit 0 (the cursor) instead, even with the snippet set to plain red. Cogl's `sampler2D` and the snippet's `samplerExternalOES` share texture unit 0. That approach also needs the extension in every shader. Dropped.
+
+**After the fix** (tested with the rebuilt `libmutter` through `LD_LIBRARY_PATH`: first from the build tree, then the library from the `+stone4` package. The package isn't installed yet; installing it needs `sudo` on the phone):
+
+| Client | On the nested desktop |
+|---|---|
+| `es2gears_wayland` (libhybris GLES, RGBX buffers) | GPU, 60 fps, drawn correctly; the shell stays up |
+| GTK 4, GL and Vulkan renderers | GPU, 59–60 fps |
+| Desktop OpenGL 4.6 through Zink | GPU, 60 fps |
+| X11 programs on the shell's Xwayland | "zink Vulkan 1.3 (Turnip Adreno 619)", accelerated; `glxgears` 780 fps |
+
+The frame grabbed from the nested desktop with all three kinds of client open shows `glxgears` with its title bar, and both `es2gears` windows drawn correctly.
+
+## Route C: keyboard and mouse from the PC (2026-12-17)
+
+**The maintainer asked for input from the PC.** Until now the PC only showed the stream.
+
+**How:**
+- **The PC side, `stone-view`:** it takes keys, pointer motion, buttons and scroll from its window (one `GtkEventControllerLegacy`, in the capture phase) and sends each one at once as a 24-byte message over TCP 5602 (`TCP_NODELAY`; `tools/convergence/stone-input.h`).
+  - The pointer goes as a position in the video frame (0–65535 on each axis), worked out from the letterboxed picture, so the window's size doesn't matter.
+  - Keys go as evdev codes, and the nested desktop applies its own keyboard layout. GTK's key repeats are dropped, because the nested desktop repeats by itself.
+  - When the window loses focus, everything held is released, so no key sticks.
+  - The first click asks GNOME on the PC to pass its system shortcuts to the window (`gdk_toplevel_inhibit_system_shortcuts`), so Super and Alt+Tab reach the phone. Two combinations stay local: Ctrl+Alt+F toggles fullscreen and Ctrl+Alt+Q quits.
+  - The PC's pointer is hidden over the picture, which shows the nested desktop's own pointer (`-c` keeps the local one; `-n` turns input off).
+- **The phone side, `tools/convergence/stone-input.c`:** it injects each message into the nested desktop through FuriLabs' virtual keyboard (`zwp_virtual_keyboard_v1`) and virtual pointer (`zwlr_virtual_pointer_v1`, absolute motion), mutter patches 0006 and 0007.
+  - It takes one client at a time, and releases every key and button still held when the client goes away.
+  - Mutter ignores the virtual keyboard's keymap and uses GNOME's layout; the protocol still requires one, so `stone-input` sends the default.
+  - The two protocol files are in `tools/convergence/protocols/` (MIT).
+
+**What didn't work at first:** typing went into GNOME Shell's own search, but Wayland apps got nothing.
+- `WAYLAND_DEBUG` on a GTK app showed `wl_keyboard.enter`, then no `key` events, and no `wl_pointer` event at all, not even for a click.
+- Mutter 48 passes input to Wayland clients only when the event's source device is *physical*. FuriLabs' nested seat created its pointer and keyboard without a device mode, so they were *floating*, and every injected event came from them. Shell actors get their events through Clutter, so the overview's search still worked.
+- **Fixed by mutter patch 0015 (`48.4-2+stone5`):** the nested seat now has a logical pointer and keyboard, plus a physical pair that the virtual devices send from, as on mutter's native backend. FuriLabs wrote the backend for mutter 51, whose input devices have no modes.
+- After the fix: Text Editor takes typing (with Shift), and clicks and scrolling reach apps (`wl_pointer` enter, motion, button and frame).
+
+**Measured** (USB, 1920×1080):
+- **The input connection:** a ping's round trip from the PC to `stone-input` and back is 2.0–2.7 ms at the median.
+- **GTK on the PC:** it hands over each input event 1.2–2.2 ms (median) after the compositor stamped it, up to about 12 ms. GTK delivers input once per frame.
+- **Input to screen:** `latency-clock.py` now counts the key presses it gets in a third barcode row. `stone-view -m -K` sends a right Shift press twice a second and times each one, on the PC's clock alone, until the count shows:
+
+  | | median | max |
+  |---|---|---|
+  | key sent → decoded on the PC | 46–60 ms | 75 ms |
+  | key sent → shown on the PC's screen | 60–75 ms | 88 ms |
+  | for comparison, the app's drawn → shown, same run | 53–57 ms | 73 ms |
+
+  So a key press takes about 15 ms more than the video path alone. About 1 ms of that is the network; the rest is the nested shell, and the app waiting for its next 60 Hz frame. The monitor's own delay comes on top of all these figures.
+
+## Route C: 120 frames a second (2026-12-17)
+
+**The maintainer asked for a 120 fps stream,** as the PC's monitor runs at 160 Hz.
+
+**The nested desktop:** its mode takes a refresh rate (`MUTTER_WAYLAND_NESTED_DISPLAY_RESOLUTION=1360x768@120`; `nested-run.sh` takes it as `NESTED_RES`), and its frame clock follows the mode. With the latency clock redrawing every frame, it rendered 111–114 frames a second.
+
+**The encoder's limit:** at 120 fps the encoder took no frames at all at 1920×1080 or 1366×768 ("0 out, 599 not queued"), but every frame at 1360×768, 1344×756 and 1280×720.
+- That fits a limit of 489,600 macroblocks a second, which is exactly 1080p60. 1360×768 at 120 is exactly at it (85 × 48 × 120), and 1366×768 is just over (86 × 48 × 120 = 495,360).
+- So 120 fps means a desktop of at most 1360×768 (or another size within the limit), scaled up on the PC.
+
+**The encoder alone** (`ndkenc`, Baseline, the same low-latency settings as `stone-cast`; medians):
+
+| | 60 fps | 120 fps |
+|---|---|---|
+| 1920×1080 | 14.4 ms | refused |
+| 1360×768 | 10.2 ms (1366×768) | 10.8 ms |
+| 1280×720 | 9.3 ms | 9.8 ms |
+
+At 120 fps a frame takes longer to encode than the 8.3 ms between frames, so the encoder works on two at once. That costs throughput nothing; each frame's own time stays about 10 ms. In the full chain, `stone-cast` measured 8.2–8.8 ms per frame at both rates.
+
+**Run:** `NESTED_RES=1360x768@120` for the nested desktop, and `stone-cast -n -w 1360 -h 768 -r 120 -b 16000000`. `-r` paces the frame requests too.
+
+**Measured** (USB, the same session, `stone-view -m -K` on a 160 Hz monitor; medians, with the 5-second windows' range):
+
+| 1360×768 | 60 Hz | 120 Hz |
+|---|---|---|
+| drawn → captured (phone) | 14.4 ms | 7.1 ms |
+| drawn → encoded (phone) | 24 ms | 18 ms |
+| drawn → decoded (PC) | 31 ms | 22 ms |
+| drawn → shown on the PC's screen | 40–44 ms (p99 49–53) | 33–35 ms (p99 37–41) |
+| key sent → shown on the PC's screen | 53–54 ms | 40–46 ms |
+
+- Capture waits for the nested desktop's next frame, so it halves with the frame time. The app also redraws sooner after a key press, at its next 120 Hz frame.
+- For comparison, the earlier 1920×1080 at 60 Hz: 48–50 ms drawn → shown, and 60–75 ms key → shown.
+
+**The cost on the phone** (the latency clock redrawing every frame; CPU in % of one core; GPU busy from KGSL's `gpubusy`, averaged over 1-s samples):
+
+| | 60 Hz | 120 Hz |
+|---|---|---|
+| gnome-shell | 18 % | 37 % |
+| stone-cast | 15 % | 41 % |
+| the app (latency clock) | 6 % | 14 % |
+| GPU busy (266 MHz) | 4 % | 7 % |
+
+**Left:** on the PC, a picture is shown about 12 ms after it's decoded, two frames of the 160 Hz monitor. That's GTK painting at its next frame, then the PC's compositor; fullscreen with direct scanout may shorten it.
+
+## The external desktop's scale, and Firefox (2026-12-17)
+
+**Scale.** The maintainer saw the desktop's size change between runs.
+- The nested backend reports one physical size for every mode: 344 × 194 mm, a 15.6-inch laptop screen (`meta-gpu-wayland-nested.c`).
+- So mutter's automatic scale comes out at 1 at both 1920×1080 (about 142 dpi) and 1360×768 (about 100 dpi). The top bar is 32 px high in frames at both resolutions.
+- What changed is the resolution: a 1360×768 desktop has fewer pixels, and the PC stretches it about 1.4 times wider, so everything looks bigger.
+- **Where the settings are:**
+  - The resolution and rate are `NESTED_RES` (`tools/convergence/nested-run.sh`).
+  - The Settings app's Displays panel talks to `org.gnome.Mutter.DisplayConfig` on the session bus, which belongs to Phosh's compositor. The nested shell doesn't register its D-Bus names (`GNOME_SHELL_SKIP_DBUS`, FuriLabs' gnome-shell patch), so nothing in Settings reaches the external desktop. FuriLabs' External Displays app takes that role on the FLX1s.
+  - Mutter would read a scale for the nested monitor from `~/.config/monitors.xml` (none exists; not tried). The connector's name follows the mode, `WLNEST-1360x768`, when `NESTED_RES` is set.
+  - The scale can't go below 1, so 1360×768 can't show more than it does. Fonts alone follow `org.gnome.desktop.interface text-scaling-factor`, but that's in the same dconf database as the phone's Phosh.
+
+**Firefox showed mobile pages.**
+- Droidian's `firefox-mobile-config` (mobile-config-firefox 5.5, `/usr/lib/mobile-config-firefox/`) loads a module at every start that sets *default* preferences.
+  - The user agent becomes Firefox's desktop one with `Mobile;` added (`UserAgentManager.sys.mjs`).
+  - `dom.maxtouchpoints.testing.value` becomes 1 (pages see a touchscreen), and `browser.uidensity` becomes touch.
+  - Its per-site rules still send desktop or Android user agents to some sites (Google, YouTube and others).
+- **By hand:** in `about:config`, set `general.useragent.override` to `Mozilla/5.0 (X11; Linux x86_64; rv:158.0) Gecko/20100101 Firefox/158.0` (mobile-config-firefox's own desktop string) and `dom.maxtouchpoints.testing.value` to -1. An empty override doesn't work: Firefox then sends no user agent at all (checked with a page that echoes it).
+- **Not enough: the per-site rules.** With the desktop user agent set by hand, `youtube.com` still went to `m.youtube.com`, as the maintainer found.
+  - mobile-config-firefox rewrites the user agent of each request to some sites, whatever the profile says, and `youtube.com` (not `www.youtube.com`) gets Android's.
+  - Shown with a logging proxy: `youtube.com`, then `m.youtube.com`.
+  - Firefox's autoconfig loads mobile-config-firefox, and autoconfig is switched on by a file in `/usr/lib/firefox/defaults/pref`, read before any profile. So no profile setting turns it off.
+- **Automated:** `tools/convergence/desktop/bin/stone-desktop-firefox` runs plain desktop Firefox for the external desktop. It needs no root.
+  - It runs Firefox from a mirror of `/usr/lib/firefox` in `~/.cache/stone-desktop-firefox`, refreshed at each start, so it follows Firefox updates.
+  - The mirror is symlinks to everything, except that its `defaults/pref` leaves out mobile-config-firefox's file and keeps Droidian's hybris GPU preferences. The small launcher binary is a copy, because Firefox finds its directory from its executable's real path.
+  - So there's no autoconfig, no mobile user agent, no fake touch points and no mobile styles: plain desktop Firefox.
+  - It runs on its own profile, `~/.mozilla/firefox/stone-desktop`. That is also what lets it run beside the phone's Firefox. A window on the default profile would open in the phone's instance, on the phone's screen.
+  - An earlier version set the user agent and the rest through the profile's `user.js`. The wrapper removes those settings while that profile isn't running.
+- **The launcher:** `desktop/share/applications/firefox.desktop` has the system launcher's id and runs the wrapper.
+  - `nested-run.sh` puts `desktop/share` first in `XDG_DATA_DIRS` and `desktop/bin` first in `PATH`, for the nested shell and every app it starts. So Firefox from the external desktop's overview or dash, and links opened from its apps, get the desktop Firefox, while the phone's Phosh keeps the system launcher.
+- **Checked:**
+  - Firefox launched from the nested overview runs on that profile, and sends the desktop user agent with no touch points.
+  - Through the logging proxy, the mirror's Firefox goes from `youtube.com` to `www.youtube.com` and gets YouTube's desktop layout; the system Firefox goes to `m.youtube.com`.
+  - The mirror's profile never gets mobile-config-firefox's log, so it isn't loaded.
+- **For the image later:** the same could be done system-wide, with a preference file that points autoconfig at a script that loads mobile-config-firefox only outside the external desktop (autoconfig can read the environment). That needs root.
+
+## H.265, bitrate and sync frames (2026-12-17)
+
+**The maintainer saw compression noise at times, and asked whether H.265 would help.**
+- `ndkenc` takes another codec now (`NDKENC_MIME=video/hevc`).
+- At 1360×768 and 120 fps, with noise and motion as content (a worst case), medians:
+
+| | encode | frame |
+|---|---|---|
+| H.264, 16 Mbit/s | 10.8 ms | 16 KB |
+| H.264, 32 Mbit/s | 10.9 ms | 29 KB |
+| H.264, 48 Mbit/s | 10.9 ms | 40 KB |
+| H.265, 16 Mbit/s | 16.5 ms (p90 28) | 16 KB |
+| H.265, 32 Mbit/s | 32 ms, and falling behind | 28 KB |
+
+- **H.265 is out.** It takes at least half as long again per frame on this encoder, and at 120 fps it can't keep up.
+- **A higher H.264 bitrate costs no encoding time.** USB 2.0 carries about 280 Mbit/s; a 40 KB frame takes about 1 ms on the cable.
+
+**Changed in `stone-cast`:**
+- 40 Mbit/s by default (was 16–20).
+- **Sync frames only when needed.** A sync frame came every 2 s, and at a fixed bitrate each one is squeezed hard, which shows as a burst of noise. The stream is TCP, so there's no loss for a sync frame to repair.
+  - Now a sync frame comes when a client connects: `stone-cast` asks the encoder for one (`request-sync` through `AMediaCodec_setParameters`) and encodes the last captured frame again, so even a still screen shows at once.
+  - Otherwise one comes every `-g` seconds (default 3600).
+  - Checked: with a still screen, a new client got a 39 KB sync frame with its headers at once; while the screen changed, no sync frames followed.
+- `-l ADDR` for both `stone-cast` and `stone-input`: the address to listen on. Anyone who reaches the ports can watch the desktop or type into it, so the package listens on the USB link's address only (10.15.19.82).
+
+## Packaged: `stone-desktop` and its quick setting (2026-12-17)
+
+**The maintainer asked to package it.** Until now the external desktop ran from scripts copied to `/tmp`, with mutter installed by hand.
+
+**`stone-desktop` (`rootfs/packages/stone-desktop/`):**
+- `stone-cast`, `stone-input`, `nested-run.sh` and `/usr/lib/stone-desktop/stone-desktop` (which reads the settings and runs each part), and the Firefox overrides in `/usr/share/stone-desktop`. The sources stay in `tools/convergence`, and `prepare.sh` assembles the package source.
+- **systemd user units:**
+  - `stone-desktop.service` runs the nested shell.
+  - `stone-cast.service` and `stone-input.service` are bound to it (`BindsTo=`, `PartOf=`), so starting or stopping the desktop starts or stops them too.
+  - `stone-cast` waits for the nested shell's screencast service (`gdbus wait`), and `stone-input` for its Wayland socket; both restart on failure.
+  - The units inherit the user manager's environment: the hybris preload, and phoc's `WAYLAND_DISPLAY`.
+- **Settings** in `~/.config/stone/desktop`:
+  - `mode=smooth`: 1360×768 at 120 Hz, the default.
+  - `mode=sharp`: 1920×1080 at 60 Hz.
+  - `listen=`: default 10.15.19.82.
+  - `bitrate=`: default 40 Mbit/s.
+- It depends on mutter `48.4-2+stone5` and gnome-shell `48.4-1+stone1`, which are now in `rootfs/stone-debs.lock` with the two new packages.
+- In the image, they add GNOME Shell and its small dependencies: introspection packages, `libeis1`, `libgnome-autoar` and the PipeWire GStreamer plugin. The image installs no Recommends, so `gdm3` and the rest stay out.
+
+**`phosh-stone-desktop-quick-setting`:**
+- A tile "Desktop": a tap starts or stops `stone-desktop.service` through systemd's user manager on D-Bus, and the tile follows the unit's `ActiveState`.
+- Its page (phosh's status page, which phosh exports) picks smooth or sharp. A new mode restarts a running desktop.
+- It's in the image's quick-settings list (`20_stone_phosh.gschema.override`).
+
+**On the PC:** `stone-view`, built from `tools/convergence/stone-view.c`.
+
+**Tested on the phone** (installed in place, not flashed, so the maintainer's own installs stayed):
+- **Starting:** a tap on the tile brought up all three units within 2 s, with both ports listening on 10.15.19.82, and the tile turned active. The PC got a sync frame with its headers at once, and a key sent through `stone-input` opened the overview.
+- **Modes:** choosing Sharp on the tile's page wrote `mode=sharp` and restarted the desktop. A new shell and `stone-cast -w 1920 -h 1080 -r 60` were up within 4 s, with `stone-input` back too (`PartOf=`). Smooth went back to 1360×768 at 120 Hz.
+- **Stopping:** a second tap stopped all three units, and the nested Wayland display went away.
+- **phosh reads its plugins only at its start,** so the tile appears after `systemctl restart phosh.service` (or a new session) on a phone that installs it. A new image has it from the first boot.
+- **Two tile fixes (version 2):** the status page was created hidden (GTK 3) and opened empty, and "Desktop: smooth" didn't fit the tile. The label is now "Desktop" (active while running), or "Starting…"/"Stopping…".
+
+**Found while testing: the nested shell took phosh's bus names.**
+- With the desktop running, the phone's screenshots were refused ("Screenshot is not allowed").
+- Comparing the session bus with the desktop stopped and running: GNOME Shell's JavaScript took `org.gnome.Shell.Screenshot` and `org.gtk.MountOperationHandler` from phosh (both owned with `REPLACE`), and took `org.gtk.Notifications`, which nobody had. Through that, the phone's GTK apps would have sent their notifications to the nested shell. FuriLabs' `GNOME_SHELL_SKIP_DBUS` skipped only the C side's `org.gnome.Shell`.
+- **gnome-shell patch 0008 (`48.4-1+stone2`):** with `GNOME_SHELL_SKIP_DBUS=1`, the shell doesn't own those three.
+  - Checked first through `G_RESOURCE_OVERLAYS` with the three changed files, then with the package. phosh keeps the names, and a screenshot by the well-known name works while the desktop runs.
+  - Apps on the external desktop now notify through phosh, on the phone.
+- New names that took nothing from phosh are left: mutter's `org.gnome.Mutter.ScreenCast` and the others, `org.freedesktop.a11y.Manager`, `org.gnome.Shell.Introspect`, `AudioDeviceSelection` and `Wacom.PadOsd`.
+
+## Route C: the external desktop's sound (2026-12-17)
+
+**The maintainer asked for the sound to go with the picture.** It played on the phone's speaker.
+
+**How:**
+- **Kept apart from the phone's sound:** while the external desktop runs, a PulseAudio null sink `stone-desktop` exists (`stone-desktop.service`'s `ExecStartPre`/`ExecStopPost`). The nested shell and every app it starts get `PULSE_SINK=stone-desktop`, so they play to it. Calls and apps on the phone keep the phone's sinks.
+- **`stone-audio` on the phone** (`tools/convergence/stone-audio.c`, `stone-audio.service`) records the sink's monitor at 48 kHz, 16-bit stereo, in 5 ms chunks (PulseAudio's simple API).
+  - It sends them over TCP 5604 on the USB address, uncompressed: 1.5 Mbit/s, small beside the video's 40, with no codec delay. Over Wi-Fi, Opus would make sense.
+  - Each chunk carries its capture time (`stone-audio.h`).
+- **`stone-view` on the PC** plays the chunks through PulseAudio (PipeWire's, on the PC) from its own thread, with about 30 ms in the output buffer (`-a MS`).
+  - The phone's and the PC's sample clocks drift apart, by tens of ppm, which is about 0.2 s an hour. So whenever more than two chunks wait in the socket, or the output holds more than 45 ms, a 5 ms chunk is dropped.
+  - `-A`: no sound.
+- **`audio=phone`** in `~/.config/stone/desktop` keeps the external desktop's sound on the phone.
+
+**Measured** (a quiet 440 Hz tone played into the sink, `stone-view -m`):
+- Capture on the phone → leaving the PC's speakers (estimated as now plus PulseAudio's output latency, corrected for the clock offset between phone and PC): 20–25 ms at the median, up to 29 ms.
+- 200 chunks a second; 4 dropped as the buffer settled, none after.
+- **Sync:** the picture takes 33–35 ms from an app's frame to the PC's screen in the smooth mode. An app plays its sound and shows the matching frame at about the same time, so the sound arrives about 10 ms before the picture. Sound up to about 45 ms early is not noticed (ITU-R BT.1359), so no delay is added. Not measured with a video.
+
+**The maintainer's test:** YouTube Music in Firefox on the external desktop plays on the PC.
+
+**The volume slider** on the external desktop moved the phone's speaker volume: GNOME Shell's slider follows the server's default sink.
+- The null sink's volume does scale its monitor (a test tone's peak: 27439 at 100 %, 412 at 25 %).
+- **gnome-shell patch 0009 (`48.4-1+stone3`):** with `PULSE_SINK` set, the output slider controls that sink, and the output device list is left out, because choosing an output there would move the phone's default sink.
+- Checked through `G_RESOURCE_OVERLAYS`: scrolling over the volume icon took `stone-desktop` from 100 % to 90 %, and the phone's speaker stayed at 52 %.
+- Installed, the maintainer confirmed the slider works. Half way sounds like about a quarter as loud: PulseAudio maps the slider cubically, so 50 % is 12.5 % amplitude (−18 dB), as on the phone's own slider. The volume is applied once (`flat-volumes = no`, and 25 % gave 25 %³ of the level). Before this change, the slider the maintainer had tried was the microphone's.
+
+**Apps outlived the external desktop.**
+- After the desktop restarted, Firefox didn't open on it any more: each start timed out ("Startup of app 'Firefox' … timed out").
+- A Firefox started under the previous desktop was still running. Apps the nested shell starts run in their own systemd scopes (`app-gnome-firefox-PID.scope`), outside `stone-desktop.service`, so stopping the service didn't end them.
+- Left without its display, Firefox hung instead of exiting, and kept its profile. Each new Firefox handed its window to it.
+- **`stone-desktop` 3:** after the desktop stops, or its shell exits, `stop-apps` (`ExecStopPost`) ends every process of the user's with `WAYLAND_DISPLAY=wayland-1`: the apps the nested shell started, X11 ones included. The nested shell itself is a client of phoc's `wayland-0`. Checked: Text Editor started from the external desktop's overview was ended, and nothing else.
+
+## Measured: the hardware H.264 encoder
+
+**`droidvenc` (gst-droid) cannot encode a desktop as it stands.** Its sink pad takes only `video/x-raw(memory:DroidVideoMetaData)`, the camera's buffers for recording.
+
+The library under it, libdroidmedia, does take raw frames (`DroidMediaCodecEncoderMetaData.meta_data = 0`). The vendor's encoder lists these input formats:
+- `0x15` NV12;
+- `0x13` I420;
+- `0x14`, `0x27` and `0x7f420888`, the flexible YUV formats;
+- `0x7f000789`, Qualcomm's aligned NV12.
+
+It takes no RGB, so the desktop's frames need a conversion to YUV first, on the GPU.
+
+**The test:** `tools/convergence/enclat.c` feeds timed NV12 frames to the hardware H.264 encoder: CBR, a header before each sync frame, and noise with a moving block as content. It reports the time from queueing a frame to its encoded output. That includes copying the frame into the codec's input buffer, but no capture, conversion or transport. 600 frames (300 at 30 fps), the first 10 dropped from the figures.
+
+| Mode | Bitrate | Screen on: p50 / p90 / p99 / max (ms) | Screen off: p50 / p99 (ms) | Average frame |
+|---|---|---|---|---|
+| 1920×1080, 60 fps | 20 Mbit/s | 19.6 / 21.5 / 22.6 / 28.4 | 31.0 / 47.5 | 41 KB |
+| 1920×1080, 30 fps | 12 Mbit/s | 23.7 / 24.9 / 26.1 / 26.2 | 45.3 / 54.2 | 49 KB |
+| 1280×720, 60 fps | 10 Mbit/s | 14.1 / 15.1 / 17.3 / 23.4 | 26.8 / 33.2 | 21 KB |
+
+- **It keeps up:** every frame came out at 1080p60, about one frame time behind its input.
+- **Declaring 30 fps makes it slower** than declaring 60 fps. The encoder clocks itself by the declared rate, so a low-latency stream should declare the highest rate.
+- **The phone's screen state matters a lot.** With the screen off, mobile-power-saver's power settings make every step slower: the median goes from 20 to 31 ms at 1080p60. A convergence mode where the phone's own screen goes dark must keep the phone in its screen-on performance state. FuriLabs' app has a "power profile overdrive" switch for this.
+- **The other steps of route C, estimated, not measured:**
+  - RGB to NV12 on the GPU: a few ms;
+  - the transfer of a 40 KB frame over USB 2.0: about 1–2 ms;
+  - hardware decoding on a PC: a few ms;
+  - waiting for the monitor's next refresh: on average half a frame, 8 ms at 60 Hz.
+  
+  With the encoder's 20 ms, that's roughly 35–45 ms from the composed frame to the monitor at 1080p60, and less at 720p. To be measured end to end.
+- **Copies:** the frame is copied into the encoder (the test's raw path). Feeding gralloc buffers directly, as the camera path does, would remove copies and probably some milliseconds.
+
+**For the single-board-computer decision:** with these numbers, route C at about 40 ms is close to what a DisplayLink dock should give. A DisplayLink dock also compresses, in DisplayLink Manager on the phone's CPU, but its latency on this phone is unmeasured. Test C with the PC first, end to end; that settles whether an SBC is worth buying.
+
+## Open questions
+
+- Apps on the nested desktop: buffer formats other than RGBA and RGBX from libhybris are still refused (none seen yet).
+
+- Qualcomm gralloc: a linear dma-buf for the screencast's native buffers (route A or B scanout); for route C, a YUV buffer the encoder takes directly.
+- The DK1522 on stone: working on DisplayPort (above). Open: why the DVI port reports no monitor; the time from a flip to the monitor; making it start by itself (a service, a udev rule, `evdi` at boot).
+- The end-to-end latency of route C to the PC.
+
+## Sources
+
+- FuriLabs repositories, read 2026-12-17: `external-displays`, `mutter-furios-screencast-streamer`, `mutter` (commits listed above), `gnome-shell`, `input-redirector`, `widistream`, `widistreamd`. All on github.com/FuriLabs.
+- FuriLabs blog, "External Display updates", 2026-11-29: https://furilabs.com/blog/external-display-updates/
+- Notebookcheck on the FLH1 Convergence Hub (DL-6950, HDMI outputs), 2026-01-28: https://www.notebookcheck.net/FuriLabs-Convergence-Hub-turns-smartphones-into-PC-replacement-with-8-ports.1214461.0.html
+- DisplayLink `evdi` (the kernel module and library are open; the manager is not): https://github.com/DisplayLink/evdi
+- revdi, a Rust rewrite of evdi, with work towards an open DL3 stack: https://github.com/FireBurn/revdi
+- libdroidmedia's codec API (`droidmediacodec.h`): https://github.com/sailfishos/droidmedia
+- GUD, the Generic USB Display (host driver in Linux 5.13, gadget out of tree): https://github.com/notro/gud and https://www.phoronix.com/news/Generic-USB-Display-GUD-5.13
+- Phosh docked-mode reports (external displays on the PinePhone and Librem 5): https://forums.puri.sm/t/questions-about-using-phosh-in-docked-mode-with-an-external-monitor/15831
+- On the phone (2026-12-17): `/sys/class/typec/port0`, the kernel config, `apt-cache policy` for gnome-shell, mutter, evdi-dkms, wayvnc, gnome-remote-desktop and gnome-network-displays.

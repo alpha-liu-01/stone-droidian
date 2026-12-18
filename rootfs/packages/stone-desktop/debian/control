@@ -1,0 +1,26 @@
+Source: stone-desktop
+Section: x11
+Priority: optional
+Maintainer: stone-droidian <stone@localhost>
+Build-Depends: debhelper-compat (= 13), pkgconf, libdroidmedia-dev, libhybris-common1,
+ libyuv-dev, libglib2.0-dev, libwayland-dev, libwayland-bin, libxkbcommon-dev, libpulse-dev
+Standards-Version: 4.6.2
+
+Package: stone-desktop
+Architecture: arm64
+Depends: ${shlibs:Depends}, ${misc:Depends}, gnome-shell (>= 48.4-1+stone1),
+ libmutter-16-0 (>= 48.4-2+stone5), libglib2.0-bin, pulseaudio-utils
+Description: external desktop for stone: GNOME Shell beside Phosh, streamed to a PC
+ The phone side of stone's desktop convergence over USB (route C of
+ docs/desktop-convergence.md in stone-droidian):
+  - stone-desktop.service: GNOME Shell nested beside Phosh, offscreen
+    (FuriLabs' mutter and gnome-shell, ported to 48 with stone's patches);
+  - stone-cast.service: its frames, H.264 from the hardware encoder, over TCP
+    to stone-view on the PC;
+  - stone-input.service: keyboard and mouse from stone-view, through the
+    nested desktop's virtual keyboard and pointer;
+  - stone-audio.service: the external desktop's sound (its apps play to a
+    null sink) to stone-view, uncompressed;
+  - Firefox on the external desktop without Droidian's mobile configuration.
+ Start and stop it with phosh-stone-desktop-quick-setting, or
+ systemctl --user start stone-desktop.service.

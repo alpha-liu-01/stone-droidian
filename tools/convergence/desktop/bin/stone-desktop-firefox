@@ -1,0 +1,52 @@
+#!/bin/sh
+# stone-desktop-firefox: Firefox for the external desktop, without Droidian's
+# mobile configuration (docs/desktop-convergence.md).
+#
+# Droidian's firefox-mobile-config (mobile-config-firefox 5.5) is loaded by
+# Firefox's autoconfig, which its file in /usr/lib/firefox/defaults/pref
+# switches on. At every start it sets a mobile user agent and fake touch
+# points as defaults, and it rewrites the user agent of every request to
+# some sites, whatever the profile says: youtube.com gets Android's and is
+# redirected to m.youtube.com. A profile can't turn autoconfig off.
+#
+# So this runs Firefox from a mirror of /usr/lib/firefox in
+# ~/.cache/stone-desktop-firefox: symlinks to everything, except that its
+# defaults/pref leaves out mobile-config-firefox's file (Droidian's hybris
+# GPU preferences stay) and the small launcher binary is a copy (Firefox
+# finds its directory from its executable's real path). That is plain desktop
+# Firefox. The mirror is refreshed at each start, so it follows updates.
+#
+# It runs on its own profile, ~/.mozilla/firefox/stone-desktop. That is also
+# what lets it run beside the phone's Firefox: a window on the default profile
+# would open in the phone's instance, on the phone's screen.
+F=/usr/lib/firefox
+M="${XDG_CACHE_HOME:-$HOME/.cache}/stone-desktop-firefox"
+P="$HOME/.mozilla/firefox/stone-desktop"
+
+mkdir -p "$M/defaults/pref" "$P"
+for f in "$F"/*; do
+  n=$(basename "$f")
+  case "$n" in
+    firefox|firefox-bin|defaults|mobile-config-*) ;;
+    *) ln -sfn "$f" "$M/$n" ;;
+  esac
+done
+cmp -s "$F/firefox" "$M/firefox" || cp "$F/firefox" "$M/firefox"
+ln -sfn firefox "$M/firefox-bin"
+for p in "$F"/defaults/pref/*.js; do
+  n=$(basename "$p")
+  case "$n" in mobile-config-*) ;; *) ln -sfn "$p" "$M/defaults/pref/$n" ;; esac
+done
+# links to files that went away with an update
+find "$M" "$M/defaults/pref" -maxdepth 1 -xtype l -delete 2>/dev/null
+
+# The previous version of this script set these through user.js; Firefox kept
+# them in prefs.js. Drop them while this profile isn't running.
+if [ ! -L "$P/lock" ]; then
+  rm -f "$P/user.js"
+  [ -f "$P/prefs.js" ] && sed -i -e '/"general\.useragent\.override"/d' \
+    -e '/"dom\.maxtouchpoints\.testing\.value"/d' -e '/"browser\.uidensity"/d' \
+    -e '/"mcf\./d' "$P/prefs.js"
+fi
+
+exec "$M/firefox" --profile "$P" "$@"

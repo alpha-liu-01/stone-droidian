@@ -1,0 +1,50 @@
+# stone-desktop: the phone side of the external desktop (route C,
+# docs/desktop-convergence.md). prepare.sh puts the sources from
+# tools/convergence next to this file.
+PREFIX ?= /usr
+LIBDIR = $(PREFIX)/lib/stone-desktop
+SHAREDIR = $(PREFIX)/share/stone-desktop
+UNITDIR = $(PREFIX)/lib/systemd/user
+MULTIARCH := $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
+CFLAGS ?= -O2
+CFLAGS += -Wall
+CPPFLAGS ?=
+LDFLAGS ?=
+
+all: stone-cast stone-input stone-audio
+
+stone-cast: stone-cast.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I/usr/include/droidmedia $$(pkg-config --cflags gio-unix-2.0) \
+	  -o $@ $< $(LDFLAGS) -ldroidmedia /usr/lib/$(MULTIARCH)/libhybris-common.so.1 \
+	  -lyuv $$(pkg-config --libs gio-unix-2.0) -ldl -lpthread
+
+stone-audio: stone-audio.c stone-audio.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ stone-audio.c $(LDFLAGS) \
+	  $$(pkg-config --cflags --libs libpulse-simple) -lpthread
+
+vk.h: protocols/virtual-keyboard-unstable-v1.xml
+	wayland-scanner client-header $< $@
+vk.c: protocols/virtual-keyboard-unstable-v1.xml
+	wayland-scanner private-code $< $@
+vp.h: protocols/wlr-virtual-pointer-unstable-v1.xml
+	wayland-scanner client-header $< $@
+vp.c: protocols/wlr-virtual-pointer-unstable-v1.xml
+	wayland-scanner private-code $< $@
+
+stone-input: stone-input.c stone-input.h vk.h vk.c vp.h vp.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ stone-input.c vk.c vp.c $(LDFLAGS) \
+	  $$(pkg-config --cflags --libs wayland-client xkbcommon)
+
+install: all
+	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(UNITDIR) \
+	  $(DESTDIR)$(SHAREDIR)/bin $(DESTDIR)$(SHAREDIR)/share/applications
+	install -m 755 stone-cast stone-input stone-audio stone-desktop nested-run.sh $(DESTDIR)$(LIBDIR)/
+	install -m 755 desktop/bin/stone-desktop-firefox $(DESTDIR)$(SHAREDIR)/bin/
+	install -m 644 desktop/share/applications/firefox.desktop $(DESTDIR)$(SHAREDIR)/share/applications/
+	install -m 644 systemd/stone-desktop.service systemd/stone-cast.service \
+	  systemd/stone-input.service systemd/stone-audio.service $(DESTDIR)$(UNITDIR)/
+
+clean:
+	rm -f stone-cast stone-input stone-audio vk.h vk.c vp.h vp.c
+
+.PHONY: all install clean

@@ -1,0 +1,12 @@
+[Unit]
+Description=stone external desktop: keyboard and mouse from the PC (stone-input)
+BindsTo=stone-desktop.service
+PartOf=stone-desktop.service
+After=stone-desktop.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/stone-desktop/stone-desktop input
+Restart=on-failure
+RestartSec=2

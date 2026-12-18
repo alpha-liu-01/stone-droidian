@@ -1,0 +1,46 @@
+stone-desktop: the external desktop for stone (Redmi Note 12 5G)
+
+GNOME Shell runs nested beside Phosh, offscreen, on its own Wayland display
+(wayland-1). Its frames go to a PC as an H.264 stream over the USB network,
+and the PC's keyboard and mouse come back the same way. See
+docs/desktop-convergence.md in stone-droidian (route C).
+
+On the phone
+  Start and stop it with the "External desktop" quick setting
+  (phosh-stone-desktop-quick-setting), whose menu also picks the mode, or:
+    systemctl --user start stone-desktop.service
+    systemctl --user stop stone-desktop.service
+  stone-desktop.service runs the nested shell and pulls in stone-cast.service
+  (the stream, TCP 5600), stone-input.service (keyboard and mouse,
+  TCP 5602) and stone-audio.service (the sound, TCP 5604); stopping it stops
+  them.
+
+  Settings: ~/.config/stone/desktop, KEY=VALUE lines (the quick setting
+  writes mode=):
+    mode=smooth    1360x768 at 120 Hz (default; the most the hardware encoder
+                   takes at 120 frames a second)
+    mode=sharp     1920x1080 at 60 Hz
+    listen=ADDR    where the stream and the input listen (default 10.15.19.82,
+                   the phone on the USB link; anyone who reaches it can watch
+                   the desktop and type into it)
+    bitrate=BITS   default 40000000
+    audio=pc       the external desktop's sound goes to the PC (default): its
+                   apps play to the null sink "stone-desktop", which exists
+                   while the external desktop runs; the phone's own sound
+                   (calls, apps on the phone) stays on the phone
+    audio=phone    the external desktop's sound plays on the phone
+  A change applies the next time the external desktop starts (the quick
+  setting restarts it).
+
+On the PC
+  stone-view from stone-droidian's tools/convergence (GTK 4, libavcodec):
+    gcc -O2 -o stone-view stone-view.c \
+        $(pkg-config --cflags --libs gtk4 libavcodec libavutil libpulse-simple) -lpthread
+    ./stone-view            (-f fullscreen; Ctrl+Alt+F toggles it,
+                             Ctrl+Alt+Q quits; -A no sound)
+  The phone's USB network must be up on the PC (the phone is 10.15.19.82).
+
+Firefox
+  On the external desktop, Firefox runs without Droidian's mobile
+  configuration and on its own profile (~/.mozilla/firefox/stone-desktop),
+  through /usr/share/stone-desktop/bin/stone-desktop-firefox.

@@ -1,0 +1,26 @@
+[Desktop Entry]
+# The external desktop's Firefox (tools/convergence/desktop/bin/stone-desktop-firefox):
+# same id as the system's firefox.desktop, which it shadows through
+# XDG_DATA_DIRS in the nested shell only.
+Name=Firefox
+GenericName=Web Browser
+Comment=Browse the World Wide Web (desktop pages)
+TryExec=/usr/lib/firefox/firefox
+Exec=stone-desktop-firefox %u
+Terminal=false
+X-MultipleArgs=false
+Type=Application
+Icon=firefox
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;application/xml;application/vnd.mozilla.xul+xml;application/rss+xml;application/rdf+xml;image/gif;image/jpeg;image/png;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=firefox
+StartupNotify=true
+Actions=new-window;new-private-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=stone-desktop-firefox --new-window %u
+
+[Desktop Action new-private-window]
+Name=New Private Window
+Exec=stone-desktop-firefox --private-window %u

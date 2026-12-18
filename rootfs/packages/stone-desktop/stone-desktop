@@ -1,0 +1,96 @@
+#!/bin/sh
+# stone-desktop: run a part of the external desktop (docs/desktop-convergence.md).
+# The systemd user units call it; the quick setting writes its settings file.
+#
+#   stone-desktop shell|cast|input|audio|sink-up|sink-down|stop-apps|show
+#
+# Settings: ${XDG_CONFIG_HOME:-~/.config}/stone/desktop, KEY=VALUE lines:
+#   mode=smooth      1360x768 at 120 Hz (the most the hardware encoder takes
+#                    at 120 frames a second; the default)
+#   mode=sharp       1920x1080 at 60 Hz
+#   listen=ADDR      where stone-cast and stone-input listen (default
+#                    10.15.19.82, the phone's address on the USB link: whoever
+#                    reaches it can see the desktop and type into it)
+#   bitrate=BITS     the H.264 stream's bitrate (default 40000000)
+#   audio=pc         the external desktop's sound goes to the PC (default):
+#                    its apps play to a null sink, stone-desktop, whose
+#                    monitor stone-audio streams; the phone's own sound stays
+#   audio=phone      the external desktop's sound plays on the phone
+L=/usr/lib/stone-desktop
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/stone/desktop"
+
+mode=smooth
+listen=10.15.19.82
+bitrate=40000000
+audio=pc
+SINK=stone-desktop
+if [ -r "$CONF" ]; then
+  while IFS='=' read -r k v; do
+    case "$k" in
+      mode) mode=$v ;;
+      listen) listen=$v ;;
+      bitrate) bitrate=$v ;;
+      audio) audio=$v ;;
+    esac
+  done < "$CONF"
+fi
+case "$mode" in
+  sharp) w=1920; h=1080; rate=60 ;;
+  *) mode=smooth; w=1360; h=768; rate=120 ;;
+esac
+
+sink_module() {
+  pactl list short modules | awk -v s="sink_name=$SINK" '$2 == "module-null-sink" && index($0, s) {print $1}'
+}
+
+case "$1" in
+  sink-up)
+    # before the nested shell: the sink its apps play to (PULSE_SINK)
+    [ "$audio" = pc ] || exit 0
+    [ -n "$(sink_module)" ] || pactl load-module module-null-sink sink_name=$SINK \
+      rate=48000 channels=2 sink_properties=device.description=External-desktop > /dev/null ;;
+  sink-down)
+    for m in $(sink_module); do pactl unload-module "$m"; done ;;
+  stop-apps)
+    # After the nested shell: the apps it started run in their own systemd
+    # scopes, outside stone-desktop.service, and outlive it. Without their
+    # display, Firefox hung, kept its profile, and a new Firefox handed its
+    # window to it. The nested shell gives its apps WAYLAND_DISPLAY=wayland-1
+    # (X11 apps too); the shell itself is a client of phoc's wayland-0.
+    pids=""
+    for p in $(pgrep -u "$(id -u)"); do
+      [ "$p" = "$$" ] && continue
+      tr '\0' '\n' 2>/dev/null < /proc/$p/environ | grep -qx 'WAYLAND_DISPLAY=wayland-1' && pids="$pids $p"
+    done
+    [ -n "$pids" ] || exit 0
+    kill $pids 2>/dev/null
+    i=0
+    while [ $i -lt 5 ]; do
+      left=""; for p in $pids; do kill -0 "$p" 2>/dev/null && left="$left $p"; done
+      [ -n "$left" ] || exit 0
+      i=$((i + 1)); sleep 1
+    done
+    kill -9 $left 2>/dev/null ;;
+  shell)
+    if [ "$audio" = pc ] && [ -n "$(sink_module)" ]; then export PULSE_SINK=$SINK; fi
+    NESTED_RES="${w}x${h}@${rate}" exec "$L/nested-run.sh" ;;
+  audio)
+    [ "$audio" = pc ] || exit 0
+    i=0
+    while [ -z "$(sink_module)" ] && [ $i -lt 30 ]; do i=$((i + 1)); sleep 1; done
+    exec "$L/stone-audio" -l "$listen" -d "$SINK.monitor" ;;
+  cast)
+    # the nested shell's screencast service, once it's up
+    gdbus wait --session --timeout 60 io.furios.Mutter.ScreenCast || exit 1
+    exec "$L/stone-cast" -n -l "$listen" -w "$w" -h "$h" -r "$rate" -b "$bitrate" ;;
+  input)
+    i=0
+    while [ ! -S "$XDG_RUNTIME_DIR/wayland-1" ] && [ $i -lt 60 ]; do
+      i=$((i + 1)); sleep 1
+    done
+    exec "$L/stone-input" -l "$listen" ;;
+  show)
+    echo "mode=$mode ${w}x${h}@${rate} listen=$listen bitrate=$bitrate audio=$audio" ;;
+  *)
+    echo "usage: $0 shell|cast|input|audio|sink-up|sink-down|stop-apps|show" >&2; exit 2 ;;
+esac

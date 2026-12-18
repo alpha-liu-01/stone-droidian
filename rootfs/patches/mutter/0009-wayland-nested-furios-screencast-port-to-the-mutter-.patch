@@ -1,0 +1,1498 @@
+From a26f9c8b04a73d47792e8ac2fde2de7bac193bd2 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 15:24:40 -0500
+Subject: [PATCH 9/9] wayland-nested, furios screencast: port to the mutter 48
+ API
+
+FuriLabs' nested backend and screencast were written against mutter 51.
+For Droidian's mutter 48.4:
+- backend: 48's synchronous keymap hooks (set_keymap, get_keymap,
+  lock_layout_group) instead of set_keymap_async with a
+  MetaKeymapDescription; a cursor renderer per input device instead of per
+  sprite.
+- renderer: 48 has no MetaRendererEgl; the Cogl renderer gets a custom
+  winsys, a copy of Cogl's EGL winsys whose EGLDisplay is the render
+  device's (the host compositor's, initialized here), with FuriLabs' EGL
+  display hooks (pbuffer configs, a dummy surface) as its platform vtable,
+  as 48's native renderer does.
+- clutter backend: only 48's hooks (renderer, stage, seat,
+  is_display_server); no sprites, key focus, cursors or display/context
+  overrides. MetaSpriteWaylandNested is dropped.
+- cursor renderer: 48's update_cursor on a MetaCursorSprite, returning TRUE
+  so the stage paints the cursor into the offscreen view.
+- seat: get_pointer/get_keyboard; query_state per device and sequence.
+- input settings: 48's accel-profile hooks (no custom accel config).
+- virtual input device: 48's scroll event constructors; the libxkbcommon
+  1.8 modifier names defined when missing (trixie has 1.7).
+- monitor manager, screencast: 48's update_logical_state, meta-monitor.h,
+  MetaCursorSprite, meta_eis_new with device types.
+---
+ .../meta-furios-screen-cast-stream-eis.c      |  11 +-
+ ...meta-furios-screen-cast-stream-src-memfd.c |   3 +-
+ src/backends/meta-furios-screen-cast-stream.c |   2 +-
+ .../meta-backend-wayland-nested.c             |  88 ++---
+ .../meta-clutter-backend-wayland-nested.c     | 318 +-----------------
+ .../meta-cursor-renderer-wayland-nested.c     | 121 +------
+ .../meta-cursor-renderer-wayland-nested.h     |   4 +-
+ .../wayland-nested/meta-gpu-wayland-nested.c  |   2 +-
+ .../meta-input-settings-wayland-nested.c      |  12 +-
+ .../meta-monitor-manager-wayland-nested.c     |   2 +-
+ .../meta-renderer-wayland-nested.c            | 254 +++++++++++++-
+ .../wayland-nested/meta-seat-wayland-nested.c |  27 +-
+ .../meta-sprite-wayland-nested.c              |  63 ----
+ .../meta-sprite-wayland-nested.h              |  33 --
+ ...meta-virtual-input-device-wayland-nested.c |  20 +-
+ ...meta-virtual-input-device-wayland-nested.h |   2 +
+ src/meson.build                               |   2 -
+ 17 files changed, 349 insertions(+), 615 deletions(-)
+ delete mode 100644 src/backends/wayland-nested/meta-sprite-wayland-nested.c
+ delete mode 100644 src/backends/wayland-nested/meta-sprite-wayland-nested.h
+
+diff --git a/src/backends/meta-furios-screen-cast-stream-eis.c b/src/backends/meta-furios-screen-cast-stream-eis.c
+index 00bc78e..3d29116 100644
+--- a/src/backends/meta-furios-screen-cast-stream-eis.c
++++ b/src/backends/meta-furios-screen-cast-stream-eis.c
+@@ -100,12 +100,11 @@ meta_furios_screen_cast_stream_eis_new (MetaBackend  *backend,
+   self->physical_scale = 1.0;
+ 
+ 
+-  self->eis = meta_eis_new (backend);
+-
+-  meta_eis_enable (self->eis,
+-                   META_EIS_DEVICE_TYPE_KEYBOARD |
+-                   META_EIS_DEVICE_TYPE_POINTER |
+-                   META_EIS_DEVICE_TYPE_TOUCHSCREEN);
++  /* stone: mutter 48 takes the device types at creation (51: meta_eis_enable) */
++  self->eis = meta_eis_new (backend,
++                            META_EIS_DEVICE_TYPE_KEYBOARD |
++                            META_EIS_DEVICE_TYPE_POINTER |
++                            META_EIS_DEVICE_TYPE_TOUCHSCREEN);
+ 
+   self->viewport = meta_furios_screen_cast_eis_viewport_new (mapping_id,
+                                                              width,
+diff --git a/src/backends/meta-furios-screen-cast-stream-src-memfd.c b/src/backends/meta-furios-screen-cast-stream-src-memfd.c
+index edde2ca..993183e 100644
+--- a/src/backends/meta-furios-screen-cast-stream-src-memfd.c
++++ b/src/backends/meta-furios-screen-cast-stream-src-memfd.c
+@@ -576,7 +576,8 @@ cursor_rect_from_renderer (MetaFuriosScreenCastStreamSrcMemfd *self,
+   if (!cursor_renderer)
+     return FALSE;
+ 
+-  ClutterCursor *cursor = meta_cursor_renderer_get_cursor (cursor_renderer);
++  /* stone: mutter 48's cursor renderer holds a MetaCursorSprite (51: ClutterCursor) */
++  MetaCursorSprite *cursor = meta_cursor_renderer_get_cursor (cursor_renderer);
+   if (!cursor)
+     return FALSE;
+ 
+diff --git a/src/backends/meta-furios-screen-cast-stream.c b/src/backends/meta-furios-screen-cast-stream.c
+index 2c13ba4..096c086 100644
+--- a/src/backends/meta-furios-screen-cast-stream.c
++++ b/src/backends/meta-furios-screen-cast-stream.c
+@@ -20,7 +20,7 @@
+ 
+ #include "config.h"
+ 
+-#include "backends/meta-monitor-private.h"
++#include "backends/meta-monitor.h"
+ 
+ #include "backends/meta-furios-screen-cast-stream.h"
+ #include "backends/meta-furios-screen-cast-session.h"
+diff --git a/src/backends/wayland-nested/meta-backend-wayland-nested.c b/src/backends/wayland-nested/meta-backend-wayland-nested.c
+index b763b30..1567342 100644
+--- a/src/backends/wayland-nested/meta-backend-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-backend-wayland-nested.c
+@@ -49,7 +49,6 @@ typedef struct _MetaBackendWaylandNestedPrivate
+ 
+   struct xkb_keymap *xkb_keymap;
+   xkb_layout_index_t xkb_layout_index;
+-  MetaKeymapDescription *keymap_description;
+ } MetaBackendWaylandNestedPrivate;
+ 
+ G_DEFINE_TYPE_WITH_PRIVATE (MetaBackendWaylandNested,
+@@ -168,14 +167,6 @@ meta_backend_wayland_nested_create_default_seat (MetaBackend  *backend,
+   if (!priv->xkb_keymap) {
+     priv->xkb_keymap = create_keymap ("us", "", "", "pc105");
+     priv->xkb_layout_index = 0;
+-
+-    if (!priv->keymap_description)
+-      priv->keymap_description = meta_keymap_description_new_from_rules ("pc105",
+-                                                                         "us",
+-                                                                         NULL,
+-                                                                         NULL,
+-                                                                         NULL,
+-                                                                         NULL);
+   }
+ 
+   if (priv->xkb_keymap && META_IS_SEAT_WAYLAND_NESTED (priv->seat))
+@@ -225,14 +216,16 @@ meta_backend_wayland_nested_get_input_settings (MetaBackend *backend)
+   return priv->input_settings;
+ }
+ 
++/* stone: mutter 48 asks for a cursor renderer per input device (51: per
++ * sprite); one renderer serves the nested seat's pointer. */
+ static MetaCursorRenderer *
+-meta_backend_wayland_nested_get_cursor_renderer (MetaBackend   *backend,
+-                                                 ClutterSprite *sprite)
++meta_backend_wayland_nested_get_cursor_renderer (MetaBackend        *backend,
++                                                 ClutterInputDevice *device)
+ {
+   MetaBackendWaylandNestedPrivate *priv = meta_backend_wayland_nested_get_instance_private (META_BACKEND_WAYLAND_NESTED (backend));
+ 
+   if (!priv->cursor_renderer)
+-    priv->cursor_renderer = meta_cursor_renderer_wayland_nested_new (backend, sprite);
++    priv->cursor_renderer = meta_cursor_renderer_wayland_nested_new (backend, device);
+ 
+   return priv->cursor_renderer;
+ }
+@@ -266,61 +259,47 @@ meta_backend_wayland_nested_get_current_logical_monitor (MetaBackend *backend)
+   return NULL;
+ }
+ 
++/* stone: mutter 48's keymap interface (51 has set_keymap_async with a
++ * MetaKeymapDescription, get_xkb_keymap and get_keymap_description). */
+ static void
+-meta_backend_wayland_nested_set_keymap_async (MetaBackend           *backend,
+-                                              MetaKeymapDescription *description,
+-                                              xkb_layout_index_t     layout_index,
+-                                              GTask                 *task)
++meta_backend_wayland_nested_set_keymap (MetaBackend *backend,
++                                        const char  *layouts,
++                                        const char  *variants,
++                                        const char  *options,
++                                        const char  *model)
+ {
+   MetaBackendWaylandNestedPrivate *priv = meta_backend_wayland_nested_get_instance_private (META_BACKEND_WAYLAND_NESTED (backend));
+   MetaSeatWaylandNested *seat_wl;
+   struct xkb_keymap *new_keymap;
+-  GError *error = NULL;
+-
+-  new_keymap = meta_keymap_description_create_xkb_keymap (description,
+-                                                          NULL,
+-                                                          NULL,
+-                                                          &error);
+-  if (!new_keymap) {
+-    g_task_return_error (task, error);
+-    g_object_unref (task);
+-    return;
+-  }
++
++  new_keymap = create_keymap (layouts, variants, options, model);
++  if (!new_keymap)
++    {
++      g_warning ("Failed to create keymap for layouts '%s'", layouts ? layouts : "");
++      return;
++    }
+ 
+   if (priv->xkb_keymap)
+     xkb_keymap_unref (priv->xkb_keymap);
+ 
+-  g_clear_pointer (&priv->keymap_description, meta_keymap_description_unref);
+-
+   priv->xkb_keymap = new_keymap;
+-  priv->xkb_layout_index = layout_index;
+-  priv->keymap_description = meta_keymap_description_ref (description);
++  priv->xkb_layout_index = 0;
+ 
+   seat_wl = get_seat_wayland_nested_or_null (backend);
+   if (seat_wl)
+     meta_seat_wayland_nested_set_keymap (seat_wl, priv->xkb_keymap, priv->xkb_layout_index);
+ 
+   meta_backend_notify_keymap_changed (backend);
+-  meta_backend_notify_keymap_layout_group_changed (backend, priv->xkb_layout_index);
+-
+-  g_task_return_boolean (task, TRUE);
+-  g_object_unref (task);
+ }
+ 
+ static struct xkb_keymap *
+-meta_backend_wayland_nested_get_xkb_keymap (MetaBackend *backend)
++meta_backend_wayland_nested_get_keymap (MetaBackend *backend)
+ {
+   MetaBackendWaylandNestedPrivate *priv = meta_backend_wayland_nested_get_instance_private (META_BACKEND_WAYLAND_NESTED (backend));
+ 
+   if (!priv->xkb_keymap) {
+     priv->xkb_keymap = create_keymap ("us", "", "", "pc105");
+     priv->xkb_layout_index = 0;
+-    priv->keymap_description = meta_keymap_description_new_from_rules ("pc105",
+-                                                                       "us",
+-                                                                       NULL,
+-                                                                       NULL,
+-                                                                       NULL,
+-                                                                       NULL);
+ 
+     MetaSeatWaylandNested *seat_wl = get_seat_wayland_nested_or_null (backend);
+     if (seat_wl && priv->xkb_keymap)
+@@ -330,15 +309,23 @@ meta_backend_wayland_nested_get_xkb_keymap (MetaBackend *backend)
+   return priv->xkb_keymap;
+ }
+ 
+-static MetaKeymapDescription *
+-meta_backend_wayland_nested_get_keymap_description (MetaBackend *backend)
++static void
++meta_backend_wayland_nested_lock_layout_group (MetaBackend *backend,
++                                               guint        idx)
+ {
+   MetaBackendWaylandNestedPrivate *priv = meta_backend_wayland_nested_get_instance_private (META_BACKEND_WAYLAND_NESTED (backend));
++  MetaSeatWaylandNested *seat_wl;
++
++  if (priv->xkb_layout_index == idx)
++    return;
+ 
+-  if (!priv->keymap_description)
+-    meta_backend_wayland_nested_get_xkb_keymap (backend);
++  priv->xkb_layout_index = idx;
++
++  seat_wl = get_seat_wayland_nested_or_null (backend);
++  if (seat_wl && priv->xkb_keymap)
++    meta_seat_wayland_nested_set_keymap (seat_wl, priv->xkb_keymap, priv->xkb_layout_index);
+ 
+-  return priv->keymap_description;
++  meta_backend_notify_keymap_layout_group_changed (backend, idx);
+ }
+ 
+ static xkb_layout_index_t
+@@ -388,7 +375,6 @@ meta_backend_wayland_nested_dispose (GObject *object)
+   g_clear_object (&priv->seat);
+   g_clear_object (&priv->input_settings);
+   g_clear_object (&priv->gpu);
+-  g_clear_pointer (&priv->keymap_description, meta_keymap_description_unref);
+ 
+   if (priv->xkb_keymap) {
+     xkb_keymap_unref (priv->xkb_keymap);
+@@ -431,10 +417,10 @@ meta_backend_wayland_nested_class_init (MetaBackendWaylandNestedClass *klass)
+ 
+   backend_class->get_current_logical_monitor = meta_backend_wayland_nested_get_current_logical_monitor;
+ 
+-  backend_class->set_keymap_async = meta_backend_wayland_nested_set_keymap_async;
+-  backend_class->get_xkb_keymap = meta_backend_wayland_nested_get_xkb_keymap;
+-  backend_class->get_keymap_description = meta_backend_wayland_nested_get_keymap_description;
++  backend_class->set_keymap = meta_backend_wayland_nested_set_keymap;
++  backend_class->get_keymap = meta_backend_wayland_nested_get_keymap;
+   backend_class->get_keymap_layout_group = meta_backend_wayland_nested_get_keymap_layout_group;
++  backend_class->lock_layout_group = meta_backend_wayland_nested_lock_layout_group;
+ 
+   backend_class->is_lid_closed = meta_backend_wayland_nested_is_lid_closed;
+   backend_class->is_headless = meta_backend_wayland_nested_is_headless;
+diff --git a/src/backends/wayland-nested/meta-clutter-backend-wayland-nested.c b/src/backends/wayland-nested/meta-clutter-backend-wayland-nested.c
+index 5b89d45..5c7cc50 100644
+--- a/src/backends/wayland-nested/meta-clutter-backend-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-clutter-backend-wayland-nested.c
+@@ -21,158 +21,30 @@
+ #include "config.h"
+ 
+ #include "backends/meta-backend-private.h"
++#include "backends/meta-renderer.h"
+ 
+ #include "backends/wayland-nested/meta-clutter-backend-wayland-nested.h"
+ #include "backends/wayland-nested/meta-stage-wayland-nested.h"
+ #include "backends/wayland-nested/meta-seat-wayland-nested.h"
+-#include "backends/wayland-nested/meta-sprite-wayland-nested.h"
+ 
+-#include "cogl/cogl.h"
++#include "clutter/clutter.h"
+ 
+-typedef struct _MetaWaylandNestedDisplayEgl
+-{
+-  CoglDisplayEGL parent;
+-} MetaWaylandNestedDisplayEgl;
+-
+-typedef struct _MetaWaylandNestedDisplayEglClass
+-{
+-  CoglDisplayEGLClass parent_class;
+-} MetaWaylandNestedDisplayEglClass;
+-
+-GType meta_wayland_nested_display_egl_get_type (void);
+-
+-#define META_TYPE_WAYLAND_NESTED_DISPLAY_EGL (meta_wayland_nested_display_egl_get_type ())
+-G_DEFINE_TYPE (MetaWaylandNestedDisplayEgl,
+-               meta_wayland_nested_display_egl,
+-               COGL_TYPE_DISPLAY_EGL)
++/* stone: ported to mutter 48, whose ClutterBackend has none of 51's
++ * get_display/get_context, sprite, key focus or cursor hooks. The EGL
++ * display hooks FuriLabs had here (pbuffer configs, the dummy surface) are
++ * in the renderer's custom Cogl winsys (meta-renderer-wayland-nested.c). */
+ 
+ struct _MetaClutterBackendWaylandNested
+ {
+   ClutterBackend parent;
+ 
+   MetaBackend *backend;
+-
+-  ClutterSprite   *pointer_sprite;
+-  ClutterKeyFocus *key_focus;
+ };
+ 
+ G_DEFINE_TYPE (MetaClutterBackendWaylandNested,
+                meta_clutter_backend_wayland_nested,
+                CLUTTER_TYPE_BACKEND)
+ 
+-static int
+-meta_wayland_nested_display_egl_add_config_attributes (CoglDisplayEGL *display,
+-                                                       EGLint         *attributes)
+-{
+-  int i = 0;
+-
+-  (void) display;
+-
+-  attributes[i++] = EGL_SURFACE_TYPE;
+-  attributes[i++] = EGL_PBUFFER_BIT;
+-
+-  return i;
+-}
+-
+-static gboolean
+-meta_wayland_nested_display_egl_choose_config (CoglDisplayEGL  *display,
+-                                               EGLint          *attributes,
+-                                               EGLConfig       *out_config,
+-                                               GError         **error)
+-{
+-  CoglRenderer *renderer = cogl_display_get_renderer (COGL_DISPLAY (display));
+-  CoglRendererEGL *renderer_egl = COGL_RENDERER_EGL (renderer);
+-
+-  return cogl_renderer_egl_choose_first_config (renderer_egl,
+-                                                attributes,
+-                                                out_config,
+-                                                error);
+-}
+-
+-static EGLSurface
+-create_dummy_pbuffer_surface (CoglRendererEGL  *renderer_egl,
+-                              EGLConfig         egl_config,
+-                              GError          **error)
+-{
+-  static const EGLint pbuffer_attribs[] = {
+-    EGL_WIDTH, 16,
+-    EGL_HEIGHT, 16,
+-    EGL_NONE
+-  };
+-
+-  return cogl_renderer_egl_create_pbuffer_surface (renderer_egl,
+-                                                   egl_config,
+-                                                   pbuffer_attribs,
+-                                                   error);
+-}
+-
+-static gboolean
+-meta_wayland_nested_display_egl_context_created (CoglDisplayEGL  *display,
+-                                                 GError         **error)
+-{
+-  CoglRenderer *renderer = cogl_display_get_renderer (COGL_DISPLAY (display));
+-  CoglRendererEGL *renderer_egl = COGL_RENDERER_EGL (renderer);
+-
+-  if (!cogl_renderer_egl_has_feature (renderer_egl,
+-                                      COGL_EGL_WINSYS_FEATURE_SURFACELESS_CONTEXT)) {
+-    EGLSurface dummy_surface;
+-
+-    dummy_surface = create_dummy_pbuffer_surface (renderer_egl,
+-                                                  cogl_display_egl_get_egl_config (display),
+-                                                  error);
+-
+-    if (dummy_surface == EGL_NO_SURFACE)
+-      return FALSE;
+-
+-    cogl_display_egl_set_dummy_surface (display, dummy_surface);
+-  }
+-
+-  if (!cogl_display_egl_make_current (display,
+-                                      cogl_display_egl_get_dummy_surface (display),
+-                                      cogl_display_egl_get_dummy_surface (display),
+-                                      cogl_display_egl_get_egl_context (display))) {
+-    g_set_error (error,
+-                 COGL_WINSYS_ERROR,
+-                 COGL_WINSYS_ERROR_CREATE_CONTEXT,
+-                 "Failed to make EGL context current");
+-    return FALSE;
+-  }
+-
+-  return TRUE;
+-}
+-
+-static void
+-meta_wayland_nested_display_egl_cleanup_context (CoglDisplayEGL *display)
+-{
+-  CoglRenderer *renderer = cogl_display_get_renderer (COGL_DISPLAY (display));
+-  CoglRendererEGL *renderer_egl = COGL_RENDERER_EGL (renderer);
+-  EGLSurface dummy_surface = cogl_display_egl_get_dummy_surface (display);
+-
+-  if (dummy_surface != EGL_NO_SURFACE) {
+-    cogl_renderer_egl_destroy_surface (renderer_egl,
+-                                       dummy_surface,
+-                                       NULL);
+-    cogl_display_egl_set_dummy_surface (display, EGL_NO_SURFACE);
+-  }
+-}
+-
+-static void
+-meta_wayland_nested_display_egl_class_init (MetaWaylandNestedDisplayEglClass *klass)
+-{
+-  CoglDisplayEGLClass *display_egl_class = COGL_DISPLAY_EGL_CLASS (klass);
+-
+-  display_egl_class->add_config_attributes = meta_wayland_nested_display_egl_add_config_attributes;
+-  display_egl_class->choose_config = meta_wayland_nested_display_egl_choose_config;
+-  display_egl_class->context_created = meta_wayland_nested_display_egl_context_created;
+-  display_egl_class->cleanup_context = meta_wayland_nested_display_egl_cleanup_context;
+-}
+-
+-static void
+-meta_wayland_nested_display_egl_init (MetaWaylandNestedDisplayEgl *self)
+-{
+-  (void) self;
+-}
+-
+ static CoglRenderer *
+ meta_clutter_backend_wayland_nested_get_renderer (ClutterBackend  *clutter_backend,
+                                                   GError         **error)
+@@ -180,34 +52,9 @@ meta_clutter_backend_wayland_nested_get_renderer (ClutterBackend  *clutter_backe
+   MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+   MetaRenderer *renderer = meta_backend_get_renderer (self->backend);
+ 
+-  (void) error;
+-
+   return meta_renderer_create_cogl_renderer (renderer);
+ }
+ 
+-static CoglDisplay *
+-meta_clutter_backend_wayland_nested_get_display (ClutterBackend  *clutter_backend,
+-                                                 CoglRenderer    *cogl_renderer,
+-                                                 GError         **error)
+-{
+-  (void) clutter_backend;
+-  (void) error;
+-
+-  return g_object_new (META_TYPE_WAYLAND_NESTED_DISPLAY_EGL,
+-                       "renderer", cogl_renderer,
+-                       NULL);
+-}
+-
+-static CoglContext *
+-meta_clutter_backend_wayland_nested_get_context (ClutterBackend  *clutter_backend,
+-                                                 CoglDisplay     *display,
+-                                                 GError         **error)
+-{
+-  (void) clutter_backend;
+-
+-  return cogl_context_egl_new (display, error);
+-}
+-
+ static ClutterStageWindow *
+ meta_clutter_backend_wayland_nested_create_stage (ClutterBackend  *clutter_backend,
+                                                   ClutterStage    *wrapper,
+@@ -215,8 +62,6 @@ meta_clutter_backend_wayland_nested_create_stage (ClutterBackend  *clutter_backe
+ {
+   MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+ 
+-  (void) error;
+-
+   return g_object_new (META_TYPE_STAGE_WAYLAND_NESTED,
+                        "backend", self->backend,
+                        "wrapper", wrapper,
+@@ -235,174 +80,23 @@ meta_clutter_backend_wayland_nested_get_default_seat (ClutterBackend *clutter_ba
+ static gboolean
+ meta_clutter_backend_wayland_nested_is_display_server (ClutterBackend *clutter_backend)
+ {
+-  (void) clutter_backend;
+   return FALSE;
+ }
+ 
+-static ClutterCursor *
+-meta_clutter_backend_wayland_nested_get_cursor (ClutterBackend    *clutter_backend,
+-                                                ClutterCursorType  cursor_type)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+-
+-  return meta_backend_get_cursor (self->backend, cursor_type);
+-}
+-
+-static void
+-ensure_pointer_sprite (MetaClutterBackendWaylandNested *self,
+-                       ClutterStage                    *stage)
+-{
+-  ClutterSeat *seat = NULL;
+-  ClutterInputDevice *device = NULL;
+-
+-  if (self->pointer_sprite)
+-    return;
+-
+-  seat = meta_backend_get_default_seat (self->backend);
+-
+-  if (seat && META_IS_SEAT_WAYLAND_NESTED (seat))
+-    device = meta_seat_wayland_nested_peek_pointer (META_SEAT_WAYLAND_NESTED (seat));
+-
+-  self->pointer_sprite = g_object_new (META_TYPE_SPRITE_WAYLAND_NESTED,
+-                                       "backend", self->backend,
+-                                       "stage", stage,
+-                                       "sprite-device", device,
+-                                       "role", CLUTTER_SPRITE_ROLE_POINTER,
+-                                       NULL);
+-}
+-
+-static ClutterSprite *
+-meta_clutter_backend_wayland_nested_get_pointer_sprite (ClutterBackend *clutter_backend,
+-                                                        ClutterStage   *stage)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+-
+-  ensure_pointer_sprite (self, stage);
+-  return self->pointer_sprite;
+-}
+-
+-static ClutterSprite *
+-meta_clutter_backend_wayland_nested_get_sprite (ClutterBackend     *clutter_backend,
+-                                                ClutterStage       *stage,
+-                                                const ClutterEvent *for_event)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+-  ClutterInputDevice *source_device;
+-  ClutterInputDeviceType t;
+-
+-  source_device = clutter_event_get_source_device (for_event);
+-  if (!source_device)
+-    return NULL;
+-
+-  t = clutter_input_device_get_device_type (source_device);
+-
+-  if (t == CLUTTER_KEYBOARD_DEVICE || t == CLUTTER_PAD_DEVICE)
+-    return NULL;
+-
+-  ensure_pointer_sprite (self, stage);
+-  return self->pointer_sprite;
+-}
+-
+-static ClutterSprite *
+-meta_clutter_backend_wayland_nested_lookup_sprite (ClutterBackend       *clutter_backend,
+-                                                   ClutterStage         *stage,
+-                                                   ClutterInputDevice   *device,
+-                                                   ClutterEventSequence *sequence)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+-  ClutterInputDeviceType t;
+-
+-  (void) sequence;
+-
+-  if (!device)
+-    return NULL;
+-
+-  t = clutter_input_device_get_device_type (device);
+-  if (t == CLUTTER_KEYBOARD_DEVICE || t == CLUTTER_PAD_DEVICE)
+-    return NULL;
+-
+-  ensure_pointer_sprite (self, stage);
+-  return self->pointer_sprite;
+-}
+-
+-static void
+-meta_clutter_backend_wayland_nested_destroy_sprite (ClutterBackend *clutter_backend,
+-                                                    ClutterSprite  *sprite)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+-
+-  if (self->pointer_sprite == sprite)
+-    g_clear_object (&self->pointer_sprite);
+-}
+-
+-static gboolean
+-meta_clutter_backend_wayland_nested_foreach_sprite (ClutterBackend               *clutter_backend,
+-                                                    ClutterStage                 *stage,
+-                                                    ClutterStageInputForeachFunc  func,
+-                                                    gpointer                      user_data)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+-
+-  ensure_pointer_sprite (self, stage);
+-
+-  if (self->pointer_sprite)
+-    return func (stage, self->pointer_sprite, user_data);
+-
+-  return TRUE;
+-}
+-
+-static ClutterKeyFocus *
+-meta_clutter_backend_wayland_nested_get_key_focus (ClutterBackend *clutter_backend,
+-                                                   ClutterStage   *stage)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (clutter_backend);
+-
+-  if (!self->key_focus)
+-    self->key_focus = g_object_new (CLUTTER_TYPE_KEY_FOCUS,
+-                                    "stage", stage,
+-                                    NULL);
+-
+-  return self->key_focus;
+-}
+-
+-static void
+-meta_clutter_backend_wayland_nested_finalize (GObject *object)
+-{
+-  MetaClutterBackendWaylandNested *self = META_CLUTTER_BACKEND_WAYLAND_NESTED (object);
+-
+-  g_clear_object (&self->pointer_sprite);
+-  g_clear_object (&self->key_focus);
+-
+-  G_OBJECT_CLASS (meta_clutter_backend_wayland_nested_parent_class)->finalize (object);
+-}
+-
+ static void
+ meta_clutter_backend_wayland_nested_class_init (MetaClutterBackendWaylandNestedClass *klass)
+ {
+-  GObjectClass *object_class = G_OBJECT_CLASS (klass);
+   ClutterBackendClass *clutter_backend_class = CLUTTER_BACKEND_CLASS (klass);
+ 
+-  object_class->finalize = meta_clutter_backend_wayland_nested_finalize;
+-
+   clutter_backend_class->get_renderer = meta_clutter_backend_wayland_nested_get_renderer;
+-  clutter_backend_class->get_display = meta_clutter_backend_wayland_nested_get_display;
+-  clutter_backend_class->get_context = meta_clutter_backend_wayland_nested_get_context;
+   clutter_backend_class->create_stage = meta_clutter_backend_wayland_nested_create_stage;
+   clutter_backend_class->get_default_seat = meta_clutter_backend_wayland_nested_get_default_seat;
+   clutter_backend_class->is_display_server = meta_clutter_backend_wayland_nested_is_display_server;
+-  clutter_backend_class->get_cursor = meta_clutter_backend_wayland_nested_get_cursor;
+-  clutter_backend_class->get_pointer_sprite = meta_clutter_backend_wayland_nested_get_pointer_sprite;
+-  clutter_backend_class->get_sprite = meta_clutter_backend_wayland_nested_get_sprite;
+-  clutter_backend_class->lookup_sprite = meta_clutter_backend_wayland_nested_lookup_sprite;
+-  clutter_backend_class->destroy_sprite = meta_clutter_backend_wayland_nested_destroy_sprite;
+-  clutter_backend_class->foreach_sprite = meta_clutter_backend_wayland_nested_foreach_sprite;
+-  clutter_backend_class->get_key_focus = meta_clutter_backend_wayland_nested_get_key_focus;
+ }
+ 
+ static void
+ meta_clutter_backend_wayland_nested_init (MetaClutterBackendWaylandNested *self)
+ {
+-  (void) self;
+ }
+ 
+ MetaClutterBackendWaylandNested *
+diff --git a/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.c b/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.c
+index 825622b..137dfa8 100644
+--- a/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.c
+@@ -24,7 +24,12 @@
+ 
+ #include "backends/meta-backend-private.h"
+ #include "backends/meta-cursor-tracker-private.h"
+-#include "clutter/clutter/clutter-cursor-private.h"
++
++/* stone: ported to mutter 48. In 48 the renderer gets a MetaCursorSprite and
++ * returns whether the stage should paint the cursor as an overlay (51 has
++ * ClutterCursor and sprites instead). The nested backend has no hardware
++ * cursor, so the stage always paints it, into the offscreen view that the
++ * screencast hands out; MetaCursorSprite animates itself. */
+ 
+ struct _MetaCursorRendererWaylandNested
+ {
+@@ -34,12 +39,6 @@ struct _MetaCursorRendererWaylandNested
+ typedef struct _MetaCursorRendererWaylandNestedPrivate
+ {
+   MetaBackend *backend;
+-  ClutterSprite *sprite;
+-
+-  ClutterCursor *current_cursor;
+-  gulong image_changed_handler_id;
+-
+-  guint animation_timeout_id;
+ 
+   MetaCursorTracker *cursor_tracker;
+   gulong cursor_changed_handler_id;
+@@ -54,8 +53,6 @@ static void
+ cursor_position_invalidated_cb (MetaCursorTracker *tracker,
+                                 gpointer           user_data)
+ {
+-  (void) tracker;
+-
+   MetaCursorRendererWaylandNested *self = user_data;
+ 
+   meta_cursor_renderer_update_position (META_CURSOR_RENDERER (self));
+@@ -65,8 +62,6 @@ static void
+ cursor_changed_cb (MetaCursorTracker *tracker,
+                    gpointer           user_data)
+ {
+-  (void) tracker;
+-
+   MetaCursorRendererWaylandNested *self = user_data;
+ 
+   meta_cursor_renderer_update_position (META_CURSOR_RENDERER (self));
+@@ -103,87 +98,18 @@ ensure_cursor_tracking (MetaCursorRendererWaylandNested *self)
+ }
+ 
+ static gboolean
+-meta_cursor_renderer_wayland_nested_update_animation (MetaCursorRendererWaylandNested *self)
+-{
+-  MetaCursorRendererWaylandNestedPrivate *priv = meta_cursor_renderer_wayland_nested_get_instance_private (self);
+-  MetaCursorRenderer *renderer = META_CURSOR_RENDERER (self);
+-  ClutterCursor *cursor = meta_cursor_renderer_get_cursor (renderer);
+-
+-  priv->animation_timeout_id = 0;
+-
+-  if (!cursor)
+-    return G_SOURCE_REMOVE;
+-
+-  clutter_cursor_tick_frame (cursor);
+-
+-  /* animated cursors need redraw */
+-  meta_cursor_renderer_force_update (renderer);
+-
+-  return G_SOURCE_REMOVE;
+-}
+-
+-static void
+-maybe_schedule_cursor_animation_frame (MetaCursorRendererWaylandNested *self,
+-                                       ClutterCursor                  *cursor,
+-                                       gboolean                        cursor_changed)
+-{
+-  MetaCursorRendererWaylandNestedPrivate *priv = meta_cursor_renderer_wayland_nested_get_instance_private (self);
+-
+-  if (!cursor_changed && priv->animation_timeout_id)
+-    return;
+-
+-  g_clear_handle_id (&priv->animation_timeout_id, g_source_remove);
+-
+-  if (cursor && clutter_cursor_is_animated (cursor)) {
+-    guint delay = clutter_cursor_get_current_frame_time (cursor);
+-
+-    if (delay == 0)
+-      return;
+-
+-    priv->animation_timeout_id = g_timeout_add (delay,
+-                                                (GSourceFunc) meta_cursor_renderer_wayland_nested_update_animation,
+-                                                self);
+-    g_source_set_name_by_id (priv->animation_timeout_id,
+-                             "[mutter] meta_cursor_renderer_wayland_nested_update_animation");
+-  }
+-}
+-
+-static void
+-on_cursor_image_changed (ClutterCursor      *cursor,
+-                         MetaCursorRenderer *renderer)
+-{
+-  (void) cursor;
+-
+-  /* force cursor redraw */
+-  meta_cursor_renderer_force_update (renderer);
+-}
+-
+-static void
+ meta_cursor_renderer_wayland_nested_update_cursor (MetaCursorRenderer *renderer,
+-                                                   ClutterCursor      *cursor)
++                                                   MetaCursorSprite   *cursor_sprite)
+ {
+   MetaCursorRendererWaylandNested *self = META_CURSOR_RENDERER_WAYLAND_NESTED (renderer);
+-  MetaCursorRendererWaylandNestedPrivate *priv = meta_cursor_renderer_wayland_nested_get_instance_private (self);
+ 
+   ensure_cursor_tracking (self);
+ 
+-  gboolean cursor_changed = (priv->current_cursor != cursor);
++  if (cursor_sprite)
++    meta_cursor_sprite_realize_texture (cursor_sprite);
+ 
+-  if (cursor_changed) {
+-    if (priv->current_cursor)
+-      g_clear_signal_handler (&priv->image_changed_handler_id,
+-                              priv->current_cursor);
+-
+-    g_set_object (&priv->current_cursor, cursor);
+-
+-    if (priv->current_cursor)
+-      priv->image_changed_handler_id = g_signal_connect (priv->current_cursor,
+-                                                         "image-changed",
+-                                                         G_CALLBACK (on_cursor_image_changed),
+-                                                         renderer);
+-  }
+-
+-  maybe_schedule_cursor_animation_frame (self, cursor, cursor_changed);
++  /* painted by the stage overlay */
++  return TRUE;
+ }
+ 
+ static void
+@@ -192,11 +118,6 @@ meta_cursor_renderer_wayland_nested_finalize (GObject *object)
+   MetaCursorRendererWaylandNested *self = META_CURSOR_RENDERER_WAYLAND_NESTED (object);
+   MetaCursorRendererWaylandNestedPrivate *priv = meta_cursor_renderer_wayland_nested_get_instance_private (self);
+ 
+-  g_clear_signal_handler (&priv->image_changed_handler_id, priv->current_cursor);
+-  g_clear_object (&priv->current_cursor);
+-
+-  g_clear_handle_id (&priv->animation_timeout_id, g_source_remove);
+-
+   if (priv->cursor_tracker) {
+     g_clear_signal_handler (&priv->cursor_changed_handler_id, priv->cursor_tracker);
+     g_clear_signal_handler (&priv->cursor_pos_invalidated_handler_id, priv->cursor_tracker);
+@@ -219,36 +140,22 @@ meta_cursor_renderer_wayland_nested_class_init (MetaCursorRendererWaylandNestedC
+ static void
+ meta_cursor_renderer_wayland_nested_init (MetaCursorRendererWaylandNested *self)
+ {
+-  MetaCursorRendererWaylandNestedPrivate *priv = meta_cursor_renderer_wayland_nested_get_instance_private (self);
+-
+-  priv->backend = NULL;
+-  priv->sprite = NULL;
+-
+-  priv->current_cursor = NULL;
+-  priv->image_changed_handler_id = 0;
+-
+-  priv->animation_timeout_id = 0;
+-
+-  priv->cursor_tracker = NULL;
+-  priv->cursor_changed_handler_id = 0;
+-  priv->cursor_pos_invalidated_handler_id = 0;
+ }
+ 
+ MetaCursorRenderer *
+-meta_cursor_renderer_wayland_nested_new (MetaBackend   *backend,
+-                                         ClutterSprite *sprite)
++meta_cursor_renderer_wayland_nested_new (MetaBackend        *backend,
++                                         ClutterInputDevice *device)
+ {
+   MetaCursorRendererWaylandNested *self;
+   MetaCursorRendererWaylandNestedPrivate *priv;
+ 
+   self = g_object_new (META_TYPE_CURSOR_RENDERER_WAYLAND_NESTED,
+                        "backend", backend,
+-                       "sprite", sprite,
++                       "device", device,
+                        NULL);
+ 
+   priv = meta_cursor_renderer_wayland_nested_get_instance_private (self);
+   priv->backend = backend;
+-  priv->sprite = sprite;
+ 
+   ensure_cursor_tracking (self);
+ 
+diff --git a/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.h b/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.h
+index 873df03..89011c9 100644
+--- a/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.h
++++ b/src/backends/wayland-nested/meta-cursor-renderer-wayland-nested.h
+@@ -30,7 +30,7 @@ G_DECLARE_FINAL_TYPE (MetaCursorRendererWaylandNested,
+                       META, CURSOR_RENDERER_WAYLAND_NESTED,
+                       MetaCursorRenderer)
+ 
+-MetaCursorRenderer * meta_cursor_renderer_wayland_nested_new (MetaBackend   *backend,
+-                                                              ClutterSprite *sprite);
++MetaCursorRenderer * meta_cursor_renderer_wayland_nested_new (MetaBackend        *backend,
++                                                              ClutterInputDevice *device);
+ 
+ G_END_DECLS
+diff --git a/src/backends/wayland-nested/meta-gpu-wayland-nested.c b/src/backends/wayland-nested/meta-gpu-wayland-nested.c
+index 96206ff..52124d9 100644
+--- a/src/backends/wayland-nested/meta-gpu-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-gpu-wayland-nested.c
+@@ -20,7 +20,7 @@
+ 
+ #include "config.h"
+ 
+-#include "backends/meta-monitor-private.h"
++#include "backends/meta-monitor.h"
+ 
+ #include "backends/wayland-nested/meta-gpu-wayland-nested.h"
+ 
+diff --git a/src/backends/wayland-nested/meta-input-settings-wayland-nested.c b/src/backends/wayland-nested/meta-input-settings-wayland-nested.c
+index 2d4f2ef..9bcae88 100644
+--- a/src/backends/wayland-nested/meta-input-settings-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-input-settings-wayland-nested.c
+@@ -167,24 +167,21 @@ meta_input_settings_wayland_nested_set_tablet_area (MetaInputSettings  *settings
+ static void
+ meta_input_settings_wayland_nested_set_mouse_accel_profile (MetaInputSettings           *settings,
+                                                             ClutterInputDevice          *device,
+-                                                            GDesktopPointerAccelProfile  profile,
+-                                                            MetaCustomAccelConfig       *custom_accel_config)
++                                                            GDesktopPointerAccelProfile  profile)
+ {
+ }
+ 
+ static void
+ meta_input_settings_wayland_nested_set_touchpad_accel_profile (MetaInputSettings           *settings,
+                                                                ClutterInputDevice          *device,
+-                                                               GDesktopPointerAccelProfile  profile,
+-                                                               MetaCustomAccelConfig       *custom_accel_config)
++                                                               GDesktopPointerAccelProfile  profile)
+ {
+ }
+ 
+ static void
+ meta_input_settings_wayland_nested_set_trackball_accel_profile (MetaInputSettings           *settings,
+                                                                 ClutterInputDevice          *device,
+-                                                                GDesktopPointerAccelProfile  profile,
+-                                                                MetaCustomAccelConfig       *custom_accel_config)
++                                                                GDesktopPointerAccelProfile  profile)
+ {
+ }
+ 
+@@ -238,8 +235,7 @@ meta_input_settings_wayland_nested_set_pointing_stick_scroll_method (MetaInputSe
+ static void
+ meta_input_settings_wayland_nested_set_pointing_stick_accel_profile (MetaInputSettings           *settings,
+                                                                      ClutterInputDevice          *device,
+-                                                                     GDesktopPointerAccelProfile  profile,
+-                                                                     MetaCustomAccelConfig       *custom_accel_config)
++                                                                     GDesktopPointerAccelProfile  profile)
+ {
+ }
+ 
+diff --git a/src/backends/wayland-nested/meta-monitor-manager-wayland-nested.c b/src/backends/wayland-nested/meta-monitor-manager-wayland-nested.c
+index 7ab4a26..e5e145d 100644
+--- a/src/backends/wayland-nested/meta-monitor-manager-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-monitor-manager-wayland-nested.c
+@@ -175,7 +175,7 @@ meta_monitor_manager_wayland_nested_ensure_initial_config (MetaMonitorManager *m
+   MetaMonitorsConfig *config;
+ 
+   config = meta_monitor_manager_ensure_configured (manager);
+-  meta_monitor_manager_update_logical_state (manager, config, NULL);
++  meta_monitor_manager_update_logical_state (manager, config);
+ }
+ 
+ static float
+diff --git a/src/backends/wayland-nested/meta-renderer-wayland-nested.c b/src/backends/wayland-nested/meta-renderer-wayland-nested.c
+index 629d108..0d1b343 100644
+--- a/src/backends/wayland-nested/meta-renderer-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-renderer-wayland-nested.c
+@@ -20,14 +20,17 @@
+ 
+ #include "config.h"
+ 
++#include "backends/meta-backend-private.h"
+ #include "backends/meta-color-manager.h"
+-#include "backends/meta-logical-monitor-private.h"
++#include "backends/meta-egl.h"
++#include "backends/meta-logical-monitor.h"
++#include "backends/meta-renderer-view.h"
+ 
+ #ifdef HAVE_EGL
+ #include "backends/native/meta-render-device-private.h"
+-#include "backends/native/meta-renderer-egl.h"
+-#include "backends/native/meta-renderer-native-private.h"
+ #include "cogl/cogl.h"
++#include "cogl/cogl-renderer-private.h"
++#include "cogl/winsys/cogl-winsys-egl-private.h"
+ #endif
+ 
+ #include "backends/wayland-nested/meta-renderer-wayland-nested.h"
+@@ -40,7 +43,6 @@ struct _MetaRendererWaylandNested
+ 
+ #ifdef HAVE_EGL
+   MetaRenderDevice *render_device;
+-  MetaRendererNativeGpuData *renderer_gpu_data;
+ #endif
+ };
+ 
+@@ -112,6 +114,19 @@ meta_render_device_wayland_nested_create_egl_display (MetaRenderDevice  *render_
+     return EGL_NO_DISPLAY;
+   }
+ 
++  /* stone: in mutter 48 the render device initializes its EGLDisplay
++   * itself, as the surfaceless one does. */
++  {
++    MetaBackend *backend = meta_render_device_get_backend (render_device);
++    MetaEgl *egl = meta_backend_get_egl (backend);
++
++    if (!meta_egl_initialize (egl, egl_display, error)) {
++      wl_display_disconnect (self->wl_display);
++      self->wl_display = NULL;
++      return EGL_NO_DISPLAY;
++    }
++  }
++
+   return egl_display;
+ }
+ 
+@@ -145,18 +160,223 @@ meta_render_device_wayland_nested_init (MetaRenderDeviceWaylandNested *self)
+ }
+ #endif /* HAVE_EGL */
+ 
++#ifdef HAVE_EGL
++/* stone: mutter 48 has no MetaRendererEgl (51's CoglRenderer subclass);
++ * as 48's native renderer does, this is a custom Cogl winsys: a copy of
++ * Cogl's EGL winsys whose EGLDisplay is the render device's, with
++ * FuriLabs' display hooks (pbuffer configs, a dummy surface when the
++ * driver has no surfaceless contexts) as the EGL platform vtable. */
++static int
++meta_renderer_wayland_nested_add_egl_config_attributes (CoglDisplay *cogl_display,
++                                                        EGLint      *attributes)
++{
++  int i = 0;
++
++  attributes[i++] = EGL_SURFACE_TYPE;
++  attributes[i++] = EGL_PBUFFER_BIT;
++
++  return i;
++}
++
++static gboolean
++meta_renderer_wayland_nested_choose_egl_config (CoglDisplay  *cogl_display,
++                                                EGLint       *attributes,
++                                                EGLConfig    *out_config,
++                                                GError      **error)
++{
++  CoglRenderer *cogl_renderer = cogl_display->renderer;
++  CoglRendererEGL *cogl_renderer_egl = cogl_renderer->winsys;
++  MetaRenderer *renderer = cogl_renderer->custom_winsys_user_data;
++  MetaBackend *backend = meta_renderer_get_backend (renderer);
++  MetaEgl *egl = meta_backend_get_egl (backend);
++
++  return meta_egl_choose_first_config (egl,
++                                       cogl_renderer_egl->edpy,
++                                       attributes,
++                                       out_config,
++                                       error);
++}
++
++static gboolean
++meta_renderer_wayland_nested_setup_egl_display (CoglDisplay  *cogl_display,
++                                                GError      **error)
++{
++  return TRUE;
++}
++
++static void
++meta_renderer_wayland_nested_destroy_egl_display (CoglDisplay *cogl_display)
++{
++}
++
++static EGLSurface
++create_dummy_pbuffer_surface (CoglRenderer  *cogl_renderer,
++                              EGLDisplay     egl_display,
++                              GError       **error)
++{
++  MetaRenderer *renderer = cogl_renderer->custom_winsys_user_data;
++  MetaBackend *backend = meta_renderer_get_backend (renderer);
++  MetaEgl *egl = meta_backend_get_egl (backend);
++  EGLConfig pbuffer_config;
++  static const EGLint pbuffer_config_attribs[] = {
++    EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
++    EGL_RED_SIZE, 1,
++    EGL_GREEN_SIZE, 1,
++    EGL_BLUE_SIZE, 1,
++    EGL_ALPHA_SIZE, 0,
++    EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT,
++    EGL_NONE
++  };
++  static const EGLint pbuffer_attribs[] = {
++    EGL_WIDTH, 16,
++    EGL_HEIGHT, 16,
++    EGL_NONE
++  };
++
++  if (!meta_egl_choose_first_config (egl, egl_display, pbuffer_config_attribs,
++                                     &pbuffer_config, error))
++    return EGL_NO_SURFACE;
++
++  return meta_egl_create_pbuffer_surface (egl, egl_display,
++                                          pbuffer_config, pbuffer_attribs,
++                                          error);
++}
++
++static gboolean
++meta_renderer_wayland_nested_egl_context_created (CoglDisplay  *cogl_display,
++                                                  GError      **error)
++{
++  CoglDisplayEGL *cogl_display_egl = cogl_display->winsys;
++  CoglRenderer *cogl_renderer = cogl_display->renderer;
++  CoglRendererEGL *cogl_renderer_egl = cogl_renderer->winsys;
++
++  if ((cogl_renderer_egl->private_features &
++       COGL_EGL_WINSYS_FEATURE_SURFACELESS_CONTEXT) == 0)
++    {
++      cogl_display_egl->dummy_surface =
++        create_dummy_pbuffer_surface (cogl_renderer,
++                                      cogl_renderer_egl->edpy,
++                                      error);
++      if (cogl_display_egl->dummy_surface == EGL_NO_SURFACE)
++        return FALSE;
++    }
++
++  if (!_cogl_winsys_egl_make_current (cogl_display,
++                                      cogl_display_egl->dummy_surface,
++                                      cogl_display_egl->dummy_surface,
++                                      cogl_display_egl->egl_context))
++    {
++      g_set_error (error, COGL_WINSYS_ERROR,
++                   COGL_WINSYS_ERROR_CREATE_CONTEXT,
++                   "Failed to make EGL context current");
++      return FALSE;
++    }
++
++  return TRUE;
++}
++
++static void
++meta_renderer_wayland_nested_egl_cleanup_context (CoglDisplay *cogl_display)
++{
++  CoglDisplayEGL *cogl_display_egl = cogl_display->winsys;
++  CoglRenderer *cogl_renderer = cogl_display->renderer;
++  CoglRendererEGL *cogl_renderer_egl = cogl_renderer->winsys;
++  MetaRenderer *renderer = cogl_renderer->custom_winsys_user_data;
++  MetaEgl *egl = meta_backend_get_egl (meta_renderer_get_backend (renderer));
++
++  if (cogl_display_egl->dummy_surface != EGL_NO_SURFACE)
++    {
++      meta_egl_destroy_surface (egl,
++                                cogl_renderer_egl->edpy,
++                                cogl_display_egl->dummy_surface,
++                                NULL);
++      cogl_display_egl->dummy_surface = EGL_NO_SURFACE;
++    }
++}
++
++static gboolean
++meta_renderer_wayland_nested_init_egl_context (CoglContext  *cogl_context,
++                                               GError      **error)
++{
++  return TRUE;
++}
++
++static const CoglWinsysEGLVtable
++_cogl_winsys_egl_wayland_nested_vtable = {
++  .add_config_attributes = meta_renderer_wayland_nested_add_egl_config_attributes,
++  .choose_config = meta_renderer_wayland_nested_choose_egl_config,
++  .display_setup = meta_renderer_wayland_nested_setup_egl_display,
++  .display_destroy = meta_renderer_wayland_nested_destroy_egl_display,
++  .context_created = meta_renderer_wayland_nested_egl_context_created,
++  .cleanup_context = meta_renderer_wayland_nested_egl_cleanup_context,
++  .context_init = meta_renderer_wayland_nested_init_egl_context,
++};
++
++static void
++meta_renderer_wayland_nested_disconnect (CoglRenderer *cogl_renderer)
++{
++  CoglRendererEGL *cogl_renderer_egl = cogl_renderer->winsys;
++
++  g_free (cogl_renderer_egl);
++}
++
++static gboolean
++meta_renderer_wayland_nested_connect (CoglRenderer  *cogl_renderer,
++                                      GError       **error)
++{
++  MetaRendererWaylandNested *self = cogl_renderer->custom_winsys_user_data;
++  CoglRendererEGL *cogl_renderer_egl;
++
++  cogl_renderer->winsys = g_new0 (CoglRendererEGL, 1);
++  cogl_renderer_egl = cogl_renderer->winsys;
++
++  cogl_renderer_egl->platform_vtable = &_cogl_winsys_egl_wayland_nested_vtable;
++  cogl_renderer_egl->platform = self;
++  cogl_renderer_egl->edpy = meta_render_device_get_egl_display (self->render_device);
++
++  if (!_cogl_winsys_egl_renderer_connect_common (cogl_renderer, error))
++    {
++      meta_renderer_wayland_nested_disconnect (cogl_renderer);
++      return FALSE;
++    }
++
++  return TRUE;
++}
++
++static const CoglWinsysVtable *
++get_wayland_nested_cogl_winsys_vtable (CoglRenderer *cogl_renderer)
++{
++  static gboolean vtable_inited = FALSE;
++  static CoglWinsysVtable vtable;
++
++  if (!vtable_inited)
++    {
++      vtable = *_cogl_winsys_egl_get_vtable ();
++
++      vtable.id = COGL_WINSYS_ID_CUSTOM;
++      vtable.name = "EGL_WAYLAND_NESTED";
++
++      vtable.renderer_connect = meta_renderer_wayland_nested_connect;
++      vtable.renderer_disconnect = meta_renderer_wayland_nested_disconnect;
++
++      vtable_inited = TRUE;
++    }
++
++  return &vtable;
++}
++#endif /* HAVE_EGL */
++
+ static CoglRenderer *
+ meta_renderer_wayland_nested_create_cogl_renderer (MetaRenderer *renderer)
+ {
+ #ifdef HAVE_EGL
+-  MetaRendererWaylandNested *self = META_RENDERER_WAYLAND_NESTED (renderer);
+-  MetaRendererEgl *renderer_egl;
++  CoglRenderer *cogl_renderer;
+ 
+-  renderer_egl = meta_render_device_get_renderer_egl (self->render_device);
+-  meta_renderer_egl_set_renderer_gpu_data (renderer_egl,
+-                                           self->renderer_gpu_data);
+-
+-  return COGL_RENDERER (renderer_egl);
++  cogl_renderer = cogl_renderer_new ();
++  cogl_renderer_set_custom_winsys (cogl_renderer,
++                                   get_wayland_nested_cogl_winsys_vtable,
++                                   renderer);
++  return cogl_renderer;
+ #else
+   meta_fatal ("Wayland nested backend requires EGL support");
+ #endif
+@@ -248,7 +468,6 @@ meta_renderer_wayland_nested_finalize (GObject *object)
+ 
+ #ifdef HAVE_EGL
+   g_clear_object (&self->render_device);
+-  g_clear_pointer (&self->renderer_gpu_data, g_free);
+ #endif
+ 
+   G_OBJECT_CLASS (meta_renderer_wayland_nested_parent_class)->finalize (object);
+@@ -259,7 +478,6 @@ meta_renderer_wayland_nested_init (MetaRendererWaylandNested *self)
+ {
+ #ifdef HAVE_EGL
+   self->render_device = NULL;
+-  self->renderer_gpu_data = NULL;
+ #endif
+ }
+ 
+@@ -296,10 +514,12 @@ meta_renderer_wayland_nested_new (MetaBackend  *backend,
+     return NULL;
+   }
+ 
+-  self->renderer_gpu_data = g_new0 (MetaRendererNativeGpuData, 1);
+-  self->renderer_gpu_data->render_device = self->render_device;
+-  self->renderer_gpu_data->mode = META_RENDERER_NATIVE_MODE_SURFACELESS;
+-  self->renderer_gpu_data->secondary.egl_context = EGL_NO_CONTEXT;
++  if (meta_render_device_get_egl_display (self->render_device) == EGL_NO_DISPLAY) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "No EGLDisplay for the host Wayland display");
++    g_object_unref (self);
++    return NULL;
++  }
+ #else
+   g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
+                "Wayland nested backend requires EGL support in this build");
+diff --git a/src/backends/wayland-nested/meta-seat-wayland-nested.c b/src/backends/wayland-nested/meta-seat-wayland-nested.c
+index b48a3c1..b0cf9e2 100644
+--- a/src/backends/wayland-nested/meta-seat-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-seat-wayland-nested.c
+@@ -192,16 +192,16 @@ meta_seat_wayland_nested_warp_pointer (ClutterSeat *seat,
+   self->pointer_pos = GRAPHENE_POINT_INIT ((float) x, (float) y);
+ }
+ 
++/* stone: mutter 48 asks per device and touch sequence (51: per sprite) */
+ static gboolean
+-meta_seat_wayland_nested_query_state (ClutterSeat         *seat,
+-                                      ClutterSprite       *sprite,
+-                                      graphene_point_t    *coords,
+-                                      ClutterModifierType *modifiers)
++meta_seat_wayland_nested_query_state (ClutterSeat          *seat,
++                                      ClutterInputDevice   *device,
++                                      ClutterEventSequence *sequence,
++                                      graphene_point_t     *coords,
++                                      ClutterModifierType  *modifiers)
+ {
+   MetaSeatWaylandNested *self = META_SEAT_WAYLAND_NESTED (seat);
+ 
+-  (void) sprite;
+-
+   if (coords)
+     *coords = self->pointer_pos;
+ 
+@@ -228,14 +228,24 @@ meta_seat_wayland_nested_get_supported_virtual_device_types (ClutterSeat *seat)
+           CLUTTER_VIRTUAL_DEVICE_TYPE_TOUCHSCREEN);
+ }
+ 
++/* stone: mutter 48's seat hands out its pointer and keyboard (51 has
++ * get_virtual_source_pointer instead) */
+ static ClutterInputDevice *
+-meta_seat_wayland_nested_get_virtual_source_pointer (ClutterSeat *seat)
++meta_seat_wayland_nested_get_pointer (ClutterSeat *seat)
+ {
+   MetaSeatWaylandNested *self = META_SEAT_WAYLAND_NESTED (seat);
+ 
+   return self->pointer_device;
+ }
+ 
++static ClutterInputDevice *
++meta_seat_wayland_nested_get_keyboard (ClutterSeat *seat)
++{
++  MetaSeatWaylandNested *self = META_SEAT_WAYLAND_NESTED (seat);
++
++  return self->keyboard_device;
++}
++
+ static void
+ clear_xkb_state (MetaSeatWaylandNested *self)
+ {
+@@ -355,7 +365,8 @@ meta_seat_wayland_nested_class_init (MetaSeatWaylandNestedClass *klass)
+ 
+   seat_class->create_virtual_device = meta_seat_wayland_nested_create_virtual_device;
+   seat_class->get_supported_virtual_device_types = meta_seat_wayland_nested_get_supported_virtual_device_types;
+-  seat_class->get_virtual_source_pointer = meta_seat_wayland_nested_get_virtual_source_pointer;
++  seat_class->get_pointer = meta_seat_wayland_nested_get_pointer;
++  seat_class->get_keyboard = meta_seat_wayland_nested_get_keyboard;
+ 
+   seat_class->init_pointer_position = meta_seat_wayland_nested_init_pointer_position;
+   seat_class->warp_pointer = meta_seat_wayland_nested_warp_pointer;
+diff --git a/src/backends/wayland-nested/meta-sprite-wayland-nested.c b/src/backends/wayland-nested/meta-sprite-wayland-nested.c
+deleted file mode 100644
+index 05b8dff..0000000
+--- a/src/backends/wayland-nested/meta-sprite-wayland-nested.c
++++ /dev/null
+@@ -1,63 +0,0 @@
+-/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
+-/*
+- * Copyright 2026 Furi Labs
+- *
+- * This program is free software; you can redistribute it and/or
+- * modify it under the terms of the GNU General Public License as
+- * published by the Free Software Foundation; either version 2 of the
+- * License, or (at your option) any later version.
+- *
+- * This program is distributed in the hope that it will be useful, but
+- * WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+- * General Public License for more details.
+- *
+- * You should have received a copy of the GNU General Public License
+- * along with this program; if not, see <http://www.gnu.org/licenses/>.
+- *
+- * Author: Bardia Moshiri <bardia@furilabs.com>
+- */
+-
+-#include "config.h"
+-
+-#include "backends/wayland-nested/meta-sprite-wayland-nested.h"
+-
+-#include "clutter/clutter-sprite-private.h"
+-
+-struct _MetaSpriteWaylandNested
+-{
+-  MetaSprite parent_instance;
+-};
+-
+-G_DEFINE_FINAL_TYPE (MetaSpriteWaylandNested,
+-                     meta_sprite_wayland_nested,
+-                     META_TYPE_SPRITE)
+-
+-static void
+-meta_sprite_wayland_nested_init (MetaSpriteWaylandNested *sprite_wayland_nested)
+-{
+-  (void) sprite_wayland_nested;
+-}
+-
+-static void
+-meta_sprite_wayland_nested_update_from_event (ClutterFocus       *focus,
+-                                              const ClutterEvent *event)
+-{
+-  ClutterSprite *sprite = CLUTTER_SPRITE (focus);
+-  MetaBackend *backend = meta_sprite_get_backend (META_SPRITE (focus));
+-  MetaCursorRenderer *cursor_renderer;
+-
+-  (void) event;
+-
+-  cursor_renderer = meta_backend_get_cursor_renderer_for_sprite (backend, sprite);
+-  if (cursor_renderer)
+-    meta_cursor_renderer_update_position (cursor_renderer);
+-}
+-
+-static void
+-meta_sprite_wayland_nested_class_init (MetaSpriteWaylandNestedClass *klass)
+-{
+-  ClutterFocusClass *focus_class = CLUTTER_FOCUS_CLASS (klass);
+-
+-  focus_class->update_from_event = meta_sprite_wayland_nested_update_from_event;
+-}
+diff --git a/src/backends/wayland-nested/meta-sprite-wayland-nested.h b/src/backends/wayland-nested/meta-sprite-wayland-nested.h
+deleted file mode 100644
+index 098459b..0000000
+--- a/src/backends/wayland-nested/meta-sprite-wayland-nested.h
++++ /dev/null
+@@ -1,33 +0,0 @@
+-/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
+-/*
+- * Copyright 2026 Furi Labs
+- *
+- * This program is free software; you can redistribute it and/or
+- * modify it under the terms of the GNU General Public License as
+- * published by the Free Software Foundation; either version 2 of the
+- * License, or (at your option) any later version.
+- *
+- * This program is distributed in the hope that it will be useful, but
+- * WITHOUT ANY WARRANTY; without even the implied warranty of
+- * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+- * General Public License for more details.
+- *
+- * You should have received a copy of the GNU General Public License
+- * along with this program; if not, see <http://www.gnu.org/licenses/>.
+- *
+- * Author: Bardia Moshiri <bardia@furilabs.com>
+- */
+-
+-#pragma once
+-
+-#include "backends/meta-sprite.h"
+-
+-G_BEGIN_DECLS
+-
+-#define META_TYPE_SPRITE_WAYLAND_NESTED (meta_sprite_wayland_nested_get_type ())
+-G_DECLARE_FINAL_TYPE (MetaSpriteWaylandNested,
+-                      meta_sprite_wayland_nested,
+-                      META, SPRITE_WAYLAND_NESTED,
+-                      MetaSprite)
+-
+-G_END_DECLS
+diff --git a/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.c b/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.c
+index c09f1d3..09d3d4e 100644
+--- a/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.c
++++ b/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.c
+@@ -152,6 +152,24 @@ keyboard_mask_bits (void)
+           CLUTTER_MOD5_MASK);
+ }
+ 
++/* stone: libxkbcommon before 1.8 (Debian trixie has 1.7) names neither the
++ * real modifiers Mod1-Mod5 nor the virtual ones; these are the names the
++ * keymaps use. */
++#ifndef XKB_MOD_NAME_MOD1
++#define XKB_MOD_NAME_MOD1 "Mod1"
++#define XKB_MOD_NAME_MOD2 "Mod2"
++#define XKB_MOD_NAME_MOD3 "Mod3"
++#define XKB_MOD_NAME_MOD4 "Mod4"
++#define XKB_MOD_NAME_MOD5 "Mod5"
++#endif
++#ifndef XKB_VMOD_NAME_ALT
++#define XKB_VMOD_NAME_ALT "Alt"
++#define XKB_VMOD_NAME_NUM "NumLock"
++#define XKB_VMOD_NAME_SUPER "Super"
++#define XKB_VMOD_NAME_LEVEL5 "LevelFive"
++#endif
++
++
+ static gboolean
+ xkb_named_mod_active (const struct xkb_keymap *keymap,
+                       struct xkb_state        *state,
+@@ -502,7 +520,6 @@ notify_discrete_scroll (ClutterVirtualInputDevice *vdev,
+                                              NULL,
+                                              mods,
+                                              coords,
+-                                             0,
+                                              scroll_source,
+                                              direction);
+ 
+@@ -539,7 +556,6 @@ notify_scroll_continuous (ClutterVirtualInputDevice *vdev,
+                                            mods,
+                                            coords,
+                                            delta,
+-                                           0,
+                                            scroll_source,
+                                            finish_flags);
+ 
+diff --git a/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.h b/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.h
+index ca4c185..1913578 100644
+--- a/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.h
++++ b/src/backends/wayland-nested/meta-virtual-input-device-wayland-nested.h
+@@ -20,6 +20,8 @@
+ 
+ #pragma once
+ 
++#include <xkbcommon/xkbcommon.h>
++
+ #include "clutter/clutter.h"
+ 
+ G_BEGIN_DECLS
+diff --git a/src/meson.build b/src/meson.build
+index 3e43bbf..e803737 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -789,8 +789,6 @@ if have_wayland
+       'backends/wayland-nested/meta-clutter-backend-wayland-nested.h',
+       'backends/wayland-nested/meta-cursor-renderer-wayland-nested.c',
+       'backends/wayland-nested/meta-cursor-renderer-wayland-nested.h',
+-      'backends/wayland-nested/meta-sprite-wayland-nested.c',
+-      'backends/wayland-nested/meta-sprite-wayland-nested.h',
+       'backends/wayland-nested/meta-seat-wayland-nested.c',
+       'backends/wayland-nested/meta-seat-wayland-nested.h',
+       'backends/wayland-nested/meta-stage-wayland-nested.c',

@@ -1,0 +1,14 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: phosh-stone-desktop-quick-setting
+Source: https://github.com/alpha-liu-01/stone-droidian
+
+Files: *
+Copyright: 2026 alpha-liu-01
+License: GPL-3.0-or-later
+
+Files: phosh/*
+Copyright: The Phosh developers
+License: GPL-3.0-or-later
+
+License: GPL-3.0-or-later
+ On Debian systems, the full text is in /usr/share/common-licenses/GPL-3.

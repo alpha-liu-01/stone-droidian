@@ -1,0 +1,31 @@
+From e129418b2576878df41bf47365eebfe753061fa3 Mon Sep 17 00:00:00 2001
+From: Bardia Moshiri <bardia@furilabs.com>
+Date: Sun, 29 Mar 2026 21:38:10 -0400
+Subject: [PATCH 1/7] main: don't initialize dbus services on startup if
+ GNOME_SHELL_SKIP_DBUS=1
+
+phosh already provides all this stuff which GS can reuse
+
+Signed-off-by: Bardia Moshiri <bardia@furilabs.com>
+
+stone: from FuriLabs' gnome-shell (1cd05c5, on 51), ported to 48.4 by
+alpha-liu-01: 48's shell_dbus_init() takes the replace flag.
+---
+ src/main.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/main.c b/src/main.c
+index af4fa85..d878e85 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -665,7 +665,9 @@ main (int argc, char **argv)
+ 
+   shell_init_debug (g_getenv ("SHELL_DEBUG"));
+ 
+-  shell_dbus_init (meta_context_is_replacing (context));
++  if (!g_getenv ("GNOME_SHELL_SKIP_DBUS") ||
++      g_strcmp0 (g_getenv ("GNOME_SHELL_SKIP_DBUS"), "1") != 0)
++    shell_dbus_init (meta_context_is_replacing (context));
+   shell_a11y_init ();
+   shell_perf_log_init ();
+   shell_introspection_init ();

@@ -59,6 +59,9 @@ Each upstream project's own licence
                                         packages (rootfs/patches/README.md
                                         names each package)
   rootfs/packages/mesa-vulkan-turnip-kgsl/patches/   patches to Mesa (MIT)
+  tools/convergence/protocols/          Wayland protocol files: the virtual
+                                        keyboard (Purism and others) and wlroots'
+                                        virtual pointer (Josef Gajdusek), both MIT
   tools/waydroid/patches/               patches to LineageOS, the Android Open
                                         Source Project and Waydroid (mostly
                                         Apache-2.0)

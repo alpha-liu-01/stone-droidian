@@ -1,0 +1,3259 @@
+From c75a0b7a46a925b57349b2da045cdce5454602a7 Mon Sep 17 00:00:00 2001
+From: Bardia Moshiri <bardia@furilabs.com>
+Date: Wed, 14 Jan 2026 11:22:19 -0500
+Subject: [PATCH 4/9] backend: Implement screencast through memfd
+
+io.furios.Mutter.ScreenCast is a new interface that exposes a memfd
+handle that allows zero-copy screencast out of Mutter without the use of
+PipeWire or any external dependencies.
+
+The flow is as follows: the client calls CreateSession and gets a
+session_path of type o (object). It then calls CreateStream on the
+session, which returns a stream_path. After calling Start on the
+session, the client retrieves a memfd via GetMemfd and mmaps it to
+access the shared buffer.
+
+The memfd starts with a fixed header and is followed by a ring buffer of
+frame slots. The header describes the frame dimensions, stride, pixel
+format, and ring layout. Each frame occupies one slot in the ring.
+
+Frames are written by Mutter into the next available slot. After writing
+a frame, Mutter updates last_slot, increments seq, and sets
+pts_ns. Clients are notified of new frames via FrameReady or
+FrameReadyWithDamage signals.
+
+The header layout is defined as:
+* magic and version identify the buffer format
+* width, height, and stride describe the frame geometry
+* format specifies the pixel format
+* n_slots defines the number of frame slots in the ring
+* slot_bytes is the size of a single frame
+* header_bytes is the size of the header
+* last_slot indicates the most recently written slot
+* seq is incremented once per completed frame
+* pts_ns contains the monotonic timestamp for the frame
+
+Clients request new frames explicitly by calling RequestFrame on the
+stream.
+
+The stream also exposes GetEisFd, which returns an fd intended for use
+with libei. This allows external clients to inject input events through
+Mutter using libei. For EIS to function, the active backend must support
+virtual input devices.
+
+Signed-off-by: Bardia Moshiri <bardia@furilabs.com>
+
+stone: from FuriLabs' mutter (5d34f8489, on mutter 51); the include and
+the source list ported to 48.4's places by alpha-liu-01.
+---
+ .../io.furios.Mutter.ScreenCast.xml           |   54 +
+ src/backends/meta-backend-private.h           |    2 +
+ src/backends/meta-backend-types.h             |    1 +
+ src/backends/meta-backend.c                   |   13 +
+ .../meta-furios-screen-cast-memfd-protocol.h  |   53 +
+ .../meta-furios-screen-cast-session.c         |  225 +++
+ .../meta-furios-screen-cast-session.h         |   42 +
+ ...a-furios-screen-cast-stream-eis-viewport.c |  168 ++
+ ...a-furios-screen-cast-stream-eis-viewport.h |   41 +
+ .../meta-furios-screen-cast-stream-eis.c      |  127 ++
+ .../meta-furios-screen-cast-stream-eis.h      |   45 +
+ ...meta-furios-screen-cast-stream-src-memfd.c | 1414 +++++++++++++++++
+ ...meta-furios-screen-cast-stream-src-memfd.h |   57 +
+ src/backends/meta-furios-screen-cast-stream.c |  445 ++++++
+ src/backends/meta-furios-screen-cast-stream.h |   47 +
+ src/backends/meta-furios-screen-cast.c        |  226 +++
+ src/backends/meta-furios-screen-cast.h        |   36 +
+ src/meson.build                               |   18 +
+ 18 files changed, 3014 insertions(+)
+ create mode 100644 data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml
+ create mode 100644 src/backends/meta-furios-screen-cast-memfd-protocol.h
+ create mode 100644 src/backends/meta-furios-screen-cast-session.c
+ create mode 100644 src/backends/meta-furios-screen-cast-session.h
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-eis-viewport.c
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-eis-viewport.h
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-eis.c
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-eis.h
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-src-memfd.c
+ create mode 100644 src/backends/meta-furios-screen-cast-stream-src-memfd.h
+ create mode 100644 src/backends/meta-furios-screen-cast-stream.c
+ create mode 100644 src/backends/meta-furios-screen-cast-stream.h
+ create mode 100644 src/backends/meta-furios-screen-cast.c
+ create mode 100644 src/backends/meta-furios-screen-cast.h
+
+diff --git a/data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml b/data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml
+new file mode 100644
+index 0000000..4c43ef4
+--- /dev/null
++++ b/data/dbus-interfaces/io.furios.Mutter.ScreenCast.xml
+@@ -0,0 +1,54 @@
++<!DOCTYPE node PUBLIC
++'-//freedesktop//DTD D-BUS Object Introspection 1.0//EN'
++'http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd'>
++<node>
++
++  <interface name="io.furios.Mutter.ScreenCast">
++    <method name="CreateSession">
++      <arg name="properties" type="a{sv}" direction="in"/>
++      <arg name="session_path" type="o" direction="out"/>
++    </method>
++    <property name="Version" type="i" access="read"/>
++  </interface>
++
++  <interface name="io.furios.Mutter.ScreenCast.Session">
++    <method name="Start"/>
++    <method name="Stop"/>
++    <signal name="Closed"/>
++
++    <method name="CreateStream">
++      <arg name="properties" type="a{sv}" direction="in"/>
++      <arg name="stream_path" type="o" direction="out"/>
++    </method>
++  </interface>
++
++  <interface name="io.furios.Mutter.ScreenCast.Stream">
++    <method name="GetMemfd">
++      <arg name="fd" type="h" direction="out"/>
++    </method>
++
++    <method name="GetEisFd">
++      <arg name="fd" type="h" direction="out"/>
++    </method>
++
++    <method name="GetInfo">
++      <arg name="info" type="a{sv}" direction="out"/>
++    </method>
++
++    <method name="RequestFrame"/>
++
++    <signal name="FrameReady">
++      <arg name="seq" type="u" direction="out"/>
++      <arg name="slot" type="u" direction="out"/>
++    </signal>
++
++    <signal name="FrameReadyWithDamage">
++      <arg name="seq" type="u" direction="out"/>
++      <arg name="slot" type="u" direction="out"/>
++      <arg name="damage" type="a(iiii)" direction="out"/>
++    </signal>
++
++    <method name="Stop"/>
++  </interface>
++
++</node>
+diff --git a/src/backends/meta-backend-private.h b/src/backends/meta-backend-private.h
+index e80335c..f43ce0c 100644
+--- a/src/backends/meta-backend-private.h
++++ b/src/backends/meta-backend-private.h
+@@ -188,6 +188,8 @@ META_EXPORT_TEST
+ MetaRemoteDesktop * meta_backend_get_remote_desktop (MetaBackend *backend);
+ 
+ MetaScreenCast * meta_backend_get_screen_cast (MetaBackend *backend);
++
++MetaFuriosScreenCast * meta_backend_get_furios_screen_cast (MetaBackend *backend);
+ #endif
+ 
+ MetaInputCapture * meta_backend_get_input_capture (MetaBackend *backend);
+diff --git a/src/backends/meta-backend-types.h b/src/backends/meta-backend-types.h
+index cc1bf20..b382768 100644
+--- a/src/backends/meta-backend-types.h
++++ b/src/backends/meta-backend-types.h
+@@ -66,6 +66,7 @@ typedef struct _MetaRemoteDesktopSession MetaRemoteDesktopSession;
+ typedef struct _MetaScreenCast MetaScreenCast;
+ typedef struct _MetaScreenCastSession MetaScreenCastSession;
+ typedef struct _MetaScreenCastStream MetaScreenCastStream;
++typedef struct _MetaFuriosScreenCast MetaFuriosScreenCast;
+ 
+ typedef struct _MetaVirtualMonitor MetaVirtualMonitor;
+ typedef struct _MetaVirtualMonitorInfo MetaVirtualMonitorInfo;
+diff --git a/src/backends/meta-backend.c b/src/backends/meta-backend.c
+index 7df9903..0455dff 100644
+--- a/src/backends/meta-backend.c
++++ b/src/backends/meta-backend.c
+@@ -85,6 +85,7 @@
+ #include "backends/meta-remote-access-controller-private.h"
+ #include "backends/meta-remote-desktop.h"
+ #include "backends/meta-screen-cast.h"
++#include "backends/meta-furios-screen-cast.h"
+ #endif
+ 
+ #ifdef HAVE_NATIVE_BACKEND
+@@ -170,6 +171,7 @@ struct _MetaBackendPrivate
+ #ifdef HAVE_REMOTE_DESKTOP
+   MetaScreenCast *screen_cast;
+   MetaRemoteDesktop *remote_desktop;
++  MetaFuriosScreenCast *furios_screen_cast;
+ #endif
+   MetaInputCapture *input_capture;
+   MetaA11yManager *a11y_manager;
+@@ -243,6 +245,7 @@ meta_backend_dispose (GObject *object)
+ #ifdef HAVE_REMOTE_DESKTOP
+   g_clear_object (&priv->remote_desktop);
+   g_clear_object (&priv->screen_cast);
++  g_clear_object (&priv->furios_screen_cast);
+ #endif
+   g_clear_object (&priv->input_capture);
+   g_clear_object (&priv->dbus_session_watcher);
+@@ -1460,6 +1463,8 @@ meta_backend_initable_init (GInitable     *initable,
+   meta_remote_access_controller_add (
+     priv->remote_access_controller,
+     META_DBUS_SESSION_MANAGER (priv->remote_desktop));
++
++  priv->furios_screen_cast = meta_furios_screen_cast_new (backend);
+ #endif /* HAVE_REMOTE_DESKTOP */
+ 
+   priv->input_capture = meta_input_capture_new (backend);
+@@ -1687,6 +1692,14 @@ meta_backend_get_screen_cast (MetaBackend *backend)
+ 
+   return priv->screen_cast;
+ }
++
++MetaFuriosScreenCast *
++meta_backend_get_furios_screen_cast (MetaBackend *backend)
++{
++  MetaBackendPrivate *priv = meta_backend_get_instance_private (backend);
++
++  return priv->furios_screen_cast;
++}
+ #endif /* HAVE_REMOTE_DESKTOP */
+ 
+ MetaInputCapture *
+diff --git a/src/backends/meta-furios-screen-cast-memfd-protocol.h b/src/backends/meta-furios-screen-cast-memfd-protocol.h
+new file mode 100644
+index 0000000..c9e2421
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-memfd-protocol.h
+@@ -0,0 +1,53 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#pragma once
++
++#define META_FURIOS_MEMFD_MAGIC 0x46555249u
++#define META_FURIOS_MEMFD_VERSION 1u
++
++typedef enum
++{
++  META_FURIOS_MEMFD_FORMAT_RGBA8888 = 1,
++  META_FURIOS_MEMFD_FORMAT_BGRA8888 = 2,
++  META_FURIOS_MEMFD_FORMAT_BGRX8888 = 3,
++} MetaFuriosMemfdFormat;
++
++typedef struct __attribute__((packed))
++{
++  uint32_t magic;        /* META_FURIOS_MEMFD_MAGIC */
++  uint32_t version;      /* META_FURIOS_MEMFD_VERSION */
++
++  uint32_t width;
++  uint32_t height;
++  uint32_t stride;       /* bytes per row */
++  uint32_t format;       /* MetaFuriosMemfdFormat */
++
++  uint32_t n_slots;      /* ring size */
++  uint32_t slot_bytes;   /* stride * height */
++  uint32_t header_bytes; /* sizeof(MetaFuriosMemfdHeader) */
++  uint32_t reserved0;
++
++  /* updated per frame */
++  uint32_t last_slot;    /* slot index last written */
++  uint32_t seq;          /* increments each frame */
++  uint64_t pts_ns;       /* monotonic pts */
++  uint64_t reserved1;
++} MetaFuriosMemfdHeader;
+diff --git a/src/backends/meta-furios-screen-cast-session.c b/src/backends/meta-furios-screen-cast-session.c
+new file mode 100644
+index 0000000..0fb65c8
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-session.c
+@@ -0,0 +1,225 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "config.h"
++
++#include "backends/meta-furios-screen-cast-session.h"
++#include "backends/meta-furios-screen-cast-stream.h"
++
++struct _MetaFuriosScreenCastSession
++{
++  MetaDBusMutterScreenCastSessionSkeleton parent_instance;
++
++  MetaBackend *backend;
++  GDBusConnection *connection;
++  char *peer_name;
++  char *object_path;
++
++  GPtrArray *streams;
++  gboolean started;
++};
++
++static void meta_furios_screen_cast_session_init_iface (MetaDBusMutterScreenCastSessionIface *iface);
++void meta_furios_screen_cast_session_stop (MetaFuriosScreenCastSession *self);
++
++G_DEFINE_TYPE_WITH_CODE (MetaFuriosScreenCastSession,
++                         meta_furios_screen_cast_session,
++                         META_DBUS_TYPE_MUTTER_SCREEN_CAST_SESSION_SKELETON,
++                         G_IMPLEMENT_INTERFACE (META_DBUS_TYPE_MUTTER_SCREEN_CAST_SESSION,
++                                                meta_furios_screen_cast_session_init_iface))
++
++static gboolean
++check_permission (MetaFuriosScreenCastSession *self,
++                  GDBusMethodInvocation       *invocation)
++{
++  return g_strcmp0 (self->peer_name,
++                    g_dbus_method_invocation_get_sender (invocation)) == 0;
++}
++
++static gboolean
++handle_start (MetaDBusMutterScreenCastSession *skeleton,
++              GDBusMethodInvocation           *invocation)
++{
++  MetaFuriosScreenCastSession *self = META_FURIOS_SCREEN_CAST_SESSION (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  self->started = TRUE;
++  meta_dbus_mutter_screen_cast_session_complete_start (skeleton, invocation);
++  return TRUE;
++}
++
++static gboolean
++handle_stop (MetaDBusMutterScreenCastSession *skeleton,
++             GDBusMethodInvocation           *invocation)
++{
++  MetaFuriosScreenCastSession *self = META_FURIOS_SCREEN_CAST_SESSION (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  meta_furios_screen_cast_session_stop (self);
++  meta_dbus_mutter_screen_cast_session_complete_stop (skeleton, invocation);
++  return TRUE;
++}
++
++static gboolean
++handle_create_stream (MetaDBusMutterScreenCastSession *skeleton,
++                      GDBusMethodInvocation           *invocation,
++                      GVariant                        *arg_properties)
++{
++  MetaFuriosScreenCastSession *self = META_FURIOS_SCREEN_CAST_SESSION (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  g_autoptr (GError) error = NULL;
++  MetaFuriosScreenCastStream *stream = meta_furios_screen_cast_stream_new (self,
++                                                                           self->connection,
++                                                                           self->peer_name,
++                                                                           arg_properties,
++                                                                           &error);
++
++  if (!stream) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "%s", error->message);
++    return TRUE;
++  }
++
++  g_ptr_array_add (self->streams, g_object_ref (stream));
++
++  const char *stream_path = meta_furios_screen_cast_stream_get_object_path (stream);
++  meta_dbus_mutter_screen_cast_session_complete_create_stream (skeleton, invocation, stream_path);
++
++  g_object_unref (stream);
++  return TRUE;
++}
++
++static void
++meta_furios_screen_cast_session_init_iface (MetaDBusMutterScreenCastSessionIface *iface)
++{
++  iface->handle_start = handle_start;
++  iface->handle_stop = handle_stop;
++  iface->handle_create_stream = handle_create_stream;
++}
++
++static void
++meta_furios_screen_cast_session_dispose (GObject *object)
++{
++  MetaFuriosScreenCastSession *self = META_FURIOS_SCREEN_CAST_SESSION (object);
++
++  meta_furios_screen_cast_session_stop (self);
++
++  g_clear_object (&self->connection);
++  g_clear_pointer (&self->peer_name, g_free);
++  g_clear_pointer (&self->object_path, g_free);
++
++  G_OBJECT_CLASS (meta_furios_screen_cast_session_parent_class)->dispose (object);
++}
++
++static void
++meta_furios_screen_cast_session_class_init (MetaFuriosScreenCastSessionClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  object_class->dispose = meta_furios_screen_cast_session_dispose;
++}
++
++static void
++meta_furios_screen_cast_session_init (MetaFuriosScreenCastSession *self)
++{
++  self->streams = g_ptr_array_new_with_free_func (g_object_unref);
++  self->started = FALSE;
++}
++
++MetaBackend *
++meta_furios_screen_cast_session_get_backend (MetaFuriosScreenCastSession *session)
++{
++  return session->backend;
++}
++
++void
++meta_furios_screen_cast_session_stop (MetaFuriosScreenCastSession *self)
++{
++  if (!self)
++    return;
++
++  if (self->streams) {
++    for (guint i = 0; i < self->streams->len; i++) {
++      MetaFuriosScreenCastStream *stream = g_ptr_array_index (self->streams, i);
++      meta_furios_screen_cast_stream_close (stream);
++    }
++    g_ptr_array_set_size (self->streams, 0);
++  }
++
++  if (g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (self))) {
++    g_dbus_interface_skeleton_unexport (G_DBUS_INTERFACE_SKELETON (self));
++    meta_dbus_mutter_screen_cast_session_emit_closed (META_DBUS_MUTTER_SCREEN_CAST_SESSION (self));
++  }
++
++  self->started = FALSE;
++}
++
++MetaFuriosScreenCastSession *
++meta_furios_screen_cast_session_new (MetaBackend      *backend,
++                                     GDBusConnection  *connection,
++                                     const char       *peer_name,
++                                     GError          **error)
++{
++  g_return_val_if_fail (backend != NULL, NULL);
++  g_return_val_if_fail (G_IS_DBUS_CONNECTION (connection), NULL);
++  g_return_val_if_fail (peer_name != NULL, NULL);
++
++  MetaFuriosScreenCastSession *self = g_object_new (META_TYPE_FURIOS_SCREEN_CAST_SESSION, NULL);
++
++  self->backend = backend;
++  self->connection = g_object_ref (connection);
++  self->peer_name = g_strdup (peer_name);
++
++  static guint session_counter = 0;
++  self->object_path = g_strdup_printf ("/io/furios/Mutter/ScreenCast/Session/u%u", ++session_counter);
++
++  if (!g_dbus_interface_skeleton_export (G_DBUS_INTERFACE_SKELETON (self),
++                                         self->connection,
++                                         self->object_path,
++                                         error)) {
++    g_object_unref (self);
++    return NULL;
++  }
++
++  return self;
++}
+diff --git a/src/backends/meta-furios-screen-cast-session.h b/src/backends/meta-furios-screen-cast-session.h
+new file mode 100644
+index 0000000..f431938
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-session.h
+@@ -0,0 +1,42 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#pragma once
++
++#include "meta/meta-backend.h"
++#include "meta-dbus-furios-screen-cast.h"
++
++G_BEGIN_DECLS
++
++#define META_TYPE_FURIOS_SCREEN_CAST_SESSION (meta_furios_screen_cast_session_get_type ())
++G_DECLARE_FINAL_TYPE (MetaFuriosScreenCastSession,
++                      meta_furios_screen_cast_session,
++                      META, FURIOS_SCREEN_CAST_SESSION,
++                      MetaDBusMutterScreenCastSessionSkeleton)
++
++MetaFuriosScreenCastSession *
++meta_furios_screen_cast_session_new (MetaBackend      *backend,
++                                     GDBusConnection  *connection,
++                                     const char       *peer_name,
++                                     GError          **error);
++
++MetaBackend * meta_furios_screen_cast_session_get_backend (MetaFuriosScreenCastSession *session);
++
++G_END_DECLS
+diff --git a/src/backends/meta-furios-screen-cast-stream-eis-viewport.c b/src/backends/meta-furios-screen-cast-stream-eis-viewport.c
+new file mode 100644
+index 0000000..48e2144
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-eis-viewport.c
+@@ -0,0 +1,168 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "config.h"
++
++#include "backends/meta-furios-screen-cast-stream-eis-viewport.h"
++
++struct _MetaFuriosScreenCastEisViewport
++{
++  GObject parent_instance;
++
++  char *mapping_id;
++
++  int width;
++  int height;
++  double physical_scale;
++};
++
++static void meta_furios_screen_cast_eis_viewport_init_iface (MetaEisViewportInterface *iface);
++
++G_DEFINE_TYPE_WITH_CODE (MetaFuriosScreenCastEisViewport,
++                         meta_furios_screen_cast_eis_viewport,
++                         G_TYPE_OBJECT,
++                         G_IMPLEMENT_INTERFACE (META_TYPE_EIS_VIEWPORT,
++                                                meta_furios_screen_cast_eis_viewport_init_iface))
++
++static gboolean
++eis_viewport_is_standalone (MetaEisViewport *viewport)
++{
++  (void) viewport;
++  return TRUE;
++}
++
++static const char *
++eis_viewport_get_mapping_id (MetaEisViewport *viewport)
++{
++  MetaFuriosScreenCastEisViewport *self = (MetaFuriosScreenCastEisViewport *) viewport;
++  return self->mapping_id;
++}
++
++static gboolean
++eis_viewport_get_position (MetaEisViewport *viewport,
++                           int             *out_x,
++                           int             *out_y)
++{
++  (void) viewport;
++
++  if (out_x)
++    *out_x = 0;
++  if (out_y)
++    *out_y = 0;
++
++  return TRUE;
++}
++
++static void
++eis_viewport_get_size (MetaEisViewport *viewport,
++                       int             *out_width,
++                       int             *out_height)
++{
++  MetaFuriosScreenCastEisViewport *self = (MetaFuriosScreenCastEisViewport *) viewport;
++
++  if (out_width)
++    *out_width = self->width;
++  if (out_height)
++    *out_height = self->height;
++}
++
++static double
++eis_viewport_get_physical_scale (MetaEisViewport *viewport)
++{
++  MetaFuriosScreenCastEisViewport *self = (MetaFuriosScreenCastEisViewport *) viewport;
++  return self->physical_scale;
++}
++
++static gboolean
++eis_viewport_transform_coordinate (MetaEisViewport *viewport,
++                                   double           x,
++                                   double           y,
++                                   double          *out_x,
++                                   double          *out_y)
++{
++  MetaFuriosScreenCastEisViewport *self = (MetaFuriosScreenCastEisViewport *) viewport;
++  double scale = self->physical_scale > 0.0 ? self->physical_scale : 1.0;
++
++  if (out_x)
++    *out_x = x * scale;
++  if (out_y)
++    *out_y = y * scale;
++
++  return TRUE;
++}
++
++static void
++meta_furios_screen_cast_eis_viewport_init_iface (MetaEisViewportInterface *iface)
++{
++  iface->is_standalone = eis_viewport_is_standalone;
++  iface->get_mapping_id = eis_viewport_get_mapping_id;
++  iface->get_position = eis_viewport_get_position;
++  iface->get_size = eis_viewport_get_size;
++  iface->get_physical_scale = eis_viewport_get_physical_scale;
++  iface->transform_coordinate = eis_viewport_transform_coordinate;
++}
++
++static void
++meta_furios_screen_cast_eis_viewport_dispose (GObject *object)
++{
++  MetaFuriosScreenCastEisViewport *self = (MetaFuriosScreenCastEisViewport *) object;
++
++  g_clear_pointer (&self->mapping_id, g_free);
++
++  G_OBJECT_CLASS (meta_furios_screen_cast_eis_viewport_parent_class)->dispose (object);
++}
++
++static void
++meta_furios_screen_cast_eis_viewport_class_init (MetaFuriosScreenCastEisViewportClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  object_class->dispose = meta_furios_screen_cast_eis_viewport_dispose;
++}
++
++static void
++meta_furios_screen_cast_eis_viewport_init (MetaFuriosScreenCastEisViewport *self)
++{
++  self->mapping_id = NULL;
++  self->width = 0;
++  self->height = 0;
++  self->physical_scale = 1.0;
++}
++
++MetaEisViewport *
++meta_furios_screen_cast_eis_viewport_new (const char *mapping_id,
++                                          int         width,
++                                          int         height,
++                                          double      physical_scale)
++{
++  MetaFuriosScreenCastEisViewport *self;
++
++  g_return_val_if_fail (mapping_id != NULL, NULL);
++  g_return_val_if_fail (width > 0, NULL);
++  g_return_val_if_fail (height > 0, NULL);
++
++  self = g_object_new (META_TYPE_FURIOS_SCREEN_CAST_EIS_VIEWPORT, NULL);
++
++  self->mapping_id = g_strdup (mapping_id);
++  self->width = width;
++  self->height = height;
++  self->physical_scale = physical_scale > 0.0 ? physical_scale : 1.0;
++
++  return META_EIS_VIEWPORT (self);
++}
+diff --git a/src/backends/meta-furios-screen-cast-stream-eis-viewport.h b/src/backends/meta-furios-screen-cast-stream-eis-viewport.h
+new file mode 100644
+index 0000000..3b2a271
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-eis-viewport.h
+@@ -0,0 +1,41 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#pragma once
++
++#include "backends/meta-eis.h"
++
++G_BEGIN_DECLS
++
++#define META_TYPE_FURIOS_SCREEN_CAST_EIS_VIEWPORT (meta_furios_screen_cast_eis_viewport_get_type ())
++
++G_DECLARE_FINAL_TYPE (MetaFuriosScreenCastEisViewport,
++                      meta_furios_screen_cast_eis_viewport,
++                      META, FURIOS_SCREEN_CAST_EIS_VIEWPORT,
++                      GObject)
++
++MetaEisViewport *
++meta_furios_screen_cast_eis_viewport_new (const char *mapping_id,
++                                          int         width,
++                                          int         height,
++                                          double      physical_scale);
++
++
++G_END_DECLS
+diff --git a/src/backends/meta-furios-screen-cast-stream-eis.c b/src/backends/meta-furios-screen-cast-stream-eis.c
+new file mode 100644
+index 0000000..00bc78e
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-eis.c
+@@ -0,0 +1,127 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "config.h"
++
++#include "backends/meta-furios-screen-cast-stream-eis.h"
++
++typedef struct _MetaFuriosScreenCastStreamEis
++{
++  GObject parent_instance;
++
++  MetaBackend *backend;
++
++  MetaEis *eis;
++  MetaEisViewport *viewport;
++
++  char *mapping_id;
++
++  int width;
++  int height;
++  double physical_scale;
++} MetaFuriosScreenCastStreamEis;
++
++G_DEFINE_TYPE (MetaFuriosScreenCastStreamEis,
++               meta_furios_screen_cast_stream_eis,
++               G_TYPE_OBJECT)
++
++static void
++meta_furios_screen_cast_stream_eis_dispose (GObject *object)
++{
++  MetaFuriosScreenCastStreamEis *self = META_FURIOS_SCREEN_CAST_STREAM_EIS (object);
++
++  if (self->eis && self->viewport)
++    meta_eis_remove_viewport (self->eis, self->viewport);
++
++  g_clear_object (&self->viewport);
++  g_clear_object (&self->eis);
++  g_clear_pointer (&self->mapping_id, g_free);
++
++  self->backend = NULL;
++
++  G_OBJECT_CLASS (meta_furios_screen_cast_stream_eis_parent_class)->dispose (object);
++}
++
++static void
++meta_furios_screen_cast_stream_eis_class_init (MetaFuriosScreenCastStreamEisClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  object_class->dispose = meta_furios_screen_cast_stream_eis_dispose;
++}
++
++static void
++meta_furios_screen_cast_stream_eis_init (MetaFuriosScreenCastStreamEis *self)
++{
++  self->backend = NULL;
++  self->eis = NULL;
++  self->viewport = NULL;
++  self->mapping_id = NULL;
++
++  self->width = 0;
++  self->height = 0;
++  self->physical_scale = 1.0;
++}
++
++MetaFuriosScreenCastStreamEis *
++meta_furios_screen_cast_stream_eis_new (MetaBackend  *backend,
++                                        const char   *mapping_id,
++                                        int           width,
++                                        int           height)
++{
++  g_return_val_if_fail (META_IS_BACKEND (backend), NULL);
++  g_return_val_if_fail (mapping_id != NULL, NULL);
++  g_return_val_if_fail (width > 0, NULL);
++  g_return_val_if_fail (height > 0, NULL);
++
++  MetaFuriosScreenCastStreamEis *self =
++    g_object_new (META_TYPE_FURIOS_SCREEN_CAST_STREAM_EIS, NULL);
++
++  self->backend = backend;
++  self->mapping_id = g_strdup (mapping_id);
++  self->width = width;
++  self->height = height;
++  self->physical_scale = 1.0;
++
++
++  self->eis = meta_eis_new (backend);
++
++  meta_eis_enable (self->eis,
++                   META_EIS_DEVICE_TYPE_KEYBOARD |
++                   META_EIS_DEVICE_TYPE_POINTER |
++                   META_EIS_DEVICE_TYPE_TOUCHSCREEN);
++
++  self->viewport = meta_furios_screen_cast_eis_viewport_new (mapping_id,
++                                                             width,
++                                                             height,
++                                                             self->physical_scale);
++
++  meta_eis_add_viewport (self->eis, self->viewport);
++
++  return self;
++}
++
++int
++meta_furios_screen_cast_stream_eis_add_client_get_fd (MetaFuriosScreenCastStreamEis *self)
++{
++  g_return_val_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_EIS (self), -1);
++  g_return_val_if_fail (self->eis != NULL, -1);
++
++  return meta_eis_add_client_get_fd (self->eis);
++}
+diff --git a/src/backends/meta-furios-screen-cast-stream-eis.h b/src/backends/meta-furios-screen-cast-stream-eis.h
+new file mode 100644
+index 0000000..594b1be
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-eis.h
+@@ -0,0 +1,45 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#pragma once
++
++#include "meta/meta-backend.h"
++#include "backends/meta-eis.h"
++
++#include "backends/meta-furios-screen-cast-stream-eis-viewport.h"
++
++G_BEGIN_DECLS
++
++#define META_TYPE_FURIOS_SCREEN_CAST_STREAM_EIS (meta_furios_screen_cast_stream_eis_get_type ())
++G_DECLARE_FINAL_TYPE (MetaFuriosScreenCastStreamEis,
++                      meta_furios_screen_cast_stream_eis,
++                      META, FURIOS_SCREEN_CAST_STREAM_EIS,
++                      GObject)
++
++MetaFuriosScreenCastStreamEis *
++meta_furios_screen_cast_stream_eis_new (MetaBackend  *backend,
++                                        const char   *mapping_id,
++                                        int           width,
++                                        int           height);
++
++int
++meta_furios_screen_cast_stream_eis_add_client_get_fd (MetaFuriosScreenCastStreamEis *self);
++
++G_END_DECLS
+diff --git a/src/backends/meta-furios-screen-cast-stream-src-memfd.c b/src/backends/meta-furios-screen-cast-stream-src-memfd.c
+new file mode 100644
+index 0000000..edde2ca
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-src-memfd.c
+@@ -0,0 +1,1414 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "config.h"
++
++#include <sys/mman.h>
++#include <linux/memfd.h>
++#include <sys/syscall.h>
++
++#include <EGL/egl.h>
++#include <EGL/eglext.h>
++#include <GLES2/gl2.h>
++#include <GLES2/gl2ext.h>
++
++#include "backends/meta-stage-private.h"
++#include "backends/meta-backend-private.h"
++#include "backends/meta-cursor-renderer.h"
++#include "backends/meta-cursor-tracker-private.h"
++
++#include "backends/meta-furios-screen-cast-stream-src-memfd.h"
++#include "backends/meta-furios-screen-cast-memfd-protocol.h"
++
++#include "cogl/cogl/cogl-context-private.h"
++
++#define MAX_DAMAGE_RECTS 64
++/* merge rects that touch/are within 1px */
++#define DAMAGE_MERGE_PAD 1
++
++#define DAMAGE_SIGNAL_MAX_RECTS 32
++/* if more than 70% of frame then use FrameReady
++ * this is finnicky and not an exact representative */
++#define DAMAGE_SIGNAL_AREA_PERCENT 70
++
++/* if damage list grows beyond this, collapse to bbox early */
++#define DAMAGE_EARLY_BBOX_THRESHOLD 20
++
++/* throttle update kicks (microseconds) */
++#define STAGE_KICK_MIN_INTERVAL_US 16000  /* ~60Hz */
++
++/* keep capturing briefly after a publish to avoid missing paints between requests */
++#define ACTIVE_WINDOW_US 500000 /* 500ms */
++
++enum
++{
++  FRAME_PUBLISHED,
++  N_SIGNALS
++};
++
++static guint signals[N_SIGNALS] = { 0 };
++
++typedef struct _MetaFuriosGlFuncs
++{
++  PFNGLGENBUFFERSPROC glGenBuffers;
++  PFNGLDELETEBUFFERSPROC glDeleteBuffers;
++  PFNGLBINDBUFFERPROC glBindBuffer;
++  PFNGLBUFFERDATAPROC glBufferData;
++  PFNGLMAPBUFFERRANGEPROC glMapBufferRange;
++  PFNGLMAPBUFFEROESPROC glMapBuffer;
++  PFNGLUNMAPBUFFEROESPROC glUnmapBuffer;
++  PFNGLPIXELSTOREIPROC glPixelStorei;
++  PFNGLREADPIXELSPROC glReadPixels;
++} MetaFuriosGlFuncs;
++
++struct _MetaFuriosScreenCastStreamSrcMemfd
++{
++  GObject parent;
++
++  MetaBackend *backend;
++
++  int memfd;
++  void *map;
++  size_t map_len;
++
++  MetaFuriosMemfdHeader *shared_header;
++
++  guint32 seq;
++
++  GDBusConnection *connection;
++  char *object_path;
++  char *peer_name;
++
++  MetaStageWatch *paint_watch;
++  gboolean watch_ready;
++
++  guint stage_kick_idle_id;
++  gint64 last_stage_kick_us;
++
++  gboolean stage_dirty;
++
++  guint damage_n;
++  guint last_damage_n;
++
++  /* damage arrays so we can store last damage with swaps */
++  MtkRectangle damage_rects_a[MAX_DAMAGE_RECTS];
++  MtkRectangle damage_rects_b[MAX_DAMAGE_RECTS];
++
++  MtkRectangle *damage_rects;
++  MtkRectangle *last_damage_rects;
++
++  gboolean last_should_emit_damage;
++
++  MetaCursorTracker *cursor_tracker;
++  gulong cursor_changed_handler_id;
++  gulong cursor_pos_invalidated_handler_id;
++
++  gboolean last_cursor_rect_valid;
++  graphene_rect_t last_cursor_rect;
++
++  CoglContext *cogl_context;
++  MetaFuriosGlFuncs gl;
++  gboolean gl_funcs_inited;
++  GLuint pbo_ids[2];
++  size_t pbo_size;
++  int pbo_write_index;
++  gboolean pbo_have_previous;
++
++  /* armed when RequestFrame is waiting */
++  guint pending_requests;
++
++  gint64 active_until_us;
++
++  guint next_slot;
++};
++
++G_DEFINE_TYPE (MetaFuriosScreenCastStreamSrcMemfd,
++               meta_furios_screen_cast_stream_src_memfd,
++               G_TYPE_OBJECT)
++
++static int
++create_memfd (const char *name)
++{
++#ifdef SYS_memfd_create
++  return (int) syscall (SYS_memfd_create, name, (unsigned int) MFD_CLOEXEC);
++#else
++  (void) name;
++  errno = ENOSYS;
++  return -1;
++#endif
++}
++
++static inline gboolean
++rect_is_empty (const MtkRectangle *r)
++{
++  return (r->width <= 0 || r->height <= 0);
++}
++
++static inline gboolean
++rect_is_full (MetaFuriosScreenCastStreamSrcMemfd *self,
++              const MtkRectangle                 *r)
++{
++  if (!self->shared_header)
++    return FALSE;
++
++  return r->x == 0 &&
++         r->y == 0 &&
++         r->width == (int) self->shared_header->width &&
++         r->height == (int) self->shared_header->height;
++}
++
++static inline void
++rect_union_inplace (MtkRectangle       *a,
++                    const MtkRectangle *b)
++{
++  int x1 = MIN (a->x, b->x);
++  int y1 = MIN (a->y, b->y);
++  int x2 = MAX (a->x + a->width,  b->x + b->width);
++  int y2 = MAX (a->y + a->height, b->y + b->height);
++
++  a->x = x1;
++  a->y = y1;
++  a->width = x2 - x1;
++  a->height = y2 - y1;
++}
++
++static inline gboolean
++rect_intersects_or_touches (const MtkRectangle *a,
++                            const MtkRectangle *b,
++                            int                 pad)
++{
++  /* expand a by pad on all sides and test intersection with b */
++  int ax1 = a->x - pad;
++  int ay1 = a->y - pad;
++  int ax2 = a->x + a->width + pad;
++  int ay2 = a->y + a->height + pad;
++
++  int bx1 = b->x;
++  int by1 = b->y;
++  int bx2 = b->x + b->width;
++  int by2 = b->y + b->height;
++
++  if (ax2 <= bx1 || bx2 <= ax1)
++    return FALSE;
++  if (ay2 <= by1 || by2 <= ay1)
++    return FALSE;
++  return TRUE;
++}
++
++static void
++clamp_rect_to_buffer (MetaFuriosScreenCastStreamSrcMemfd *self,
++                      MtkRectangle                       *r)
++{
++  if (!self->shared_header) {
++    r->x = r->y = r->width = r->height = 0;
++    return;
++  }
++
++  int width = (int) self->shared_header->width;
++  int height = (int) self->shared_header->height;
++
++  if (rect_is_empty (r)) {
++    r->x = r->y = r->width = r->height = 0;
++    return;
++  }
++
++  int x = r->x;
++  int y = r->y;
++  int w = r->width;
++  int h = r->height;
++
++  if (x < 0) {
++    w += x;
++    x = 0;
++  }
++  if (y < 0) {
++    h += y;
++    y = 0;
++  }
++
++  if (x + w > width)
++    w = width - x;
++  if (y + h > height)
++    h = height - y;
++
++  if (w <= 0 || h <= 0) {
++    r->x = r->y = r->width = r->height = 0;
++    return;
++  }
++
++  r->x = x;
++  r->y = y;
++  r->width = w;
++  r->height = h;
++}
++
++static void
++clear_damage (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  self->damage_n = 0;
++}
++
++static void
++collapse_damage_to_bbox (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  if (self->damage_n == 0)
++    return;
++
++  MtkRectangle bbox = self->damage_rects[0];
++  for (guint i = 1; i < self->damage_n; i++)
++    rect_union_inplace (&bbox, &self->damage_rects[i]);
++
++  self->damage_rects[0] = bbox;
++  self->damage_n = 1;
++}
++
++static void
++add_damage_rect (MetaFuriosScreenCastStreamSrcMemfd *self,
++                 const MtkRectangle                 *in_r)
++{
++  MtkRectangle r = *in_r;
++
++  if (rect_is_empty (&r))
++    return;
++
++  clamp_rect_to_buffer (self, &r);
++  if (rect_is_empty (&r))
++    return;
++
++  /* if this is full frame damage, just replace everything */
++  if (rect_is_full (self, &r)) {
++    self->damage_rects[0] = r;
++    self->damage_n = 1;
++    return;
++  }
++
++  /* if we already have a full frame, no need to track anything else */
++  if (self->damage_n == 1 && rect_is_full (self, &self->damage_rects[0]))
++    return;
++
++  /* if too many rects, prefer fewer stage paint calls */
++  if (self->damage_n >= DAMAGE_EARLY_BBOX_THRESHOLD) {
++    collapse_damage_to_bbox (self);
++    rect_union_inplace (&self->damage_rects[0], &r);
++    clamp_rect_to_buffer (self, &self->damage_rects[0]);
++    self->damage_n = 1;
++    return;
++  }
++
++  /* try to merge into an existing rect */
++  for (guint i = 0; i < self->damage_n; i++) {
++    if (rect_intersects_or_touches (&self->damage_rects[i], &r, DAMAGE_MERGE_PAD)) {
++      rect_union_inplace (&self->damage_rects[i], &r);
++
++      /* the merged rect may now intersect others */
++      for (guint j = 0; j < self->damage_n; ) {
++        if (j != i &&
++            rect_intersects_or_touches (&self->damage_rects[i], &self->damage_rects[j], DAMAGE_MERGE_PAD)) {
++          rect_union_inplace (&self->damage_rects[i], &self->damage_rects[j]);
++
++          /* remove j by swapping last */
++          self->damage_rects[j] = self->damage_rects[self->damage_n - 1];
++          self->damage_n--;
++          continue;
++        }
++        j++;
++      }
++      return;
++    }
++  }
++
++  if (self->damage_n < MAX_DAMAGE_RECTS) {
++    self->damage_rects[self->damage_n++] = r;
++    return;
++  }
++
++  /* collapse to bbox and union */
++  collapse_damage_to_bbox (self);
++  rect_union_inplace (&self->damage_rects[0], &r);
++  clamp_rect_to_buffer (self, &self->damage_rects[0]);
++  self->damage_n = 1;
++}
++
++static void
++add_region_damage (MetaFuriosScreenCastStreamSrcMemfd *self,
++                   const MtkRegion                    *region)
++{
++  if (!self->shared_header)
++    return;
++
++  if (!region) {
++    MtkRectangle full = { 0, 0, (int) self->shared_header->width, (int) self->shared_header->height };
++    add_damage_rect (self, &full);
++    return;
++  }
++
++  int n = mtk_region_num_rectangles (region);
++  if (n <= 0)
++    return;
++
++  for (int i = 0; i < n; i++) {
++    MtkRectangle r = mtk_region_get_rectangle (region, i);
++    add_damage_rect (self, &r);
++  }
++}
++
++static void
++ensure_cogl_context (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  ClutterBackend *clutter_backend;
++
++  if (self->cogl_context || !self->backend)
++    return;
++
++  clutter_backend = meta_backend_get_clutter_backend (self->backend);
++  if (!clutter_backend)
++    return;
++
++  self->cogl_context = clutter_backend_get_cogl_context (clutter_backend);
++}
++
++static gboolean
++ensure_gl_funcs (MetaFuriosScreenCastStreamSrcMemfd *self,
++                 GError                            **error)
++{
++  if (self->gl_funcs_inited)
++    return TRUE;
++
++  self->gl.glGenBuffers = (PFNGLGENBUFFERSPROC) eglGetProcAddress ("glGenBuffers");
++  self->gl.glDeleteBuffers = (PFNGLDELETEBUFFERSPROC) eglGetProcAddress ("glDeleteBuffers");
++  self->gl.glBindBuffer = (PFNGLBINDBUFFERPROC) eglGetProcAddress ("glBindBuffer");
++  self->gl.glBufferData = (PFNGLBUFFERDATAPROC) eglGetProcAddress ("glBufferData");
++  self->gl.glMapBufferRange = (PFNGLMAPBUFFERRANGEPROC) eglGetProcAddress ("glMapBufferRange");
++  self->gl.glMapBuffer = (PFNGLMAPBUFFEROESPROC) eglGetProcAddress ("glMapBufferOES");
++  self->gl.glUnmapBuffer = (PFNGLUNMAPBUFFEROESPROC) eglGetProcAddress ("glUnmapBufferOES");
++  self->gl.glPixelStorei = (PFNGLPIXELSTOREIPROC) eglGetProcAddress ("glPixelStorei");
++  self->gl.glReadPixels = (PFNGLREADPIXELSPROC) eglGetProcAddress ("glReadPixels");
++
++  if (!self->gl.glGenBuffers ||
++      !self->gl.glDeleteBuffers ||
++      !self->gl.glBindBuffer ||
++      !self->gl.glBufferData ||
++      !self->gl.glPixelStorei ||
++      !self->gl.glReadPixels) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_NOT_SUPPORTED,
++                 "Required GL functions are not available");
++    return FALSE;
++  }
++
++  self->gl_funcs_inited = TRUE;
++  return TRUE;
++}
++
++static void
++destroy_pbos (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  if (self->gl_funcs_inited &&
++      self->gl.glDeleteBuffers &&
++      (self->pbo_ids[0] || self->pbo_ids[1]))
++    self->gl.glDeleteBuffers (2, self->pbo_ids);
++
++  self->pbo_ids[0] = 0;
++  self->pbo_ids[1] = 0;
++
++  self->pbo_size = 0;
++  self->pbo_write_index = 0;
++  self->pbo_have_previous = FALSE;
++}
++
++static void
++close_and_unmap (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  if (self->stage_kick_idle_id) {
++    g_source_remove (self->stage_kick_idle_id);
++    self->stage_kick_idle_id = 0;
++  }
++
++  if (self->cursor_tracker) {
++    g_clear_signal_handler (&self->cursor_changed_handler_id, self->cursor_tracker);
++    g_clear_signal_handler (&self->cursor_pos_invalidated_handler_id, self->cursor_tracker);
++    self->cursor_tracker = NULL;
++  }
++
++  if (self->paint_watch) {
++    MetaStage *meta_stage = NULL;
++    ClutterActor *actor = meta_backend_get_stage (self->backend);
++
++    if (actor)
++      meta_stage = META_STAGE (actor);
++
++    if (meta_stage) {
++      meta_stage_remove_watch (meta_stage, self->paint_watch);
++      self->paint_watch = NULL;
++    }
++
++    self->watch_ready = FALSE;
++  }
++
++  destroy_pbos (self);
++
++  if (self->map && self->map != MAP_FAILED) {
++    munmap (self->map, self->map_len);
++    self->map = NULL;
++    self->map_len = 0;
++  }
++
++  self->shared_header = NULL;
++
++  if (self->memfd >= 0) {
++    close (self->memfd);
++    self->memfd = -1;
++  }
++
++  g_clear_object (&self->connection);
++  g_clear_pointer (&self->object_path, g_free);
++  g_clear_pointer (&self->peer_name, g_free);
++}
++
++static void
++meta_furios_screen_cast_stream_src_memfd_dispose (GObject *object)
++{
++  MetaFuriosScreenCastStreamSrcMemfd *self = META_FURIOS_SCREEN_CAST_STREAM_SRC_MEMFD (object);
++
++  close_and_unmap (self);
++
++  G_OBJECT_CLASS (meta_furios_screen_cast_stream_src_memfd_parent_class)->dispose (object);
++}
++
++static ClutterStageView *
++get_any_stage_view (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  ClutterActor *actor;
++  ClutterStage *stage;
++  ClutterStageView *view;
++
++  actor = meta_backend_get_stage (self->backend);
++  if (!actor)
++    return NULL;
++
++  stage = CLUTTER_STAGE (actor);
++
++  view = clutter_stage_get_view_at (stage, 0.f, 0.f);
++  if (view)
++    return view;
++
++  /* during early startup (0,0) can be unmapped / invalid */
++  view = clutter_stage_get_view_at (stage, 1.f, 1.f);
++  if (view)
++    return view;
++
++  view = clutter_stage_get_view_at (stage, 16.f, 16.f);
++  if (view)
++    return view;
++  view = clutter_stage_get_view_at (stage, 64.f, 64.f);
++  if (view)
++    return view;
++  view = clutter_stage_get_view_at (stage, 256.f, 256.f);
++  if (view)
++    return view;
++  view = clutter_stage_get_view_at (stage, 512.f, 512.f);
++  if (view)
++    return view;
++
++  return NULL;
++}
++
++static gboolean
++stage_is_ready_for_kick (MetaFuriosScreenCastStreamSrcMemfd *self,
++                         ClutterActor                       *stage_actor)
++{
++  (void) self;
++
++  if (!stage_actor)
++    return FALSE;
++  if (!clutter_actor_is_realized (stage_actor))
++    return FALSE;
++
++  return TRUE;
++}
++
++static void
++kick_stage_update (MetaFuriosScreenCastStreamSrcMemfd *self,
++                   ClutterActor                      *actor)
++{
++  if (!actor)
++    return;
++
++  const gint64 now = g_get_monotonic_time ();
++  if (self->last_stage_kick_us != 0 &&
++      (now - self->last_stage_kick_us) < STAGE_KICK_MIN_INTERVAL_US)
++    return;
++
++  self->last_stage_kick_us = now;
++
++  if (!clutter_actor_has_allocation (actor))
++    clutter_actor_queue_relayout (actor);
++
++  clutter_actor_queue_redraw (actor);
++  clutter_stage_schedule_update (CLUTTER_STAGE (actor));
++}
++
++static gboolean
++cursor_rect_from_renderer (MetaFuriosScreenCastStreamSrcMemfd *self,
++                           graphene_rect_t                    *out_rect)
++{
++  MetaBackend *backend = self->backend;
++  if (!backend || !self->shared_header)
++    return FALSE;
++
++  MetaCursorRenderer *cursor_renderer = meta_backend_get_cursor_renderer (backend);
++  if (!cursor_renderer)
++    return FALSE;
++
++  ClutterCursor *cursor = meta_cursor_renderer_get_cursor (cursor_renderer);
++  if (!cursor)
++    return FALSE;
++
++  graphene_rect_t rect =
++    meta_cursor_renderer_calculate_rect (cursor_renderer, cursor);
++
++  /* clamp to our stream bounds */
++  graphene_rect_t bounds;
++  bounds.origin.x = 0.f;
++  bounds.origin.y = 0.f;
++  bounds.size.width = (float) self->shared_header->width;
++  bounds.size.height = (float) self->shared_header->height;
++
++  graphene_rect_t clipped;
++  if (!graphene_rect_intersection (&rect, &bounds, &clipped))
++    return FALSE;
++
++  if (clipped.size.width <= 0.f || clipped.size.height <= 0.f)
++    return FALSE;
++
++  *out_rect = clipped;
++  return TRUE;
++}
++
++static void
++add_damage_for_cursor_rect (MetaFuriosScreenCastStreamSrcMemfd *self,
++                            const graphene_rect_t              *r)
++{
++  if (!self->shared_header || !r)
++    return;
++
++  /* avoid rounding artifacts */
++  int x = (int) floorf (r->origin.x) - 1;
++  int y = (int) floorf (r->origin.y) - 1;
++  int w = (int) ceilf (r->origin.x + r->size.width) - x + 1;
++  int h = (int) ceilf (r->origin.y + r->size.height) - y + 1;
++
++  MtkRectangle mr = { x, y, w, h };
++  clamp_rect_to_buffer (self, &mr);
++  if (!rect_is_empty (&mr))
++    add_damage_rect (self, &mr);
++}
++
++static void
++sync_cursor_state_and_damage (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  if (!self->backend || !self->shared_header)
++    return;
++
++  if (!self->cursor_tracker)
++    return;
++
++  /* if compositor says cursor invisible, damage the old rect to erase it */
++  if (!meta_cursor_tracker_get_pointer_visible (self->cursor_tracker)) {
++    if (self->last_cursor_rect_valid) {
++      add_damage_for_cursor_rect (self, &self->last_cursor_rect);
++      self->last_cursor_rect_valid = FALSE;
++      self->stage_dirty = TRUE;
++    }
++    return;
++  }
++
++  graphene_rect_t new_rect;
++  gboolean have_new = cursor_rect_from_renderer (self, &new_rect);
++
++  if (!have_new) {
++    /* cursor may be outside bounds or missing texture. still erase old */
++    if (self->last_cursor_rect_valid) {
++      add_damage_for_cursor_rect (self, &self->last_cursor_rect);
++      self->last_cursor_rect_valid = FALSE;
++      self->stage_dirty = TRUE;
++    }
++    return;
++  }
++
++  /* damage old and new only if moved/changed rect */
++  gboolean moved = FALSE;
++  if (!self->last_cursor_rect_valid) {
++    moved = TRUE;
++  } else {
++    const float eps = 0.01f;
++    if (fabsf (self->last_cursor_rect.origin.x - new_rect.origin.x) > eps ||
++        fabsf (self->last_cursor_rect.origin.y - new_rect.origin.y) > eps ||
++        fabsf (self->last_cursor_rect.size.width - new_rect.size.width) > eps ||
++        fabsf (self->last_cursor_rect.size.height - new_rect.size.height) > eps)
++      moved = TRUE;
++  }
++
++  if (moved) {
++    if (self->last_cursor_rect_valid)
++      add_damage_for_cursor_rect (self, &self->last_cursor_rect);
++    add_damage_for_cursor_rect (self, &new_rect);
++
++    self->last_cursor_rect = new_rect;
++    self->last_cursor_rect_valid = TRUE;
++    self->stage_dirty = TRUE;
++  } else {
++    /* keep rect for future move detection */
++    self->last_cursor_rect = new_rect;
++    self->last_cursor_rect_valid = TRUE;
++  }
++}
++
++static void
++cursor_changed_cb (MetaCursorTracker *tracker,
++                   gpointer           user_data)
++{
++  (void) tracker;
++  MetaFuriosScreenCastStreamSrcMemfd *self = user_data;
++
++  sync_cursor_state_and_damage (self);
++}
++
++static void
++pointer_position_invalidated_cb (MetaCursorTracker *tracker,
++                                 gpointer           user_data)
++{
++  (void) tracker;
++  MetaFuriosScreenCastStreamSrcMemfd *self = user_data;
++
++  sync_cursor_state_and_damage (self);
++}
++
++static void
++ensure_cursor_tracking (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  if (!self->backend || self->cursor_tracker)
++    return;
++
++  self->cursor_tracker = meta_backend_get_cursor_tracker (self->backend);
++  if (!self->cursor_tracker)
++    return;
++
++  self->cursor_pos_invalidated_handler_id = g_signal_connect_after (self->cursor_tracker,
++                                                                    "position-invalidated",
++                                                                    G_CALLBACK (pointer_position_invalidated_cb),
++                                                                    self);
++
++  self->cursor_changed_handler_id = g_signal_connect_after (self->cursor_tracker,
++                                                            "cursor-changed",
++                                                            G_CALLBACK (cursor_changed_cb),
++                                                            self);
++
++  self->last_cursor_rect_valid = FALSE;
++}
++
++static gboolean
++should_emit_damage_for_rects (MetaFuriosScreenCastStreamSrcMemfd *self,
++                              guint                               n_rects,
++                              const MtkRectangle                 *rects)
++{
++  if (!self->shared_header)
++    return FALSE;
++
++  if (n_rects == 0)
++    return FALSE;
++
++  /* if any rect is full frame use FrameReady */
++  for (guint i = 0; i < n_rects; i++) {
++    if (rect_is_full (self, &rects[i]))
++      return FALSE;
++  }
++
++  /* too many rects treat as "big" update */
++  if (n_rects > DAMAGE_SIGNAL_MAX_RECTS)
++    return FALSE;
++
++  uint64_t frame_area = (uint64_t) self->shared_header->width * (uint64_t) self->shared_header->height;
++  if (frame_area == 0)
++    return FALSE;
++
++  uint64_t damage_area = 0;
++  for (guint i = 0; i < n_rects; i++) {
++    const MtkRectangle *r = &rects[i];
++    if (rect_is_empty (r))
++      continue;
++    damage_area += (uint64_t) r->width * (uint64_t) r->height;
++    if (damage_area >= frame_area)
++      break;
++  }
++
++  /* if too much area use FrameReady */
++  uint64_t threshold = (frame_area * (uint64_t) DAMAGE_SIGNAL_AREA_PERCENT) / 100u;
++  if (damage_area >= threshold)
++    return FALSE;
++
++  return TRUE;
++}
++
++static void
++store_last_damage (MetaFuriosScreenCastStreamSrcMemfd *self,
++                   guint                               n_rects)
++{
++  self->last_damage_n = 0;
++  self->last_should_emit_damage = FALSE;
++
++  MtkRectangle *tmp = self->last_damage_rects;
++  self->last_damage_rects = self->damage_rects;
++  self->damage_rects = tmp;
++
++  self->last_damage_n = MIN (n_rects, (guint) MAX_DAMAGE_RECTS);
++  self->last_should_emit_damage = should_emit_damage_for_rects (self, self->last_damage_n, self->last_damage_rects);
++
++  self->damage_n = 0;
++}
++
++static void
++publish_slot (MetaFuriosScreenCastStreamSrcMemfd *self,
++              guint                               slot)
++{
++  self->seq++;
++
++  self->shared_header->last_slot = (guint32) slot;
++  self->shared_header->pts_ns = (uint64_t) g_get_monotonic_time () * 1000ULL;
++
++  __atomic_store_n (&self->shared_header->seq, self->seq, __ATOMIC_RELEASE);
++
++  /* keep hot briefly to avoid missing paints between requests */
++  self->active_until_us = g_get_monotonic_time () + ACTIVE_WINDOW_US;
++
++  g_signal_emit (self, signals[FRAME_PUBLISHED], 0, (guint) self->seq, (guint) slot);
++}
++
++static inline guint8 *
++slot_ptr (MetaFuriosScreenCastStreamSrcMemfd *self,
++          guint                               slot)
++{
++  guint8 *base = (guint8 *) self->map;
++  return base + (size_t) self->shared_header->header_bytes +
++         (size_t) slot * (size_t) self->shared_header->slot_bytes;
++}
++
++static gboolean
++ensure_pbos (MetaFuriosScreenCastStreamSrcMemfd *self,
++             size_t                              required_size,
++             GError                            **error)
++{
++  ensure_cogl_context (self);
++
++  if (!self->cogl_context) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "No CoglContext available for PBO readback");
++    return FALSE;
++  }
++
++  if (required_size == 0) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "Invalid PBO size");
++    return FALSE;
++  }
++
++  if (!ensure_gl_funcs (self, error))
++    return FALSE;
++
++  if (self->pbo_ids[0] == 0 && self->pbo_ids[1] == 0) {
++    self->gl.glGenBuffers (2, self->pbo_ids);
++    self->pbo_size = 0;
++    self->pbo_write_index = 0;
++    self->pbo_have_previous = FALSE;
++  }
++
++  if (self->pbo_size != required_size) {
++    self->gl.glBindBuffer (GL_PIXEL_PACK_BUFFER, self->pbo_ids[0]);
++    self->gl.glBufferData (GL_PIXEL_PACK_BUFFER,
++                           (GLsizeiptr) required_size,
++                           NULL,
++                           GL_STREAM_READ);
++
++    self->gl.glBindBuffer (GL_PIXEL_PACK_BUFFER, self->pbo_ids[1]);
++    self->gl.glBufferData (GL_PIXEL_PACK_BUFFER,
++                           (GLsizeiptr) required_size,
++                           NULL,
++                           GL_STREAM_READ);
++
++    self->gl.glBindBuffer (GL_PIXEL_PACK_BUFFER, 0);
++
++    self->pbo_size = required_size;
++    self->pbo_write_index = 0;
++    self->pbo_have_previous = FALSE;
++  }
++
++  return TRUE;
++}
++
++static void
++copy_pbo_to_memfd_bgra (MetaFuriosScreenCastStreamSrcMemfd *self,
++                        const guint8                       *src,
++                        guint8                             *dst_slot)
++{
++  const int width = (int) self->shared_header->width;
++  const int height = (int) self->shared_header->height;
++  const int dst_stride = (int) self->shared_header->stride;
++  const int src_stride = width * 4;
++
++  for (int y = 0; y < height; y++) {
++    const guint8 *srow = src + (size_t) y * (size_t) src_stride;
++    guint8 *drow = dst_slot + (size_t) y * (size_t) dst_stride;
++    memcpy (drow, srow, (size_t) src_stride);
++  }
++}
++
++static gboolean
++pbo_readback_full_frame_into_slot (MetaFuriosScreenCastStreamSrcMemfd *self,
++                                   guint                               slot,
++                                   GError                            **error)
++{
++  const guint8 *src = NULL;
++
++  if (!self->shared_header || !self->map || self->map == MAP_FAILED) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "memfd not mapped/header missing");
++    return FALSE;
++  }
++
++  ensure_cogl_context (self);
++
++  if (!self->cogl_context) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "No CoglContext for readback");
++    return FALSE;
++  }
++
++  ClutterStageView *view = get_any_stage_view (self);
++  if (!view) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "No stage view for readback");
++    return FALSE;
++  }
++
++  CoglFramebuffer *fb = clutter_stage_view_get_framebuffer (view);
++  if (!fb) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "No stage view framebuffer for readback");
++    return FALSE;
++  }
++
++  const int width = (int) self->shared_header->width;
++  const int height = (int) self->shared_header->height;
++
++  if (width <= 0 || height <= 0) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "Invalid capture size");
++    return FALSE;
++  }
++
++  const size_t required = (size_t) width * (size_t) height * 4u;
++  if (!ensure_pbos (self, required, error))
++    return FALSE;
++
++  self->gl.glPixelStorei (GL_PACK_ALIGNMENT, 1);
++
++  const int write_i = self->pbo_write_index;
++  const int read_i = 1 - write_i;
++
++  self->gl.glBindBuffer (GL_PIXEL_PACK_BUFFER, self->pbo_ids[write_i]);
++
++  cogl_framebuffer_flush (fb);
++
++  self->gl.glReadPixels (0, 0, width, height,
++                         GL_BGRA, GL_UNSIGNED_BYTE, (void *) 0);
++
++  const int map_i = self->pbo_have_previous ? read_i : write_i;
++  self->gl.glBindBuffer (GL_PIXEL_PACK_BUFFER, self->pbo_ids[map_i]);
++
++  if (self->gl.glMapBufferRange)
++    src = (const guint8 *) self->gl.glMapBufferRange (GL_PIXEL_PACK_BUFFER,
++                                                      0,
++                                                      (GLsizeiptr) required,
++                                                      GL_MAP_READ_BIT);
++  else if (self->gl.glMapBuffer)
++    src = (const guint8 *) self->gl.glMapBuffer (GL_PIXEL_PACK_BUFFER,
++                                                 GL_READ_ONLY);
++
++  if (!src) {
++    self->gl.glBindBuffer (GL_PIXEL_PACK_BUFFER, 0);
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "Failed to map PBO for readback");
++    return FALSE;
++  }
++
++  guint8 *dst = slot_ptr (self, slot);
++
++  copy_pbo_to_memfd_bgra (self, src, dst);
++
++  if (self->gl.glUnmapBuffer)
++    self->gl.glUnmapBuffer (GL_PIXEL_PACK_BUFFER);
++
++  self->gl.glBindBuffer (GL_PIXEL_PACK_BUFFER, 0);
++
++  self->pbo_have_previous = TRUE;
++  self->pbo_write_index = read_i;
++
++  return TRUE;
++}
++
++static void
++on_after_paint (MetaStage        *stage,
++                ClutterStageView *view,
++                const MtkRegion  *redraw_clip,
++                ClutterFrame     *frame,
++                gpointer          user_data)
++{
++  (void) stage;
++  (void) view;
++  (void) frame;
++
++  MetaFuriosScreenCastStreamSrcMemfd *self = user_data;
++
++  add_region_damage (self, redraw_clip);
++
++  ensure_cursor_tracking (self);
++  sync_cursor_state_and_damage (self);
++
++  const gint64 now = g_get_monotonic_time ();
++  const gboolean hot = (self->active_until_us != 0 && now < self->active_until_us);
++  const gboolean want_capture = (self->pending_requests != 0) || hot;
++
++  /* no pending RequestFrame and not hot */
++  if (!want_capture) {
++    clear_damage (self);
++    self->stage_dirty = FALSE;
++    return;
++  }
++
++  if (!self->shared_header || !self->map || self->map == MAP_FAILED)
++    return;
++
++  /* do not publish if nothing changed */
++  if (self->damage_n == 0) {
++    self->stage_dirty = FALSE;
++    return;
++  }
++
++  guint slot = self->next_slot;
++  self->next_slot = (self->shared_header->n_slots > 1)
++                  ? ((slot + 1) % self->shared_header->n_slots)
++                  : 0;
++
++  GError *local_error = NULL;
++  const guint captured_damage_n = self->damage_n;
++
++  if (!pbo_readback_full_frame_into_slot (self, slot, &local_error)) {
++    if (local_error) {
++      g_warning ("memfd screencast: PBO readback failed: %s", local_error->message);
++      g_clear_error (&local_error);
++    }
++    self->stage_dirty = TRUE;
++    return;
++  }
++
++  store_last_damage (self, captured_damage_n);
++
++  self->pending_requests = 0;
++
++  publish_slot (self, slot);
++
++  self->stage_dirty = FALSE;
++}
++
++static void
++ensure_stage_watch (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  MetaStage *meta_stage;
++  ClutterStageView *view;
++
++  if (self->watch_ready)
++    return;
++  if (!self->backend)
++    return;
++  if (!self->shared_header)
++    return;
++
++  ClutterActor *actor = meta_backend_get_stage (self->backend);
++  if (!actor || !clutter_actor_is_realized (actor))
++    return;
++
++  meta_stage = META_STAGE (actor);
++  if (!meta_stage)
++    return;
++
++  view = get_any_stage_view (self);
++  if (!view)
++    return;
++
++  self->paint_watch = meta_stage_watch_view (meta_stage,
++                                             view,
++                                             META_STAGE_WATCH_AFTER_PAINT,
++                                             on_after_paint,
++                                             self);
++
++  self->stage_dirty = TRUE;
++  clear_damage (self);
++
++  MtkRectangle full = { 0, 0,
++                        (int) self->shared_header->width,
++                        (int) self->shared_header->height };
++  add_damage_rect (self, &full);
++
++  self->watch_ready = TRUE;
++
++  ensure_cursor_tracking (self);
++  sync_cursor_state_and_damage (self);
++
++  ensure_cogl_context (self);
++}
++
++static gboolean
++stage_kick_idle_cb (gpointer user_data)
++{
++  MetaFuriosScreenCastStreamSrcMemfd *self = user_data;
++
++  if (!self || !self->backend) {
++    if (self)
++      self->stage_kick_idle_id = 0;
++    return G_SOURCE_REMOVE;
++  }
++
++  ClutterActor *actor = meta_backend_get_stage (self->backend);
++  if (!stage_is_ready_for_kick (self, actor))
++    return G_SOURCE_CONTINUE;
++
++  ensure_stage_watch (self);
++
++  const guint cur_seq = __atomic_load_n (&self->shared_header->seq, __ATOMIC_ACQUIRE);
++
++  /* only kick when bootstrapping or when we think stage is dirty */
++  if (cur_seq == 0 || self->stage_dirty)
++    kick_stage_update (self, actor);
++
++  /* keep running until we actually publish at least one frame */
++  if (__atomic_load_n (&self->shared_header->seq, __ATOMIC_ACQUIRE) == 0)
++    return G_SOURCE_CONTINUE;
++
++  self->stage_kick_idle_id = 0;
++  return G_SOURCE_REMOVE;
++}
++
++static void
++ensure_stage_kick_scheduled (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  if (self->stage_kick_idle_id != 0)
++    return;
++
++  self->stage_kick_idle_id = g_idle_add_full (G_PRIORITY_DEFAULT_IDLE, stage_kick_idle_cb, self, NULL);
++}
++
++gboolean
++meta_furios_screen_cast_stream_src_memfd_request_frame (MetaFuriosScreenCastStreamSrcMemfd *self,
++                                                        guint                              *out_seq,
++                                                        guint                              *out_slot,
++                                                        GError                            **error)
++{
++  ensure_stage_watch (self);
++
++  if (!self->map || self->map == MAP_FAILED) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "memfd not mapped");
++    return FALSE;
++  }
++
++  if (!self->shared_header) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED, "memfd header not available");
++    return FALSE;
++  }
++
++  ensure_cursor_tracking (self);
++  sync_cursor_state_and_damage (self);
++
++  self->pending_requests = 1;
++
++  /*
++   * if we never published yet, force full-frame damage and keep poking until
++   * we get an after-paint to publish.
++   */
++  const guint cur_seq = __atomic_load_n (&self->shared_header->seq, __ATOMIC_ACQUIRE);
++  if (cur_seq == 0) {
++    clear_damage (self);
++    MtkRectangle full = { 0, 0,
++                          (int) self->shared_header->width,
++                          (int) self->shared_header->height };
++    add_damage_rect (self, &full);
++    self->stage_dirty = TRUE;
++  }
++
++  ClutterActor *actor = meta_backend_get_stage (self->backend);
++
++  /*
++   * always schedule an idle kicker so we don't deadlock if the stage isn't
++   * allocated/mapped yet at the moment of the request.
++   */
++  ensure_stage_kick_scheduled (self);
++
++  /* attempt immediate kick only if realized and we are dirty/bootstrapping */
++  if (stage_is_ready_for_kick (self, actor) && (self->stage_dirty || cur_seq == 0))
++    kick_stage_update (self, actor);
++
++  if (out_seq)
++    *out_seq = __atomic_load_n (&self->shared_header->seq, __ATOMIC_ACQUIRE);
++  if (out_slot)
++    *out_slot = self->shared_header->last_slot;
++
++  return TRUE;
++}
++
++MetaFuriosScreenCastStreamSrcMemfd *
++meta_furios_screen_cast_stream_src_memfd_new (MetaBackend  *backend,
++                                              guint         width,
++                                              guint         height,
++                                              float         fps,
++                                              GError      **error)
++{
++  (void) fps;
++
++  g_return_val_if_fail (META_IS_BACKEND (backend), NULL);
++
++  MetaFuriosScreenCastStreamSrcMemfd *self = g_object_new (META_TYPE_FURIOS_SCREEN_CAST_STREAM_SRC_MEMFD, NULL);
++
++  self->backend = backend;
++  self->memfd = -1;
++  self->map = NULL;
++  self->map_len = 0;
++  self->shared_header = NULL;
++
++  self->seq = 0;
++
++  self->paint_watch = NULL;
++  self->watch_ready = FALSE;
++  self->stage_kick_idle_id = 0;
++  self->last_stage_kick_us = 0;
++
++  self->stage_dirty = TRUE;
++
++  self->damage_rects = self->damage_rects_a;
++  self->last_damage_rects = self->damage_rects_b;
++  self->damage_n = 0;
++  self->last_damage_n = 0;
++  self->last_should_emit_damage = FALSE;
++
++  self->cursor_tracker = NULL;
++  self->cursor_changed_handler_id = 0;
++  self->cursor_pos_invalidated_handler_id = 0;
++  self->last_cursor_rect_valid = FALSE;
++
++  self->cogl_context = NULL;
++  memset (&self->gl, 0, sizeof (self->gl));
++  self->gl_funcs_inited = FALSE;
++  self->pbo_ids[0] = 0;
++  self->pbo_ids[1] = 0;
++  self->pbo_size = 0;
++  self->pbo_write_index = 0;
++  self->pbo_have_previous = FALSE;
++
++  self->pending_requests = 0;
++  self->active_until_us = 0;
++  self->next_slot = 0;
++
++  const guint format = META_FURIOS_MEMFD_FORMAT_BGRX8888;
++  const guint stride = width * 4;
++
++  const guint n_slots = 1;
++
++  const guint header_bytes = (guint) sizeof (MetaFuriosMemfdHeader);
++  const guint slot_bytes = stride * height;
++  const size_t total = (size_t) header_bytes + (size_t) n_slots * (size_t) slot_bytes;
++
++  self->memfd = create_memfd ("furios-screencast-memfd");
++  if (self->memfd < 0) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "create_memfd failed: %s", g_strerror (errno));
++    g_object_unref (self);
++    return NULL;
++  }
++
++  if (ftruncate (self->memfd, (off_t) total) < 0) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "ftruncate failed: %s", g_strerror (errno));
++    g_object_unref (self);
++    return NULL;
++  }
++
++  self->map_len = total;
++  self->map = mmap (NULL, self->map_len, PROT_READ | PROT_WRITE, MAP_SHARED, self->memfd, 0);
++  if (self->map == MAP_FAILED) {
++    g_set_error (error, G_IO_ERROR, G_IO_ERROR_FAILED,
++                 "mmap failed: %s", g_strerror (errno));
++    self->map = NULL;
++    g_object_unref (self);
++    return NULL;
++  }
++
++  self->shared_header = (MetaFuriosMemfdHeader *) self->map;
++  memset (self->shared_header, 0, sizeof (*self->shared_header));
++
++  self->shared_header->magic = META_FURIOS_MEMFD_MAGIC;
++  self->shared_header->version = META_FURIOS_MEMFD_VERSION;
++  self->shared_header->width = width;
++  self->shared_header->height = height;
++  self->shared_header->stride = stride;
++  self->shared_header->format = format;
++  self->shared_header->n_slots = n_slots;
++  self->shared_header->slot_bytes = slot_bytes;
++  self->shared_header->header_bytes = header_bytes;
++  self->shared_header->last_slot = 0;
++  self->shared_header->pts_ns = 0;
++
++  self->seq = 0;
++  __atomic_store_n (&self->shared_header->seq, self->seq, __ATOMIC_RELEASE);
++
++  ensure_stage_watch (self);
++
++  return self;
++}
++
++int
++meta_furios_screen_cast_stream_src_memfd_dup_fd (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  g_return_val_if_fail (self->memfd >= 0, -1);
++  return dup (self->memfd);
++}
++
++void
++meta_furios_screen_cast_stream_src_memfd_set_dbus (MetaFuriosScreenCastStreamSrcMemfd *self,
++                                                   GDBusConnection                    *connection,
++                                                   const char                         *object_path,
++                                                   const char                         *peer_name)
++{
++  g_clear_object (&self->connection);
++  self->connection = connection ? g_object_ref (connection) : NULL;
++
++  g_free (self->object_path);
++  self->object_path = g_strdup (object_path);
++
++  g_free (self->peer_name);
++  self->peer_name = g_strdup (peer_name);
++}
++
++gboolean
++meta_furios_screen_cast_stream_src_memfd_get_last_damage (MetaFuriosScreenCastStreamSrcMemfd *self,
++                                                          gboolean                           *out_should_emit_damage,
++                                                          GVariant                          **out_damage)
++{
++  g_return_val_if_fail (META_IS_FURIOS_SCREEN_CAST_STREAM_SRC_MEMFD (self), FALSE);
++
++  if (out_should_emit_damage)
++    *out_should_emit_damage = self->last_should_emit_damage;
++
++  if (!out_damage)
++    return TRUE;
++
++  GVariantBuilder b;
++  g_variant_builder_init (&b, G_VARIANT_TYPE ("a(iiii)"));
++
++  const int H = self->shared_header ? (int) self->shared_header->height : 0;
++
++  for (guint i = 0; i < self->last_damage_n; i++) {
++    const MtkRectangle *r = &self->last_damage_rects[i];
++    if (rect_is_empty (r))
++      continue;
++
++    int x = r->x;
++    int y = r->y;
++    int w = r->width;
++    int h = r->height;
++
++    if (H > 0)
++      y = H - (y + h);
++
++    g_variant_builder_add (&b, "(iiii)", x, y, w, h);
++  }
++
++  *out_damage = g_variant_ref_sink (g_variant_builder_end (&b));
++  return TRUE;
++}
++
++static void
++meta_furios_screen_cast_stream_src_memfd_class_init (MetaFuriosScreenCastStreamSrcMemfdClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  object_class->dispose = meta_furios_screen_cast_stream_src_memfd_dispose;
++
++  signals[FRAME_PUBLISHED] = g_signal_new ("frame-published",
++                                           G_TYPE_FROM_CLASS (klass),
++                                           G_SIGNAL_RUN_LAST,
++                                           0,
++                                           NULL, NULL, NULL,
++                                           G_TYPE_NONE,
++                                           2,
++                                           G_TYPE_UINT,
++                                           G_TYPE_UINT);
++}
++
++static void
++meta_furios_screen_cast_stream_src_memfd_init (MetaFuriosScreenCastStreamSrcMemfd *self)
++{
++  self->backend = NULL;
++
++  self->memfd = -1;
++  self->map = NULL;
++  self->map_len = 0;
++  self->shared_header = NULL;
++
++  self->seq = 0;
++
++  self->paint_watch = NULL;
++  self->watch_ready = FALSE;
++  self->stage_kick_idle_id = 0;
++  self->last_stage_kick_us = 0;
++
++  self->stage_dirty = TRUE;
++
++  self->damage_rects = self->damage_rects_a;
++  self->last_damage_rects = self->damage_rects_b;
++  self->damage_n = 0;
++  self->last_damage_n = 0;
++  self->last_should_emit_damage = FALSE;
++
++  self->connection = NULL;
++  self->object_path = NULL;
++  self->peer_name = NULL;
++
++  self->cursor_tracker = NULL;
++  self->cursor_changed_handler_id = 0;
++  self->cursor_pos_invalidated_handler_id = 0;
++  self->last_cursor_rect_valid = FALSE;
++
++  self->cogl_context = NULL;
++  memset (&self->gl, 0, sizeof (self->gl));
++  self->gl_funcs_inited = FALSE;
++  self->pbo_ids[0] = 0;
++  self->pbo_ids[1] = 0;
++  self->pbo_size = 0;
++  self->pbo_write_index = 0;
++  self->pbo_have_previous = FALSE;
++
++  self->pending_requests = 0;
++  self->active_until_us = 0;
++  self->next_slot = 0;
++}
+diff --git a/src/backends/meta-furios-screen-cast-stream-src-memfd.h b/src/backends/meta-furios-screen-cast-stream-src-memfd.h
+new file mode 100644
+index 0000000..4d370b2
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream-src-memfd.h
+@@ -0,0 +1,57 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#pragma once
++
++#include "meta/meta-backend.h"
++
++G_BEGIN_DECLS
++
++#define META_TYPE_FURIOS_SCREEN_CAST_STREAM_SRC_MEMFD (meta_furios_screen_cast_stream_src_memfd_get_type ())
++G_DECLARE_FINAL_TYPE (MetaFuriosScreenCastStreamSrcMemfd,
++                      meta_furios_screen_cast_stream_src_memfd,
++                      META, FURIOS_SCREEN_CAST_STREAM_SRC_MEMFD,
++                      GObject)
++
++MetaFuriosScreenCastStreamSrcMemfd *
++meta_furios_screen_cast_stream_src_memfd_new (MetaBackend  *backend,
++                                              guint         width,
++                                              guint         height,
++                                              float         fps,
++                                              GError      **error);
++
++int meta_furios_screen_cast_stream_src_memfd_dup_fd (MetaFuriosScreenCastStreamSrcMemfd *self);
++
++gboolean meta_furios_screen_cast_stream_src_memfd_request_frame (MetaFuriosScreenCastStreamSrcMemfd *self,
++                                                                 guint                              *out_seq,
++                                                                 guint                              *out_slot,
++                                                                 GError                            **error);
++
++void meta_furios_screen_cast_stream_src_memfd_set_dbus (MetaFuriosScreenCastStreamSrcMemfd *self,
++                                                        GDBusConnection                    *connection,
++                                                        const char                         *object_path,
++                                                        const char                         *peer_name);
++
++gboolean
++meta_furios_screen_cast_stream_src_memfd_get_last_damage (MetaFuriosScreenCastStreamSrcMemfd *self,
++                                                          gboolean                           *out_should_emit_damage,
++                                                          GVariant                          **out_damage);
++
++G_END_DECLS
+diff --git a/src/backends/meta-furios-screen-cast-stream.c b/src/backends/meta-furios-screen-cast-stream.c
+new file mode 100644
+index 0000000..500fb30
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream.c
+@@ -0,0 +1,445 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "config.h"
++
++#include "backends/meta-monitor-private.h"
++
++#include "backends/meta-furios-screen-cast-stream.h"
++#include "backends/meta-furios-screen-cast-session.h"
++#include "backends/meta-furios-screen-cast-stream-eis.h"
++
++struct _MetaFuriosScreenCastStream
++{
++  MetaDBusMutterScreenCastStreamSkeleton parent_instance;
++
++  MetaFuriosScreenCastSession *session;
++  GDBusConnection *connection;
++  char *peer_name;
++  char *object_path;
++  char *mapping_id;
++
++  MetaFuriosScreenCastStreamSrcMemfd *src;
++
++  MetaFuriosScreenCastStreamEis *eis;
++
++  guint32 last_emitted_seq;
++};
++
++static void
++meta_furios_screen_cast_stream_init_iface (MetaDBusMutterScreenCastStreamIface *iface);
++
++G_DEFINE_TYPE_WITH_CODE (MetaFuriosScreenCastStream,
++                         meta_furios_screen_cast_stream,
++                         META_DBUS_TYPE_MUTTER_SCREEN_CAST_STREAM_SKELETON,
++                         G_IMPLEMENT_INTERFACE (META_DBUS_TYPE_MUTTER_SCREEN_CAST_STREAM,
++                                                meta_furios_screen_cast_stream_init_iface))
++
++static gboolean
++check_permission (MetaFuriosScreenCastStream *self,
++                  GDBusMethodInvocation      *invocation)
++{
++  return g_strcmp0 (self->peer_name,
++                    g_dbus_method_invocation_get_sender (invocation)) == 0;
++}
++
++const char *
++meta_furios_screen_cast_stream_get_object_path (MetaFuriosScreenCastStream *stream)
++{
++  return stream->object_path;
++}
++
++static gboolean
++handle_get_memfd (MetaDBusMutterScreenCastStream *skeleton,
++                  GDBusMethodInvocation          *invocation)
++{
++  MetaFuriosScreenCastStream *self = META_FURIOS_SCREEN_CAST_STREAM (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  int fd = meta_furios_screen_cast_stream_src_memfd_dup_fd (self->src);
++  if (fd < 0) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "No memfd");
++    return TRUE;
++  }
++
++  g_autoptr (GUnixFDList) fd_list = g_unix_fd_list_new ();
++  g_autoptr (GError) error = NULL;
++
++  int idx = g_unix_fd_list_append (fd_list, fd, &error);
++  close (fd);
++
++  if (idx < 0) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "%s", error->message);
++    return TRUE;
++  }
++
++  GVariant *out = g_variant_new ("(h)", idx);
++
++  g_dbus_method_invocation_return_value_with_unix_fd_list (invocation,
++                                                           out,
++                                                           fd_list);
++  return TRUE;
++}
++
++static gboolean
++handle_get_eis_fd (MetaDBusMutterScreenCastStream *skeleton,
++                   GDBusMethodInvocation          *invocation)
++{
++  MetaFuriosScreenCastStream *self = META_FURIOS_SCREEN_CAST_STREAM (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  if (!self->eis) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "No EIS");
++    return TRUE;
++  }
++
++  int fd = meta_furios_screen_cast_stream_eis_add_client_get_fd (self->eis);
++  if (fd < 0) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "No EIS fd");
++    return TRUE;
++  }
++
++  g_autoptr (GUnixFDList) fd_list = g_unix_fd_list_new ();
++  g_autoptr (GError) error = NULL;
++
++  int idx = g_unix_fd_list_append (fd_list, fd, &error);
++  close (fd);
++
++  if (idx < 0) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "%s", error->message);
++    return TRUE;
++  }
++
++  GVariant *out = g_variant_new ("(h)", idx);
++
++  g_dbus_method_invocation_return_value_with_unix_fd_list (invocation,
++                                                           out,
++                                                           fd_list);
++  return TRUE;
++}
++
++static gboolean
++handle_request_frame (MetaDBusMutterScreenCastStream *skeleton,
++                      GDBusMethodInvocation          *invocation)
++{
++  MetaFuriosScreenCastStream *self = META_FURIOS_SCREEN_CAST_STREAM (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  guint seq = 0;
++  guint slot = 0;
++  g_autoptr (GError) error = NULL;
++
++  if (!meta_furios_screen_cast_stream_src_memfd_request_frame (self->src,
++                                                               &seq,
++                                                               &slot,
++                                                               &error)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_FAILED,
++                                           "%s", error->message);
++    return TRUE;
++  }
++
++  /* only emit when we actually produced a new frame */
++  if (seq != self->last_emitted_seq) {
++    self->last_emitted_seq = seq;
++
++    gboolean should_emit_damage = FALSE;
++    g_autoptr (GVariant) damage = NULL;
++    gboolean has_damage_info;
++
++    has_damage_info = meta_furios_screen_cast_stream_src_memfd_get_last_damage (self->src,
++                                                                                &should_emit_damage,
++                                                                                &damage);
++    if (has_damage_info && should_emit_damage && damage != NULL)
++      meta_dbus_mutter_screen_cast_stream_emit_frame_ready_with_damage (META_DBUS_MUTTER_SCREEN_CAST_STREAM (self),
++                                                                        seq,
++                                                                        slot,
++                                                                        damage);
++    else
++      meta_dbus_mutter_screen_cast_stream_emit_frame_ready (META_DBUS_MUTTER_SCREEN_CAST_STREAM (self),
++                                                            seq,
++                                                            slot);
++  }
++
++  meta_dbus_mutter_screen_cast_stream_complete_request_frame (skeleton,
++                                                              invocation);
++  return TRUE;
++}
++
++static gboolean
++handle_get_info (MetaDBusMutterScreenCastStream *skeleton,
++                 GDBusMethodInvocation          *invocation)
++{
++  MetaFuriosScreenCastStream *self = META_FURIOS_SCREEN_CAST_STREAM (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  GVariantBuilder b;
++  g_variant_builder_init (&b, G_VARIANT_TYPE_VARDICT);
++  g_variant_builder_add (&b, "{sv}", "type", g_variant_new_string ("memfd"));
++
++  meta_dbus_mutter_screen_cast_stream_complete_get_info (skeleton,
++                                                         invocation,
++                                                         g_variant_builder_end (&b));
++
++  return TRUE;
++}
++
++static gboolean
++handle_stop (MetaDBusMutterScreenCastStream *skeleton,
++             GDBusMethodInvocation          *invocation)
++{
++  MetaFuriosScreenCastStream *self = META_FURIOS_SCREEN_CAST_STREAM (skeleton);
++
++  if (!check_permission (self, invocation)) {
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_DBUS_ERROR,
++                                           G_DBUS_ERROR_ACCESS_DENIED,
++                                           "Permission denied");
++    return TRUE;
++  }
++
++  meta_furios_screen_cast_stream_close (self);
++  meta_dbus_mutter_screen_cast_stream_complete_stop (skeleton, invocation);
++  return TRUE;
++}
++
++static void
++meta_furios_screen_cast_stream_init_iface (MetaDBusMutterScreenCastStreamIface *iface)
++{
++  iface->handle_get_memfd = handle_get_memfd;
++  iface->handle_request_frame = handle_request_frame;
++  iface->handle_get_info = handle_get_info;
++  iface->handle_stop = handle_stop;
++  iface->handle_get_eis_fd = handle_get_eis_fd;
++}
++
++static void
++meta_furios_screen_cast_stream_dispose (GObject *object)
++{
++  MetaFuriosScreenCastStream *self = META_FURIOS_SCREEN_CAST_STREAM (object);
++
++  meta_furios_screen_cast_stream_close (self);
++
++  g_clear_object (&self->eis);
++  g_clear_object (&self->src);
++  g_clear_object (&self->connection);
++  g_clear_pointer (&self->peer_name, g_free);
++  g_clear_pointer (&self->object_path, g_free);
++  g_clear_pointer (&self->mapping_id, g_free);
++
++  self->session = NULL;
++
++  G_OBJECT_CLASS (meta_furios_screen_cast_stream_parent_class)->dispose (object);
++}
++
++static void
++meta_furios_screen_cast_stream_class_init (MetaFuriosScreenCastStreamClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++  object_class->dispose = meta_furios_screen_cast_stream_dispose;
++}
++
++static void
++meta_furios_screen_cast_stream_init (MetaFuriosScreenCastStream *self)
++{
++  self->last_emitted_seq = 0;
++  self->mapping_id = NULL;
++}
++
++void
++meta_furios_screen_cast_stream_close (MetaFuriosScreenCastStream *self)
++{
++  if (!self)
++    return;
++
++  if (g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (self)))
++    g_dbus_interface_skeleton_unexport (G_DBUS_INTERFACE_SKELETON (self));
++}
++
++static gboolean
++parse_resolution_env (const char *s,
++                      int        *out_w,
++                      int        *out_h,
++                      float      *out_rr)
++{
++  int w = 0, h = 0;
++  float rr = 60.0f;
++
++  if (!s || *s == '\0')
++    return FALSE;
++
++  /* accepts strings like 1920x1080@60, 1920x1080, etc */
++  if (!meta_parse_monitor_mode (s, &w, &h, &rr, 60.0f))
++    return FALSE;
++
++  if (w <= 0 || h <= 0 || rr <= 0.0f)
++    return FALSE;
++
++  *out_w = w;
++  *out_h = h;
++  *out_rr = rr;
++  return TRUE;
++}
++
++MetaFuriosScreenCastStream *
++meta_furios_screen_cast_stream_new (MetaFuriosScreenCastSession *session,
++                                    GDBusConnection             *connection,
++                                    const char                  *peer_name,
++                                    GVariant                    *properties,
++                                    GError                     **error)
++{
++  g_return_val_if_fail (META_IS_FURIOS_SCREEN_CAST_SESSION (session), NULL);
++  g_return_val_if_fail (G_IS_DBUS_CONNECTION (connection), NULL);
++  g_return_val_if_fail (peer_name != NULL, NULL);
++
++  MetaFuriosScreenCastStream *self = g_object_new (META_TYPE_FURIOS_SCREEN_CAST_STREAM, NULL);
++
++  self->session = session;
++  self->connection = g_object_ref (connection);
++  self->peer_name = g_strdup (peer_name);
++
++  static guint stream_counter = 0;
++  guint id = ++stream_counter;
++
++  self->object_path = g_strdup_printf ("/io/furios/Mutter/ScreenCast/Stream/u%u", id);
++
++  self->mapping_id = g_strdup_printf ("furios-screencast-stream-%u", id);
++
++  guint width = 1920;
++  guint height = 1080;
++  float fps = 0.0f;
++
++  int pref_w = 1920;
++  int pref_h = 1080;
++  float pref_rr = 0.0f;
++
++  if (properties && g_variant_is_of_type (properties,
++                                         G_VARIANT_TYPE_VARDICT)) {
++    GVariant *v = NULL;
++
++    if ((v = g_variant_lookup_value (properties,
++                                     "width",
++                                     G_VARIANT_TYPE_UINT32))) {
++      width = g_variant_get_uint32 (v);
++      g_variant_unref (v);
++    }
++
++    if ((v = g_variant_lookup_value (properties,
++                                     "height",
++                                     G_VARIANT_TYPE_UINT32))) {
++      height = g_variant_get_uint32 (v);
++      g_variant_unref (v);
++    }
++
++    if ((v = g_variant_lookup_value (properties,
++                                     "fps",
++                                     G_VARIANT_TYPE_DOUBLE))) {
++      fps = (float) g_variant_get_double (v);
++      g_variant_unref (v);
++    } else if ((v = g_variant_lookup_value (properties,
++                                            "fps",
++                                            G_VARIANT_TYPE_UINT32))) {
++      fps = (float) g_variant_get_uint32 (v);
++      g_variant_unref (v);
++    }
++  }
++
++  const char *env = g_getenv ("MUTTER_WAYLAND_NESTED_DISPLAY_RESOLUTION");
++  if (parse_resolution_env (env, &pref_w, &pref_h, &pref_rr)) {
++    width = (guint) pref_w;
++    height = (guint) pref_h;
++  }
++
++  MetaBackend *backend = meta_furios_screen_cast_session_get_backend (session);
++
++  self->src = meta_furios_screen_cast_stream_src_memfd_new (backend,
++                                                            width,
++                                                            height,
++                                                            fps,
++                                                            error);
++  if (!self->src) {
++    g_object_unref (self);
++    return NULL;
++  }
++
++  self->eis = meta_furios_screen_cast_stream_eis_new (backend,
++                                                      self->mapping_id,
++                                                      (int) width,
++                                                      (int) height);
++
++  if (!g_dbus_interface_skeleton_export (G_DBUS_INTERFACE_SKELETON (self),
++                                         self->connection,
++                                         self->object_path,
++                                         error)) {
++    g_object_unref (self);
++    return NULL;
++  }
++
++  meta_furios_screen_cast_stream_src_memfd_set_dbus (self->src,
++                                                     self->connection,
++                                                     self->object_path,
++                                                     self->peer_name);
++
++  return self;
++}
+diff --git a/src/backends/meta-furios-screen-cast-stream.h b/src/backends/meta-furios-screen-cast-stream.h
+new file mode 100644
+index 0000000..a72d50a
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast-stream.h
+@@ -0,0 +1,47 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "meta-dbus-furios-screen-cast.h"
++#include "backends/meta-furios-screen-cast-stream-src-memfd.h"
++
++G_BEGIN_DECLS
++
++#define META_TYPE_FURIOS_SCREEN_CAST_STREAM (meta_furios_screen_cast_stream_get_type ())
++G_DECLARE_FINAL_TYPE (MetaFuriosScreenCastStream,
++                      meta_furios_screen_cast_stream,
++                      META, FURIOS_SCREEN_CAST_STREAM,
++                      MetaDBusMutterScreenCastStreamSkeleton)
++
++typedef struct _MetaFuriosScreenCastSession MetaFuriosScreenCastSession;
++
++MetaFuriosScreenCastStream *
++meta_furios_screen_cast_stream_new (MetaFuriosScreenCastSession *session,
++                                    GDBusConnection             *connection,
++                                    const char                  *peer_name,
++                                    GVariant                    *properties,
++                                    GError                     **error);
++
++void
++meta_furios_screen_cast_stream_close (MetaFuriosScreenCastStream *stream);
++
++const char *
++meta_furios_screen_cast_stream_get_object_path (MetaFuriosScreenCastStream *stream);
++
++G_END_DECLS
+diff --git a/src/backends/meta-furios-screen-cast.c b/src/backends/meta-furios-screen-cast.c
+new file mode 100644
+index 0000000..41da7b3
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast.c
+@@ -0,0 +1,226 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#include "config.h"
++
++#include "backends/meta-furios-screen-cast.h"
++#include "backends/meta-furios-screen-cast-session.h"
++
++#define FURIOS_SCREEN_CAST_OBJECT_PATH "/io/furios/Mutter/ScreenCast"
++#define FURIOS_SCREEN_CAST_BUS_NAME "io.furios.Mutter.ScreenCast"
++
++struct _MetaFuriosScreenCast
++{
++  GObject parent_instance;
++
++  MetaBackend *backend;
++
++  GDBusConnection *connection;
++  MetaDBusMutterScreenCast *skeleton;
++
++  guint name_owner_id;
++};
++
++G_DEFINE_TYPE (MetaFuriosScreenCast, meta_furios_screen_cast, G_TYPE_OBJECT)
++
++static gboolean
++handle_create_session (MetaDBusMutterScreenCast *object,
++                       GDBusMethodInvocation    *invocation,
++                       GVariant                 *arg_properties,
++                       gpointer                  user_data)
++{
++  (void) arg_properties;
++
++  MetaFuriosScreenCast *self = user_data;
++  g_autoptr (GError) error = NULL;
++  const char *peer_name;
++  MetaFuriosScreenCastSession *session;
++  char *session_path = NULL;
++
++  peer_name = g_dbus_method_invocation_get_sender (invocation);
++  if (!peer_name || !*peer_name) {
++    g_dbus_method_invocation_return_error (invocation,
++                                          G_IO_ERROR,
++                                          G_IO_ERROR_FAILED,
++                                          "Missing peer name");
++    return TRUE;
++  }
++
++  session = meta_furios_screen_cast_session_new (self->backend,
++                                                 self->connection,
++                                                 peer_name,
++                                                 &error);
++  if (!session) {
++    g_dbus_method_invocation_return_gerror (invocation, error);
++    return TRUE;
++  }
++
++  session_path = g_strdup (g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (session)));
++
++  if (!session_path || !*session_path) {
++    g_clear_pointer (&session_path, g_free);
++    g_object_unref (session);
++    g_dbus_method_invocation_return_error (invocation,
++                                           G_IO_ERROR,
++                                           G_IO_ERROR_FAILED,
++                                           "Session was not exported (no object path)");
++    return TRUE;
++  }
++
++  meta_dbus_mutter_screen_cast_complete_create_session (object,
++                                                        invocation,
++                                                        session_path);
++  g_free (session_path);
++
++  return TRUE;
++}
++
++static void
++export_root_skeleton (MetaFuriosScreenCast *self)
++{
++  g_autoptr (GError) error = NULL;
++
++  if (!self->connection || !self->skeleton)
++    return;
++
++  if (g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (self->skeleton)))
++    return;
++
++  if (!g_dbus_interface_skeleton_export (G_DBUS_INTERFACE_SKELETON (self->skeleton),
++                                         self->connection,
++                                         FURIOS_SCREEN_CAST_OBJECT_PATH,
++                                         &error)) {
++    g_warning ("Failed to export %s: %s",
++               FURIOS_SCREEN_CAST_OBJECT_PATH,
++               error->message);
++    return;
++  }
++}
++
++static void
++unexport_root_skeleton (MetaFuriosScreenCast *self)
++{
++  if (!self->skeleton)
++    return;
++
++  if (g_dbus_interface_skeleton_get_object_path (G_DBUS_INTERFACE_SKELETON (self->skeleton)))
++    g_dbus_interface_skeleton_unexport (G_DBUS_INTERFACE_SKELETON (self->skeleton));
++}
++
++static void
++on_bus_acquired (GDBusConnection *connection,
++                 const gchar     *name,
++                 gpointer         user_data)
++{
++  (void) name;
++
++  MetaFuriosScreenCast *self = user_data;
++
++  g_clear_object (&self->connection);
++  self->connection = g_object_ref (connection);
++
++  export_root_skeleton (self);
++}
++
++static void
++on_name_acquired (GDBusConnection *connection,
++                  const gchar     *name,
++                  gpointer         user_data)
++{
++  (void) connection;
++  (void) name;
++  (void) user_data;
++}
++
++static void
++on_name_lost (GDBusConnection *connection,
++              const gchar     *name,
++              gpointer         user_data)
++{
++  (void) connection;
++  (void) name;
++
++  MetaFuriosScreenCast *self = user_data;
++
++  unexport_root_skeleton (self);
++  g_clear_object (&self->connection);
++}
++
++static void
++meta_furios_screen_cast_dispose (GObject *object)
++{
++  MetaFuriosScreenCast *self = META_FURIOS_SCREEN_CAST (object);
++
++  if (self->name_owner_id) {
++    g_bus_unown_name (self->name_owner_id);
++    self->name_owner_id = 0;
++  }
++
++  unexport_root_skeleton (self);
++
++  g_clear_object (&self->connection);
++  g_clear_object (&self->skeleton);
++  g_clear_object (&self->backend);
++
++  G_OBJECT_CLASS (meta_furios_screen_cast_parent_class)->dispose (object);
++}
++
++static void
++meta_furios_screen_cast_class_init (MetaFuriosScreenCastClass *klass)
++{
++  GObjectClass *object_class = G_OBJECT_CLASS (klass);
++
++  object_class->dispose = meta_furios_screen_cast_dispose;
++}
++
++static void
++meta_furios_screen_cast_init (MetaFuriosScreenCast *self)
++{
++  self->skeleton = meta_dbus_mutter_screen_cast_skeleton_new ();
++
++  meta_dbus_mutter_screen_cast_set_version (self->skeleton, 1);
++
++  g_signal_connect (self->skeleton,
++                    "handle-create-session",
++                    G_CALLBACK (handle_create_session),
++                    self);
++}
++
++MetaFuriosScreenCast *
++meta_furios_screen_cast_new (MetaBackend *backend)
++{
++  MetaFuriosScreenCast *self;
++
++  g_return_val_if_fail (META_IS_BACKEND (backend), NULL);
++
++  self = g_object_new (META_TYPE_FURIOS_SCREEN_CAST, NULL);
++  self->backend = g_object_ref (backend);
++
++  self->name_owner_id = g_bus_own_name (G_BUS_TYPE_SESSION,
++                                        FURIOS_SCREEN_CAST_BUS_NAME,
++                                        G_BUS_NAME_OWNER_FLAGS_NONE,
++                                        on_bus_acquired,
++                                        on_name_acquired,
++                                        on_name_lost,
++                                        self,
++                                        NULL);
++
++  return self;
++}
+diff --git a/src/backends/meta-furios-screen-cast.h b/src/backends/meta-furios-screen-cast.h
+new file mode 100644
+index 0000000..8aab052
+--- /dev/null
++++ b/src/backends/meta-furios-screen-cast.h
+@@ -0,0 +1,36 @@
++/* -*- mode: C; c-file-style: "gnu"; indent-tabs-mode: nil; -*- */
++/*
++ * Copyright 2026 Furi Labs
++ *
++ * This program is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU General Public License as
++ * published by the Free Software Foundation; either version 2 of the
++ * License, or (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful, but
++ * WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program; if not, see <http://www.gnu.org/licenses/>.
++ *
++ * Author: Bardia Moshiri <bardia@furilabs.com>
++ */
++
++#pragma once
++
++#include "meta/meta-backend.h"
++#include "meta-dbus-furios-screen-cast.h"
++
++G_BEGIN_DECLS
++
++#define META_TYPE_FURIOS_SCREEN_CAST (meta_furios_screen_cast_get_type ())
++G_DECLARE_FINAL_TYPE (MetaFuriosScreenCast,
++                      meta_furios_screen_cast,
++                      META, FURIOS_SCREEN_CAST,
++                      MetaDBusMutterScreenCastSkeleton)
++
++MetaFuriosScreenCast * meta_furios_screen_cast_new (MetaBackend *backend);
++
++G_END_DECLS
+diff --git a/src/meson.build b/src/meson.build
+index e2de8b3..881872f 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -578,6 +578,19 @@ if have_remote_desktop
+     'backends/meta-screen-cast-stream-src.h',
+     'core/meta-selection-source-remote.c',
+     'core/meta-selection-source-remote.h',
++    'backends/meta-furios-screen-cast.c',
++    'backends/meta-furios-screen-cast.h',
++    'backends/meta-furios-screen-cast-session.c',
++    'backends/meta-furios-screen-cast-session.h',
++    'backends/meta-furios-screen-cast-stream.c',
++    'backends/meta-furios-screen-cast-stream.h',
++    'backends/meta-furios-screen-cast-stream-eis.c',
++    'backends/meta-furios-screen-cast-stream-eis.h',
++    'backends/meta-furios-screen-cast-stream-eis-viewport.c',
++    'backends/meta-furios-screen-cast-stream-eis-viewport.h',
++    'backends/meta-furios-screen-cast-stream-src-memfd.c',
++    'backends/meta-furios-screen-cast-stream-src-memfd.h',
++    'backends/meta-furios-screen-cast-memfd-protocol.h',
+   ]
+ endif
+ 
+@@ -1087,6 +1100,11 @@ if have_remote_desktop
+       'interface': 'org.gnome.Mutter.ScreenCast.xml',
+       'prefix': 'org.gnome.Mutter.',
+     },
++    {
++      'name': 'meta-dbus-furios-screen-cast',
++      'interface': 'io.furios.Mutter.ScreenCast.xml',
++      'prefix': 'io.furios.',
++    },
+   ]
+ endif
+ 

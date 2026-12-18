@@ -1,0 +1,77 @@
+From 03bb38f9b38f4b3284638b91ae97a20b9171b3d4 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:34:38 -0500
+Subject: [PATCH] status/volume: with PULSE_SINK, the slider is that sink's
+ volume
+
+Nested beside phosh, stone's external desktop gives GNOME Shell and its apps
+PULSE_SINK=stone-desktop, a null sink whose monitor goes to the PC. The
+volume slider followed the server's default sink, the phone's speaker, so it
+didn't change what the PC played, and its output menu would have moved the
+default sink, the phone's own sound.
+
+With PULSE_SINK set, the output slider controls the sink of that name
+(followed as streams are added, as the sink appears after the mixer is
+ready), and the output device list is left out. Without it nothing changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ js/ui/status/volume.js | 31 +++++++++++++++++++++++++------
+ 1 file changed, 25 insertions(+), 6 deletions(-)
+
+diff --git a/js/ui/status/volume.js b/js/ui/status/volume.js
+index e2fa9a2..52064a9 100644
+--- a/js/ui/status/volume.js
++++ b/js/ui/status/volume.js
+@@ -292,11 +292,16 @@ class OutputStreamSlider extends StreamSlider {
+ 
+         this.slider.accessible_name = _('Volume');
+ 
+-        this._control.connectObject(
+-            'output-added', (c, id) => this._addDevice(id),
+-            'output-removed', (c, id) => this._removeDevice(id),
+-            'active-output-update', (c, id) => this._setActiveDevice(id),
+-            this);
++        // stone: nested beside phosh with PULSE_SINK (stone-desktop), the
++        // apps here play to that sink; choosing another output here would
++        // move the server's default sink, the phone's sound
++        if (!GLib.getenv('PULSE_SINK')) {
++            this._control.connectObject(
++                'output-added', (c, id) => this._addDevice(id),
++                'output-removed', (c, id) => this._removeDevice(id),
++                'active-output-update', (c, id) => this._setActiveDevice(id),
++                this);
++        }
+ 
+         this._icons = [
+             'audio-volume-muted-symbolic',
+@@ -452,6 +457,7 @@ class OutputIndicator extends VolumeIndicator {
+         this._control.connectObject(
+             'state-changed', () => this._onControlStateChanged(),
+             'default-sink-changed', () => this._readOutput(),
++            'stream-added', () => this._readOutput(),
+             this);
+ 
+         this._output = new OutputStreamSlider(this._control);
+@@ -476,7 +482,20 @@ class OutputIndicator extends VolumeIndicator {
+     }
+ 
+     _readOutput() {
+-        this._output.stream = this._control.get_default_sink();
++        // stone: with PULSE_SINK (the external desktop's sink), the slider is
++        // that sink's volume, not the server's default sink (the phone's)
++        const sinkName = GLib.getenv('PULSE_SINK');
++        if (sinkName) {
++            const sink = this._control.get_sinks().find(s => s.get_name() === sinkName);
++            if (sink) {
++                if (this._output.stream !== sink)
++                    this._output.stream = sink;
++                return;
++            }
++        }
++        const sink = this._control.get_default_sink();
++        if (this._output.stream !== sink)
++            this._output.stream = sink;
+     }
+ });
+ 
