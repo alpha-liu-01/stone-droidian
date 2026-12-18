@@ -1,3 +1,20 @@
+stone-desktop (5) unstable; urgency=medium
+
+  * The external desktop's default extensions: the system tray (AppIndicator)
+    and Dash to Dock, recommended and enabled through a schema override
+    (org.gnome.shell enabled-extensions; phosh doesn't read it).
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 01:20:00 -0500
+
+stone-desktop (4) unstable; urgency=medium
+
+  * Chromium for the external desktop: stone-desktop-chromium and a launcher
+    that shadows chromium.desktop on it, on Xwayland with ANGLE on Vulkan
+    (Turnip) and its own profile. A 720p60 video plays at 60 fps there;
+    Firefox draws in software and drops about half.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 00:55:00 -0500
+
 stone-desktop (3) unstable; urgency=medium
 
   * End the external desktop's apps when it stops (ExecStopPost stop-apps):

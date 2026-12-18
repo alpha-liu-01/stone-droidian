@@ -5,6 +5,7 @@ PREFIX ?= /usr
 LIBDIR = $(PREFIX)/lib/stone-desktop
 SHAREDIR = $(PREFIX)/share/stone-desktop
 UNITDIR = $(PREFIX)/lib/systemd/user
+SCHEMADIR = $(PREFIX)/share/glib-2.0/schemas
 MULTIARCH := $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
 CFLAGS ?= -O2
 CFLAGS += -Wall
@@ -39,8 +40,11 @@ install: all
 	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(UNITDIR) \
 	  $(DESTDIR)$(SHAREDIR)/bin $(DESTDIR)$(SHAREDIR)/share/applications
 	install -m 755 stone-cast stone-input stone-audio stone-desktop nested-run.sh $(DESTDIR)$(LIBDIR)/
-	install -m 755 desktop/bin/stone-desktop-firefox $(DESTDIR)$(SHAREDIR)/bin/
-	install -m 644 desktop/share/applications/firefox.desktop $(DESTDIR)$(SHAREDIR)/share/applications/
+	install -m 755 desktop/bin/stone-desktop-firefox desktop/bin/stone-desktop-chromium $(DESTDIR)$(SHAREDIR)/bin/
+	install -m 644 desktop/share/applications/firefox.desktop desktop/share/applications/chromium.desktop \
+	  $(DESTDIR)$(SHAREDIR)/share/applications/
+	install -d $(DESTDIR)$(SCHEMADIR)
+	install -m 644 30_stone-desktop.gschema.override $(DESTDIR)$(SCHEMADIR)/
 	install -m 644 systemd/stone-desktop.service systemd/stone-cast.service \
 	  systemd/stone-input.service systemd/stone-audio.service $(DESTDIR)$(UNITDIR)/
 

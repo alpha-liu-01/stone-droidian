@@ -40,6 +40,13 @@ On the PC
                              Ctrl+Alt+Q quits; -A no sound)
   The phone's USB network must be up on the PC (the phone is 10.15.19.82).
 
+Chromium
+  With the chromium package installed, Chromium on the external desktop
+  draws on the GPU: on Xwayland, with ANGLE on Vulkan (Turnip), and its own
+  profile (~/.config/chromium-stone-desktop), through
+  /usr/share/stone-desktop/bin/stone-desktop-chromium. It plays video far
+  more smoothly than Firefox, which draws in software.
+
 Firefox
   On the external desktop, Firefox runs without Droidian's mobile
   configuration and on its own profile (~/.mozilla/firefox/stone-desktop),

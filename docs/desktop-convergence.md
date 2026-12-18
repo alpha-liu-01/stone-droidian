@@ -754,6 +754,115 @@ At 120 fps a frame takes longer to encode than the 8.3 ms between frames, so the
 - Left without its display, Firefox hung instead of exiting, and kept its profile. Each new Firefox handed its window to it.
 - **`stone-desktop` 3:** after the desktop stops, or its shell exits, `stop-apps` (`ExecStopPost`) ends every process of the user's with `WAYLAND_DISPLAY=wayland-1`: the apps the nested shell started, X11 ones included. The nested shell itself is a client of phoc's `wayland-0`. Checked: Text Editor started from the external desktop's overview was ended, and nothing else.
 
+## Polishing the external desktop: the list (2026-12-18)
+
+The maintainer's list, with what was found for each and what's planned. They are worked through in this order; each gets its own section below as it's done.
+
+1. **Video in Firefox decoded by the hardware.** Now it's in software. *Outcome (below): no hardware decoding for now; Chromium on the GPU instead.*
+   - The phone's video decoder appears as `/dev/video32` (with the encoder probably `/dev/video33`), Qualcomm's downstream `msm_vidc` V4L2 memory-to-memory driver. Only the `android_camera` group can open them, and `droidian` isn't in it.
+   - Debian's libavcodec 61, which Firefox loads, has `h264_v4l2m2m`, `hevc_v4l2m2m`, `vp9_v4l2m2m` and `vp8_v4l2m2m`.
+   - Firefox 158 has a V4L2 path ("V4L2-DRM", probed by a `v4l2test` helper, behind `media.hardware-video-decoding.*`). Its frames are dma-bufs for the GPU to import, and the Android EGL through libhybris imports no dma-bufs. So the V4L2 path may need a copy through the CPU, which Firefox may not offer.
+   - Also: Droidian's `hybris-gpu.js` sets `layers.acceleration.disabled`, so Firefox draws pages on the CPU too.
+   - **Fallback:** if hardware decoding can't work, make software decoding cheaper by steering sites away from AV1 (the heaviest codec) toward VP9 or H.264, and measure the CPU while a video plays.
+2. **GNOME extensions show as "unsupported".** *Done (below): gnome-shell 0010, tray and dock bundled.*
+   - Extension Manager and GNOME's Extensions app talk to `org.gnome.Shell.Extensions`, a D-Bus service that asks `org.gnome.Shell` for the shell's version and its extensions. `org.gnome.Shell` is phosh's, so they get phosh's answers, not the nested shell's.
+   - The AppIndicator extension (the system tray, `ubuntu-appindicators@ubuntu.com`) is installed, but `org.gnome.shell enabled-extensions` is empty.
+   - **Plan:** have the extension service reach the nested shell, then bundle and enable the essentials: the tray (AppIndicator), and a dock or taskbar.
+3. **Desktop settings with a GUI:** resolution, refresh rate, scale (DPI), text size.
+   - Today only the phone's tile picks between two modes. The Settings app's Displays panel reaches phosh's display configuration, not the nested shell's.
+   - **Where they belong:**
+     - Settings of the desktop itself (scale, text size, wallpaper, theme) live on the phone, set from a settings window on the external desktop.
+     - The resolution belongs to the screen at the far end. A receiver (the PC now, a single-board computer later) should tell the phone its monitor's size, and the phone should pick the nearest mode the encoder takes, with the settings window as an override.
+     - The phone's tile keeps on/off and the mode.
+   - The external desktop shares the phone's settings database (dconf), so a text size or theme set for it changes the phone too. A database of its own (`DCONF_PROFILE` for the nested shell and its apps) would separate them.
+4. **Desktop apps.**
+   - Droidian's phone apps are there (Portfolio as the file manager, Console, Text Editor, Loupe, Papers, Archive Manager), but no desktop file manager.
+   - Available from the archive: Nautilus (Files), System Monitor, Disk Usage Analyzer, Disks.
+   - **Plan:** a `stone-desktop-apps` metapackage that recommends them, checked with `apt-get -s` first so nothing of Droidian's is removed.
+5. **More, found along the way:**
+   1. The PC keyboard's volume and media keys on the external desktop.
+   2. Copy and paste between the PC and the external desktop.
+   3. Notifications from the external desktop's apps show on the phone (since gnome-shell 0008); while the desktop runs, they may belong on it.
+   4. With the phone's screen off: check that the external desktop keeps full speed (mobile-power-saver's power profile, CPU limits), and turn the phone's screen off by itself while the desktop runs.
+   5. Start on connect: start the external desktop when a receiver connects (socket activation), and stop it some time after the receiver goes away.
+   6. The PC's microphone, for calls and meetings on the external desktop.
+   7. The receiver as a package: `stone-view` for PCs (a .deb or Flatpak), and later a single-board computer's image.
+   8. The remaining delay on the PC: about 12 ms from a decoded picture to the screen.
+   9. Wi-Fi as the transport (route D), with Opus for the sound.
+
+## Polishing 1: video in Firefox (2026-12-18)
+
+**Hardware decoding: not possible for now, for three independent reasons.**
+1. **The driver.** `/dev/video32` is Qualcomm's downstream `msm_vidc_vdec`: H.264, HEVC, VP9 and MPEG-2 in, NV12 out (`VIDIOC_QUERYCAP`/`ENUM_FMT`, with read/write on the node granted for the test). Through libavcodec's `h264_v4l2m2m` (`tools/convergence`'s test, not kept; `v4l2dec.c` in the session):
+   - it has no `VIDIOC_TRY_FMT` (ENOTTY), which libavcodec's probe needs. A test shim answering it got further;
+   - it refuses a 0×0 starting size ("min supported is (96)x(96)"), which a player that knows the size gets past;
+   - it refuses `MMAP` buffers (`VIDIOC_REQBUFS` EINVAL): Android's codec layer gives it dma-bufs;
+   - its NV12 output has a second, vendor plane (16 KB).
+
+   Using it would mean patching FFmpeg: dma-buf allocation and the vendor layout.
+2. **Capacity.** The encoder and decoder share one video core, with a budget of 489,600 macroblocks a second. `stone-cast` uses all of it in both modes (1360×768@120 and 1920×1080@60). Even a 320×240 decoder session was refused ("H/W is overloaded. needed: 498600 max: 489600", ENOMEM). A decode would fit only beside a 60 fps stream (1360×768@60 leaves room for 1080p30).
+3. **Firefox's V4L2 path** ("V4L2-DRM") hands its frames over as dma-bufs to import on the GPU, and the Android EGL here imports none.
+
+**Software decoding, measured** (Blender's "Big Buck Bunny 60fps 4K" on YouTube, 720p60 at the external desktop's window size; Firefox from the desktop mirror, muted, through Marionette: `getVideoPlaybackQuality()` and YouTube's stats for nerds; 20 s each):
+
+| codec (how) | shown | dropped | Firefox CPU |
+|---|---|---|---|
+| AV1 (default) | 29 fps | 51 % | 1.4 cores |
+| VP9 (`media.av1.enabled=false`) | 23 fps | 61 % | 1.5 cores |
+| H.264 (also `media.webm.enabled=false`) | 25.5 fps | 55 % | 1.7 cores |
+| H.264, repaints capped at 60 (`layout.frame_rate=60`) | 28 fps | 53 % | 1.7 cores |
+| AV1, 24 fps video (Blender's original upload) | 15 fps | 35 % | 1.5 cores |
+| H.264 / AV1, performance power profile | 26 / 33 fps | 56 / 42 % | 1.6–1.7 cores |
+
+- **The codec doesn't decide it.** All of them land at 23–33 fps, and even a 24 fps video drops a third of its frames.
+- **No thread is saturated.** In Firefox's main process, software WebRender's `Renderer` thread used 76 % of a core, the main thread 55 %, `SwComposite` 25 %. So the limit is Firefox drawing in software and handing frames over, not decoding.
+- `media.mediasource.webm.enabled` and `media.mediasource.vp9.enabled` don't steer YouTube away from VP9 in Firefox 158. `media.webm.enabled=false` does (MP4: H.264 and AAC).
+- **CPU clocks:** with the "balanced" power profile (mobile-power-saver's), every core is capped at 1516.8 MHz. The fast A78 cores can do 2016 MHz. "performance" raises the cap to 1651.2 MHz only. It helped a little (above).
+
+**GPU compositing** (Droidian's `hybris-gpu.js` turns it off with `layers.acceleration.disabled`):
+- With the session's environment, a Firefox with WebRender on the GPU starts on the external desktop.
+- Its shaders fail on the Adreno driver ("extension 'GL_EXT_shader_texture_lod' is not supported").
+- Without the session's `LD_PRELOAD` (the TLS padding libhybris needs), it aborted in libhybris' linker instead ("unregister_tls_module CHECK … failed").
+
+**Chromium instead** (the maintainer's question).
+- A local test page (`tools/convergence` session tools: `vidserve.py` serves a page that plays a 30 s 1280×720 H.264 test pattern muted in a loop, and reports `getVideoPlaybackQuality()` every 5 s), so both browsers face the same work.
+- Debian's Chromium 156 was run from an extracted copy, with nothing installed.
+
+| browser, how | shown (of 60) | dropped | CPU |
+|---|---|---|---|
+| Firefox (desktop mirror, software) | 38–50 fps | ~20 % | 3.1 cores |
+| Chromium, Wayland, defaults | 34–35 fps | ~42 % | 1.6 cores |
+| Chromium, Wayland, ANGLE on GLES (libhybris) | 31–32 fps | ~47 % | 1.6 cores |
+| Chromium, Wayland, `--disable-gpu` | 28–30 fps | ~50 % | 1.7 cores |
+| **Chromium, X11 (the nested Xwayland), ANGLE on Vulkan (Turnip)** | **60 fps** | **0** | **1.1 cores** |
+
+- On Wayland, Chromium's GPU process fails through libhybris ("Failed to send GpuControl.CreateCommandBuffer"), and its Vulkan output refuses the Wayland backend ("'--ozone-platform=wayland' is not compatible with Vulkan").
+- On X11 it presents through Turnip's X11 swapchain into the nested Xwayland: DRI3 and glamor, since mutter patch 0012. It works with or without the session's `LD_PRELOAD`.
+- **YouTube** (the same AV1 720p60 video, through the DevTools protocol): Chromium, X11 and Vulkan: **58 fps, 3.7 % dropped**, 2.8 cores with the page. Firefox: 29 fps, 51 % dropped.
+- **Firefox on X11 with Zink** (WebRender on OpenGL 4.6 over Turnip) was tried once: the phone's load average went to 145, and no result came back. Not pursued.
+
+**Done: `stone-desktop` 4.** `/usr/share/stone-desktop/bin/stone-desktop-chromium` runs Chromium with `--ozone-platform=x11 --use-angle=vulkan --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE` and its own profile (`~/.config/chromium-stone-desktop`). A `chromium.desktop` in `/usr/share/stone-desktop` shadows the package's on the external desktop only. The package suggests `chromium`. Firefox stays, in software.
+
+**Left:** no hardware decoding (above); Firefox in software; the CPU caps (item 5.4).
+
+## Polishing 2: GNOME extensions (2026-12-18)
+
+**Why they showed as "unsupported".**
+- Extension Manager and GNOME's Extensions app call the extensions service, `org.gnome.Shell.Extensions`. That's a small gjs program started by D-Bus, which relays every call to `org.gnome.Shell` at `/org/gnome/Shell`.
+- Beside phosh, `org.gnome.Shell` is phosh's, and it has no extensions interface. Asked through the service, the shell version came back as an error ("Property retrieval failed"), so every extension looked incompatible.
+- Asked directly on its own connection, the nested shell answered: `ShellVersion` 48.4, and the installed AppIndicator extension listed.
+- A second problem waited behind it: D-Bus starts the service with the phone session's environment, so preference windows would have opened on the phone's screen.
+
+**gnome-shell patch 0010 (`48.4-1+stone4`):**
+- With `GNOME_SHELL_SKIP_DBUS=1`, the nested shell also owns `org.gnome.Shell.Nested` for its extensions object.
+- The service relays to that name while it has an owner, and then opens preference windows on the nested shell's display (`GNOME_SHELL_NESTED_WAYLAND_DISPLAY`, default `wayland-1`).
+- Without a nested shell, nothing changes.
+- Checked through `G_RESOURCE_OVERLAYS` (the shell's `shellDBus.js`, and the service's `main.js` and `extensionsService.js`, with the service started by hand): `ShellVersion` 48.4 and the extension list came through the service, and AppIndicator's preferences opened on the external desktop.
+
+**Bundled (`stone-desktop` 5):**
+- It recommends `gnome-shell-extension-appindicator` (the system tray, 59) and `gnome-shell-extension-dashtodock` (100). Both declare GNOME 48, as does Dash to Panel 68 for a taskbar instead.
+- `30_stone-desktop.gschema.override` enables the two by default (`org.gnome.shell enabled-extensions`). Phosh doesn't read that key. A list the user sets takes precedence.
+
 ## Measured: the hardware H.264 encoder
 
 **`droidvenc` (gst-droid) cannot encode a desktop as it stands.** Its sink pad takes only `video/x-raw(memory:DroidVideoMetaData)`, the camera's buffers for recording.

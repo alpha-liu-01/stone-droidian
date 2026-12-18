@@ -1,0 +1,16 @@
+#!/bin/sh
+# stone-desktop-chromium: Chromium for the external desktop, drawing on the GPU
+# (docs/desktop-convergence.md, "Polishing 1").
+#
+# On the nested desktop's Xwayland (X11: Chromium's Vulkan output doesn't
+# work with its Wayland backend), with ANGLE on Vulkan, which is Mesa's
+# Turnip for the Adreno 619. Its GL path through libhybris fails (the GPU
+# process can't create its command buffers) and Firefox draws in software;
+# this way a 720p60 video played at 60 fps with almost no frames dropped.
+#
+# Its own profile, ~/.config/chromium-stone-desktop, so it runs beside the
+# phone's Chromium (a window on the same profile would open in that one, on
+# the phone's screen).
+P="${XDG_CONFIG_HOME:-$HOME/.config}/chromium-stone-desktop"
+exec /usr/bin/chromium --user-data-dir="$P" --ozone-platform=x11 --use-angle=vulkan \
+  --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE "$@"

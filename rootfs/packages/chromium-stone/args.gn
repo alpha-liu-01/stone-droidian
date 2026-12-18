@@ -1,0 +1,24 @@
+# Chromium for stone's external desktop: an arm64 cross build with the droidmedia
+# video decoder (rootfs/packages/chromium-stone/README.md)
+target_os = "linux"
+target_cpu = "arm64"
+is_debug = false
+is_official_build = false
+dcheck_always_on = false
+is_component_build = false
+symbol_level = 0
+blink_symbol_level = 0
+v8_symbol_level = 0
+use_sysroot = true
+proprietary_codecs = true
+ffmpeg_branding = "Chrome"
+enable_widevine = false
+use_vaapi = false
+use_qt5 = false
+use_qt6 = false
+use_pulseaudio = true
+link_pulseaudio = false
+rtc_use_pipewire = true
+treat_warnings_as_errors = false
+chrome_pgo_phase = 0
+enable_reporting = false

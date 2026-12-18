@@ -44,6 +44,10 @@ GPL-3.0 (stone-ut, the Ubuntu Touch port these files were copied or adapted from
       netd-stub.py, voice-pcm-hold.py
     usr/share/stone/ucm2/
 
+GPL-3.0-or-later (RooTitanium, a Chromium browser for Sailfish OS)
+  rootfs/packages/chromium-stone/droidmedia/   the droidmedia video decoder for
+                                               Chromium (droidmedia/ORIGIN)
+
 GPL-3.0-or-later (phosh plugins: they build against phosh's own headers)
   rootfs/packages/phosh-android-quick-setting/   FuriLabs' furios-phosh-plugins
                                                  (its icon: Apache-2.0, Google's

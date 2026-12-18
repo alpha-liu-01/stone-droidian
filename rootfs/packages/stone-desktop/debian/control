@@ -10,6 +10,8 @@ Package: stone-desktop
 Architecture: arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, gnome-shell (>= 48.4-1+stone1),
  libmutter-16-0 (>= 48.4-2+stone5), libglib2.0-bin, pulseaudio-utils
+Recommends: gnome-shell-extension-appindicator, gnome-shell-extension-dashtodock
+Suggests: chromium, mesa-vulkan-turnip-kgsl, gnome-shell-extension-manager
 Description: external desktop for stone: GNOME Shell beside Phosh, streamed to a PC
  The phone side of stone's desktop convergence over USB (route C of
  docs/desktop-convergence.md in stone-droidian):
@@ -21,6 +23,10 @@ Description: external desktop for stone: GNOME Shell beside Phosh, streamed to a
     nested desktop's virtual keyboard and pointer;
   - stone-audio.service: the external desktop's sound (its apps play to a
     null sink) to stone-view, uncompressed;
-  - Firefox on the external desktop without Droidian's mobile configuration.
+  - Firefox on the external desktop without Droidian's mobile configuration;
+  - Chromium on the external desktop drawing on the GPU (X11, ANGLE on
+    Vulkan through Turnip), when the chromium package is installed;
+  - the system tray and a dock on the external desktop by default
+    (AppIndicator and Dash to Dock extensions).
  Start and stop it with phosh-stone-desktop-quick-setting, or
  systemctl --user start stone-desktop.service.
