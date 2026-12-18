@@ -1,0 +1,7 @@
+chromium-stone (156.0.8078.47+stone1) unstable; urgency=medium
+
+  * Chromium 156.0.8078.47 for arm64 with RooTitanium's droidmedia video
+    decoder, a launcher with the external desktop's flags (X11, ANGLE on
+    Vulkan, own profile, no sandbox) and a desktop entry.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 03:40:00 -0500

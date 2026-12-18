@@ -194,6 +194,9 @@ Seen on the build machine, where it is plugged in:
 - **It builds:** the whole tree compiles and links in a Debian trixie container (amd64, without libhybris, so without the native-buffer screencast). The only warning in the new code is a variable used only by the native-buffer path.
 - **The package:** `mutter 48.4-2+stone1`. The series is in `debian/patches/stone/`, and `debian/control` gains `libhybris-dev [arm64]` and `android-headers-30 [arm64]`, as FuriLabs' does. It is building on the phone with `nocheck`, where meson finds `hybris-common` and `gralloc`, so the native-buffer screencast is compiled there.
 - **Build dependencies on the phone:** checked with `apt-get -s` first. 286 packages, nothing removed. Among them are libglvnd's development files, `libgles1`, and NVIDIA's EGL-Wayland platform (for Debian's EGLStream option). These don't touch libhybris' EGL.
+  - **Later found (2026-12-18): they included `wireplumber`, which crashes this kernel.** Installing it enabled it under PipeWire (`/etc/systemd/user/pipewire.service.wants/wireplumber.service`). It first ran at the next boot, 21 hours later. It set up the Qualcomm `msm-pcm-afe` PCM, the vendor kernel's `msm_afe_hw_params` wrote past its buffer in `memset` ("Unable to handle kernel paging request … Comm: wireplumber"), and the kernel panicked about 36 s into every boot. The phone looped before `sshd` started.
+  - Found from UBports' recovery (Volume Up + Power, root `adb shell`): the Droidian partition mounted read-only with `noload`. `systemd-pstore` had moved each crashed boot's kernel console log to `/var/lib/systemd/pstore/console-ramoops-0`, and the persistent journal showed the loop.
+  - **Fixed** by masking it from recovery (`/etc/systemd/user/wireplumber.service → /dev/null`). Droidian's sound is PulseAudio's, and PipeWire runs without a session manager, as before. The image masks it too (`rootfs/overlay/etc/systemd/user/wireplumber.service`, a link to `/dev/null`), so installing it later can't do this to a fresh install. Anything else that opens that AFE PCM through ALSA can crash the phone the same way; a kernel fix is still to do.
 
 **gnome-shell: `rootfs/patches/gnome-shell/0001`–`0007`.**
 - FuriLabs' functional commits:
@@ -758,7 +761,7 @@ At 120 fps a frame takes longer to encode than the 8.3 ms between frames, so the
 
 The maintainer's list, with what was found for each and what's planned. They are worked through in this order; each gets its own section below as it's done.
 
-1. **Video in Firefox decoded by the hardware.** Now it's in software. *Outcome (below): no hardware decoding for now; Chromium on the GPU instead.*
+1. **Video in Firefox decoded by the hardware.** Now it's in software. *Outcome (below): no hardware decoding in Firefox; Chromium on the GPU instead, and `chromium-stone`, Chromium with a hardware decoder, built; on the phone the hardware decoder refuses to start through droidmedia, so it decodes in software for now.*
    - The phone's video decoder appears as `/dev/video32` (with the encoder probably `/dev/video33`), Qualcomm's downstream `msm_vidc` V4L2 memory-to-memory driver. Only the `android_camera` group can open them, and `droidian` isn't in it.
    - Debian's libavcodec 61, which Firefox loads, has `h264_v4l2m2m`, `hevc_v4l2m2m`, `vp9_v4l2m2m` and `vp8_v4l2m2m`.
    - Firefox 158 has a V4L2 path ("V4L2-DRM", probed by a `v4l2test` helper, behind `media.hardware-video-decoding.*`). Its frames are dma-bufs for the GPU to import, and the Android EGL through libhybris imports no dma-bufs. So the V4L2 path may need a copy through the CPU, which Firefox may not offer.
@@ -768,7 +771,7 @@ The maintainer's list, with what was found for each and what's planned. They are
    - Extension Manager and GNOME's Extensions app talk to `org.gnome.Shell.Extensions`, a D-Bus service that asks `org.gnome.Shell` for the shell's version and its extensions. `org.gnome.Shell` is phosh's, so they get phosh's answers, not the nested shell's.
    - The AppIndicator extension (the system tray, `ubuntu-appindicators@ubuntu.com`) is installed, but `org.gnome.shell enabled-extensions` is empty.
    - **Plan:** have the extension service reach the nested shell, then bundle and enable the essentials: the tray (AppIndicator), and a dock or taskbar.
-3. **Desktop settings with a GUI:** resolution, refresh rate, scale (DPI), text size.
+3. **Desktop settings with a GUI:** resolution, refresh rate, scale (DPI), text size. *Outcome (below): the External Desktop settings window, `stone-desktop` 6 and 7, and mutter +stone6; tested on the phone.*
    - Today only the phone's tile picks between two modes. The Settings app's Displays panel reaches phosh's display configuration, not the nested shell's.
    - **Where they belong:**
      - Settings of the desktop itself (scale, text size, wallpaper, theme) live on the phone, set from a settings window on the external desktop.
@@ -783,7 +786,7 @@ The maintainer's list, with what was found for each and what's planned. They are
    1. The PC keyboard's volume and media keys on the external desktop.
    2. Copy and paste between the PC and the external desktop.
    3. Notifications from the external desktop's apps show on the phone (since gnome-shell 0008); while the desktop runs, they may belong on it.
-   4. With the phone's screen off: check that the external desktop keeps full speed (mobile-power-saver's power profile, CPU limits), and turn the phone's screen off by itself while the desktop runs.
+   4. With the phone's screen off: check that the external desktop keeps full speed (mobile-power-saver's power profile, CPU limits), and turn the phone's screen off by itself while the desktop runs. *Partly done (Polishing 3, "Found while testing"): it froze the whole desktop; `stone-desktop` 7 turns screen-off power saving off while it runs. Turning the screen off by itself is still to do.*
    5. Start on connect: start the external desktop when a receiver connects (socket activation), and stop it some time after the receiver goes away.
    6. The PC's microphone, for calls and meetings on the external desktop.
    7. The receiver as a package: `stone-view` for PCs (a .deb or Flatpak), and later a single-board computer's image.
@@ -845,6 +848,21 @@ The maintainer's list, with what was found for each and what's planned. They are
 
 **Left:** no hardware decoding (above); Firefox in software; the CPU caps (item 5.4).
 
+**Hardware decoding in Chromium: `chromium-stone` (2026-12-18, built, not tested yet).**
+- RooTitanium, a Chromium browser for Sailfish OS, has a `media::VideoDecoder` that sends video to Android's decoder through droidmedia: `DroidVideoDecoder` (GPL-3.0-or-later, `rootfs/packages/chromium-stone/droidmedia/ORIGIN`). It runs in the renderer, ahead of Chromium's software decoders, and falls back to them when it refuses a stream. Each decoded frame is copied through the CPU (libyuv) into a Chromium frame. Their own measurement, on a MediaTek phone: VP9 1080p30 with no frames dropped, but only about 14 points less CPU than software decoding.
+- `rootfs/packages/chromium-stone/`: Chromium 156.0.8078.47 (what Droidian ships) cross-built for arm64 on the build computer with depot_tools, with the decoder put in by `apply-droidmedia.sh`. Two fixes for 156: `DecoderBuffer::data()` is gone (`first(size()).data()`), and Chromium's clang plugin wants `raw_ptr<>` for two pointer members (marked `RAW_PTR_EXCLUSION`). The whole build took about 75 minutes on 28 cores.
+- `package.sh` makes `chromium-stone_156.0.8078.47+stone1_arm64.deb` (126 MB, 458 MB installed) in `/usr/lib/chromium-stone`, beside Debian's `chromium`. `/usr/bin/chromium-stone` uses `stone-desktop-chromium`'s flags, its own profile and window class, and `--no-sandbox`. The renderer has to load libhybris and reach Android's media service over binder, which the sandbox forbids. `STONE_CHROMIUM_SANDBOX=1` keeps the sandbox, and video is then decoded in software.
+- Not in `rootfs/stone-debs.lock` until it has been tested on the phone.
+- **Tested (`apt-get -s` clean, installed):** it runs on the external desktop with the launcher's flags. The decoder sees the H.264 720p60 test video ("Initialize h264 1280x720"), but droidmedia's start fails, and Chromium falls back to its software decoder: 60 fps, nothing dropped, about 1.07 cores, the same as Debian's Chromium.
+  - `dmdec` (a small test program on the phone) gets the same answer outside Chromium. Only Google's software decoder starts (`DROID_MEDIA_CODEC_SW_ONLY`). With the hardware-only flag, with no flags, and with or without ByteBuffer output, Qualcomm's decoder is created but doesn't start, for H.264 and VP9 alike, and `droid_media_init()` (the binder thread pool) makes no difference.
+  - So the cause is in Android's decoder setup, not in Chromium. Its log (logcat, readable as root) is the next step.
+- **Copies, and what fewer would take:** today a frame may be copied inside Android (ByteBuffer output), then through the CPU into Chromium's frame, then uploaded to the GPU. Copying on the GPU, or no copy at all, would mean:
+  - moving the decoder into Chromium's GPU process (the renderer could then keep its sandbox);
+  - taking frames from droidmedia's buffer queue as gralloc buffers (dma-bufs), with their layout read from the gralloc handle;
+  - importing them through Turnip, whose `strings` list `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier` and `VK_KHR_sampler_ycbcr_conversion`;
+  - for no copy at all, also fences, buffer lifetimes and more output buffers.
+  This is days of work, not started.
+
 ## Polishing 2: GNOME extensions (2026-12-18)
 
 **Why they showed as "unsupported".**
@@ -862,6 +880,59 @@ The maintainer's list, with what was found for each and what's planned. They are
 **Bundled (`stone-desktop` 5):**
 - It recommends `gnome-shell-extension-appindicator` (the system tray, 59) and `gnome-shell-extension-dashtodock` (100). Both declare GNOME 48, as does Dash to Panel 68 for a taskbar instead.
 - `30_stone-desktop.gschema.override` enables the two by default (`org.gnome.shell enabled-extensions`). Phosh doesn't read that key. A list the user sets takes precedence.
+
+## Polishing 3: the external desktop's settings (2026-12-18)
+
+**The settings window, External Desktop** (`stone-desktop-settings`, `stone-desktop` 6). It's Python with GTK 4 and libadwaita, which Droidian already has, and it opens on the phone or on the external desktop itself.
+- **Screen:**
+  - Resolution and rate: Smooth and Sharp; sizes that fit the PC's screen at 60 and 120 Hz; or any size.
+  - The rate is capped at what the encoder takes at that size: 489,600 macroblocks a second, so 2560×1440 gets at most 34 Hz.
+  - "Fits the PC" keeps the receiver's shape within the budget, in multiples of 8. A 2560×1600 screen gets 1824×1136 at 60 Hz, and a 3440×1440 one 2232×928.
+  - Scale: only the values mutter takes at that size (below).
+  - Changing either restarts the external desktop, after asking, because both apply when the nested shell starts.
+- **Text and style:** text size and the colour scheme, written at once to the external desktop's own settings database (below). "More Settings" opens GNOME Settings on the external desktop for the wallpaper, fonts, mouse and keyboard.
+- **Sound** on the PC or on the phone (restarts the desktop), and the stream's **bitrate** (restarts only `stone-cast`).
+- **The PC's screen**, as `stone-view` reports it.
+- The window is a non-unique application, so one opened on the external desktop doesn't hand itself to one open on the phone.
+- `stonedesktop.py` holds the settings file, the mode budget and the scales, for the window and for the helper (`shell-vars`, `monitors-xml`).
+
+**The receiver's screen.**
+- `stone-view` sends the size and rate of the monitor its window is on: a new `stone-input` message, `SI_SCREEN`, sent on connecting and when the window moves to another monitor.
+- `stone-input` keeps it in `~/.cache/stone/receiver`.
+- **`stone-view` now reconnects:** when the stream closes, the last picture stays and it connects again every second; input and sound come back by themselves. So a restart from the settings window needs nothing on the PC.
+
+**Scale.**
+- **Where the scale comes from:** the nested backend's monitor manager offers fractional scales in its logical layout, and mutter reads a stored configuration for the nested monitor, `WLNEST-WxH`. `monitors.xml` is also read from the XDG config dirs. So the helper writes one to `$XDG_RUNTIME_DIR/stone-desktop/xdg` and puts that first in `XDG_CONFIG_DIRS` for the nested shell, leaving the user's own `~/.config/monitors.xml` alone.
+- **The values:** mutter takes only scales whose logical size is whole, found with its own 32-bit float arithmetic. `stonedesktop.py` ports `meta_monitor_calculate_supported_scales()` with float32 rounding, and gets mutter's known values: 1.25, 1.5, 1.7391304 and 2 at 1920×1080; 1.4953271 and 1.7582418 at 2560×1440. A scale asked for is snapped to the nearest one at the mode's size, so switching between Smooth and Sharp can't leave an invalid one.
+- **Found: only the top-left part of the stream updated.** At 1.25 on 1920×1080, the first frame was right (a 40 px top bar instead of 32). After that, only the top-left 1536×864 pixels changed, and the rest kept the first frame.
+  - FuriLabs' native-buffer screencast copies each frame's damage into its slots, and takes the damage from the stage's redraw clip. That clip is in stage (logical) coordinates; the slots are copies of the view's framebuffer, in pixels. At scale 1 the two are the same.
+  - **mutter patch 0016 (`48.4-2+stone6`)** scales and offsets the damage by the view's scale and layout, rounding outwards, before accumulating it.
+
+**The external desktop's own settings database.**
+- The nested shell and its apps get `DCONF_PROFILE=/usr/share/stone-desktop/dconf-profile` (`user-db:stone_desktop`). Droidian has no `/etc/dconf/profile`, so the phone uses the default, `user`.
+- The first time, the helper copies `~/.config/dconf/user` to `stone_desktop`, so the external desktop starts with the phone's settings (keyboard layout, theme, extensions), and from then on they're separate.
+- The database's name can't have a dash: dconf makes it part of a D-Bus object path, and `stone-desktop` made every write fail.
+- **Checked:** text size 150 % set for the external desktop made its clock larger, while the phone's `text-scaling-factor` stayed at 1.0.
+- Apps that D-Bus starts (Console, Loupe, Clapper and others are `DBusActivatable`) still open on the external desktop when launched from it: GIO runs their `Exec` line with the shell's environment when they aren't running yet (checked with Console). An app already running on the phone opens its new window there.
+- GNOME Settings' Displays panel on the external desktop still shows the phone's screen (`org.gnome.Mutter.DisplayConfig` is phosh's). The settings window takes its place.
+
+**Tested on the phone** (mutter +stone6, `stone-desktop` 6, the PC's `stone-view` with three 4K monitors at scale 2, one in landscape at 120 Hz and two in portrait at 60 Hz):
+- Sharp at 1.25 with patch 0016: the whole 1920×1080 picture updates, the bottom and right edges included.
+- The settings window on the external desktop: the receiver's screen shows; "Fits the PC" offers 1080×1920 at 60 Hz for a portrait 4K screen; switching Sharp to Smooth snaps 125 % to 123 % (mutter's values at 1360×768 are 100, 123 and 145 %); Apply asks, writes `mode=smooth` and `scale=1`, removes the runtime `monitors.xml` and restarts the desktop, which was back in about 5 s.
+- `stone-view` across a restart: the stream, input and sound came back within about 3 s, and the receiver's screen was sent again.
+
+**Found while testing:**
+- **GTK 4.22 gets a rotated monitor's scale wrong.** It divides the mode's width by the logical width without the rotation, so a 4K monitor in portrait at scale 2 came out at 3.56, and `stone-view` reported 3840×6827. `stone-view` now uses the scale the compositor gives its window (`gdk_surface_get_scale`): 2160×3840.
+- After reconnecting, `stone-view` reported the monitor GTK guessed for the window (on Wayland there are no window positions), which was the landscape one. It now reports the monitor the window last entered.
+- **With the phone's screen off, the external desktop froze.** 30 s after the screen went off, mobile-power-saver froze every user service that isn't on its list: the nested shell, `stone-cast`, `stone-input` and `stone-audio`, and the external desktop's apps. The PC's connections then waited unanswered. A restart with the screen off took about 65 s instead of 5 s.
+  - Its `screen-off-power-saving` switch turns all of it off: the root side then puts the CPU and GPU governors back at once and ignores the screen, and the user side starts no doze.
+  - **`stone-desktop` 7** turns it off before the shell starts and back on after the shell stops. A marker in `~/.local/state/stone/` records that it was on before, and `stone-desktop-power-restore.service` (enabled at login) puts it back if the phone went down meanwhile.
+  - Changing the switch doesn't end a doze that has already begun, so the desktop should be started with the screen on, as the quick setting does.
+- The resolution list cut its labels ("Smooth: 1360 × 768, 120 …"): libadwaita's own list ellipsizes at 20 characters. Version 7 uses a list that shows whole labels and the chosen one as the row's subtitle.
+
+**Not done yet:**
+- The quick setting still picks only Smooth or Sharp, and shows any other size as Smooth.
+- The phone doesn't switch modes by itself when a different receiver connects. That belongs with starting on connect (5.5).
 
 ## Measured: the hardware H.264 encoder
 

@@ -1,0 +1,81 @@
+From 70e5343c2ea76b5fb40cb4c3843c58786fb35d82 Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 01:48:48 -0500
+Subject: [PATCH] furios screencast: native buffers: damage in the view's
+ pixels
+
+The stage's redraw clip is in stage coordinates, and the native buffer
+slots are copies of the view's framebuffer. With a monitor scale other
+than 1 only the top-left part of the frame was ever copied, and the rest
+kept the first frame's content. Scale and offset the damage by the view's
+layout and scale before accumulating it.
+---
+ ...ios-screen-cast-stream-src-native-buffer.c | 45 ++++++++++++++++++-
+ 1 file changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/src/backends/meta-furios-screen-cast-stream-src-native-buffer.c b/src/backends/meta-furios-screen-cast-stream-src-native-buffer.c
+index 14f59a4..b894601 100644
+--- a/src/backends/meta-furios-screen-cast-stream-src-native-buffer.c
++++ b/src/backends/meta-furios-screen-cast-stream-src-native-buffer.c
+@@ -626,6 +626,40 @@ clear_all_slot_damage (MetaFuriosScreenCastStreamSrcNativeBuffer *self)
+   }
+ }
+ 
++/* The stage's redraw clip is in stage coordinates; the slots are copies of the
++ * view's framebuffer, in its pixels. They differ when the view is scaled (a
++ * fractional or integer monitor scale), and the damage would then cover only
++ * the top-left part of the frame. */
++static MtkRegion *
++stage_region_to_view_pixels (ClutterStageView *view,
++                             const MtkRegion  *region)
++{
++  MtkRegionBuilder builder;
++  MtkRectangle layout;
++  float scale;
++  int n_rectangles;
++
++  clutter_stage_view_get_layout (view, &layout);
++  scale = clutter_stage_view_get_scale (view);
++
++  mtk_region_builder_init (&builder);
++  n_rectangles = mtk_region_num_rectangles (region);
++  for (int i = 0; i < n_rectangles; i++) {
++    MtkRectangle rect = mtk_region_get_rectangle (region, i);
++    graphene_rect_t scaled = GRAPHENE_RECT_INIT ((rect.x - layout.x) * scale,
++                                                 (rect.y - layout.y) * scale,
++                                                 rect.width * scale,
++                                                 rect.height * scale);
++    MtkRectangle pixels;
++
++    mtk_rectangle_from_graphene_rect (&scaled, MTK_ROUNDING_STRATEGY_GROW, &pixels);
++    mtk_region_builder_add_rectangle (&builder, pixels.x, pixels.y,
++                                      pixels.width, pixels.height);
++  }
++
++  return mtk_region_builder_finish (&builder);
++}
++
+ static void
+ accumulate_slot_damage (MetaFuriosScreenCastStreamSrcNativeBuffer *self,
+                         const MtkRegion                            *redraw_clip)
+@@ -924,8 +958,15 @@ on_after_paint (MetaStage        *stage,
+   if (!self)
+     return;
+ 
+-  if (self->slots_initialized)
+-    accumulate_slot_damage (self, redraw_clip);
++  if (self->slots_initialized) {
++    if (redraw_clip && view) {
++      g_autoptr (MtkRegion) damage = stage_region_to_view_pixels (view, redraw_clip);
++
++      accumulate_slot_damage (self, damage);
++    } else {
++      accumulate_slot_damage (self, redraw_clip);
++    }
++  }
+ 
+   if (!self->pending_requests)
+     return;
+-- 
+2.53.0
+

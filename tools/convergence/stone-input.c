@@ -14,6 +14,9 @@
  *   mutter scales to its stage.
  * - Releases every key and button still held when the client goes away or
  *   asks for it (stone-view does when it loses focus), so none sticks.
+ * - The receiver's screen size and rate (SI_SCREEN) go to
+ *   ${XDG_CACHE_HOME:-~/.cache}/stone/receiver as WIDTHxHEIGHT@RATE, for the
+ *   external desktop's settings window to offer a mode that fits it.
  * - -l  the address to listen on (default all). Whoever can reach it can
  *   type into the desktop: the stone-desktop package listens on the USB
  *   link's address.
@@ -40,6 +43,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -124,6 +128,29 @@ static void release_all(void) {
   if (verbose && n) printf("released %d held keys and buttons\n", n);
 }
 
+/* The receiver's screen, for stonedesktop.py (the settings window) */
+static void save_screen(int32_t w, int32_t h, int hz) {
+  if (w < 320 || h < 240 || w > 16384 || h > 16384) return;
+  const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+  char dir[4096], path[4200], tmp[4210];
+  if (cache && *cache) snprintf(dir, sizeof(dir), "%s/stone", cache);
+  else if (home) snprintf(dir, sizeof(dir), "%s/.cache/stone", home);
+  else return;
+  char parent[4096];
+  snprintf(parent, sizeof(parent), "%s", dir);
+  char *slash = strrchr(parent, '/');
+  if (slash) { *slash = 0; mkdir(parent, 0700); }
+  mkdir(dir, 0700);
+  snprintf(path, sizeof(path), "%s/receiver", dir);
+  snprintf(tmp, sizeof(tmp), "%s.new", path);
+  FILE *f = fopen(tmp, "w");
+  if (!f) { perror(tmp); return; }
+  fprintf(f, "%dx%d@%d\n", w, h, hz);
+  if (fclose(f) == 0 && rename(tmp, path) == 0)
+    printf("receiver's screen: %dx%d@%d\n", w, h, hz);
+  fflush(stdout);
+}
+
 static void handle(int fd, const struct stone_input_msg *m) {
   uint32_t t = now_ms();
   switch (m->type) {
@@ -153,6 +180,9 @@ static void handle(int fd, const struct stone_input_msg *m) {
     if (send(fd, &r, sizeof(r), MSG_NOSIGNAL) != (ssize_t) sizeof(r)) perror("ping reply");
     break;
   }
+  case SI_SCREEN:
+    save_screen(m->a, m->b, m->state);
+    break;
   default:
     return;
   }

@@ -1,0 +1,23 @@
+[Desktop Entry]
+Version=1.0
+Name=Chromium (hardware video)
+GenericName=Web Browser
+Comment=Chromium for the external desktop, with video decoded by the phone's hardware
+Exec=/usr/bin/chromium-stone %U
+Terminal=false
+X-MultipleArgs=false
+Type=Application
+Icon=chromium-stone
+Categories=Network;WebBrowser;
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=chromium-stone
+StartupNotify=true
+Actions=new-window;new-private-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=/usr/bin/chromium-stone --new-window
+
+[Desktop Action new-private-window]
+Name=New Incognito Window
+Exec=/usr/bin/chromium-stone --incognito

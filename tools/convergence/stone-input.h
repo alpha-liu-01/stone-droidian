@@ -17,6 +17,9 @@ enum {
   SI_RELEASE_ALL = 5,  /* release every key and button still held */
   SI_PING = 6,         /* echoed back; the reply's a, b are the phone's
                           CLOCK_REALTIME in us (low, high 32 bits) */
+  SI_SCREEN = 7,       /* the receiver's screen: a, b its size in pixels,
+                          state its refresh rate in Hz (0: unknown); sent on
+                          connecting and when the window changes screens */
 };
 
 enum {

@@ -39,14 +39,22 @@ stone-input: stone-input.c stone-input.h vk.h vk.c vp.h vp.c
 install: all
 	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(UNITDIR) \
 	  $(DESTDIR)$(SHAREDIR)/bin $(DESTDIR)$(SHAREDIR)/share/applications
-	install -m 755 stone-cast stone-input stone-audio stone-desktop nested-run.sh $(DESTDIR)$(LIBDIR)/
+	install -m 755 stone-cast stone-input stone-audio stone-desktop stone-desktop-settings \
+	  nested-run.sh $(DESTDIR)$(LIBDIR)/
+	install -m 644 stonedesktop.py $(DESTDIR)$(LIBDIR)/
+	install -m 644 dconf-profile $(DESTDIR)$(SHAREDIR)/
+	install -d $(DESTDIR)$(PREFIX)/share/applications
+	install -m 644 stone-desktop-settings.desktop $(DESTDIR)$(PREFIX)/share/applications/
 	install -m 755 desktop/bin/stone-desktop-firefox desktop/bin/stone-desktop-chromium $(DESTDIR)$(SHAREDIR)/bin/
 	install -m 644 desktop/share/applications/firefox.desktop desktop/share/applications/chromium.desktop \
 	  $(DESTDIR)$(SHAREDIR)/share/applications/
 	install -d $(DESTDIR)$(SCHEMADIR)
 	install -m 644 30_stone-desktop.gschema.override $(DESTDIR)$(SCHEMADIR)/
 	install -m 644 systemd/stone-desktop.service systemd/stone-cast.service \
-	  systemd/stone-input.service systemd/stone-audio.service $(DESTDIR)$(UNITDIR)/
+	  systemd/stone-input.service systemd/stone-audio.service \
+	  systemd/stone-desktop-power-restore.service $(DESTDIR)$(UNITDIR)/
+	install -d $(DESTDIR)$(UNITDIR)/default.target.wants
+	ln -sf ../stone-desktop-power-restore.service $(DESTDIR)$(UNITDIR)/default.target.wants/
 
 clean:
 	rm -f stone-cast stone-input stone-audio vk.h vk.c vp.h vp.c

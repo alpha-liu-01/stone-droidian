@@ -19,13 +19,17 @@
  *   system shortcuts (Super, Alt+Tab...) to the window. Kept here:
  *   Ctrl+Alt+F toggles fullscreen, Ctrl+Alt+Q quits.
  *   The local pointer is hidden over the picture, which shows the nested
- *   desktop's own (-c keeps it).
+ *   desktop's own (-c keeps it). The size and rate of the screen the window
+ *   is on go to stone-input too, so the phone can offer a mode that fits.
  * - Sound: stone-audio's stream (TCP 5604, stone-audio.h: 48 kHz 16-bit
  *   stereo PCM) is played through PulseAudio (or PipeWire's) from its own
  *   thread, with about MS ms in the output buffer (-a, default 30). The
  *   phone's and the PC's sample clocks drift apart; when the socket holds
  *   more than two chunks or the output buffer more than MS + 15 ms, chunks
  *   are dropped, so the sound stays as close as the picture. -A: no sound.
+ * - When the stream closes (the external desktop restarted, or the phone
+ *   went away), the last picture stays and the stream is connected again
+ *   every second; input and sound reconnect by themselves too.
  * - -n  no input (view only)
  * - -f  fullscreen
  * - -m  measure: with stone-cast -m, udp-time-echo.py and latency-clock.py on
@@ -86,7 +90,14 @@ static AVCodecContext *ctx;
 static AVFrame *frame;
 static GtkWidget *picture;
 static GdkColorState *bt709;
-static int sock_fd;
+static int sock_fd = -1;
+static GtkWidget *main_win;
+static int want_input = 1, want_audio = 1;
+static volatile int audio_on;        /* the sound thread is running */
+static gboolean on_socket(gint fd, GIOCondition cond, gpointer data);
+static void connect_input(int quiet);
+static void connect_audio(int quiet);
+static void report_current_screen(void);
 static uint8_t *buf;
 static size_t cap = 1 << 22, len;
 
@@ -192,16 +203,61 @@ static void show_picture(const AVFrame *f) {
   g_bytes_unref(bytes);
 }
 
+static int connect_stream(void) {
+  int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
+  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(5600) };
+  inet_pton(AF_INET, host, &a.sin_addr);
+  if (connect(fd, (struct sockaddr *) &a, sizeof(a))) { close(fd); return -1; }
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+  return fd;
+}
+
+/* The stream is back: a new decoder state (stone-cast starts each client
+ * with a sync frame), and the screen reported again */
+static gboolean try_reconnect(gpointer data) {
+  (void) data;
+  int fd = connect_stream();
+  if (fd < 0) return G_SOURCE_CONTINUE;
+  sock_fd = fd; len = 0;
+  avcodec_flush_buffers(ctx);
+  g_unix_fd_add(sock_fd, G_IO_IN | G_IO_HUP | G_IO_ERR, on_socket, NULL);
+  gtk_window_set_title(GTK_WINDOW(main_win), "stone-view");
+  printf("stream: connected again\n");
+  fflush(stdout);
+  if (want_input) connect_input(1);
+  report_current_screen();
+  return G_SOURCE_REMOVE;
+}
+
+static gboolean stream_lost(void) {
+  fprintf(stderr, "stream closed; connecting again every second\n");
+  close(sock_fd); sock_fd = -1; len = 0;
+  gtk_window_set_title(GTK_WINDOW(main_win), "stone-view (connecting…)");
+  g_timeout_add_seconds(1, try_reconnect, NULL);
+  return G_SOURCE_REMOVE;
+}
+
+/* Input and sound come back after the stream (stone-input waits for the
+ * nested desktop): try again every 2 s while they're missing */
+static gboolean keep_links(gpointer data) {
+  (void) data;
+  if (sock_fd < 0) return G_SOURCE_CONTINUE;
+  if (want_input && in_fd < 0) { connect_input(1); report_current_screen(); }
+  if (want_audio && !audio_on) connect_audio(1);
+  return G_SOURCE_CONTINUE;
+}
+
 static gboolean on_socket(gint fd, GIOCondition cond, gpointer data) {
   static const uint8_t aud[] = { 0, 0, 0, 1, 0x09, 0xf0 };
   static const char uuid[] = "STONECAST-LATNCY";
   (void) data;
-  if (cond & (G_IO_HUP | G_IO_ERR)) { fprintf(stderr, "stream closed\n"); exit(0); }
+  if (cond & (G_IO_HUP | G_IO_ERR)) return stream_lost();
   for (;;) {
     if (cap - len < 65536) { cap *= 2; buf = g_realloc(buf, cap); }
     ssize_t r = recv(fd, buf + len, cap - len, 0);
     if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
-    if (r <= 0) { fprintf(stderr, "stream closed\n"); exit(0); }
+    if (r <= 0) return stream_lost();
     len += (size_t) r;
   }
   uint8_t *au;
@@ -470,12 +526,13 @@ static gboolean send_probe(gpointer data) {
   return in_fd >= 0 ? G_SOURCE_CONTINUE : G_SOURCE_REMOVE;
 }
 
-static void connect_input(void) {
+static void connect_input(int quiet) {
   int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
   struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(STONE_INPUT_PORT) };
   inet_pton(AF_INET, host, &a.sin_addr);
   if (connect(fd, (struct sockaddr *) &a, sizeof(a))) {
-    fprintf(stderr, "stone-input on %s:%d: %s; view only\n", host, STONE_INPUT_PORT, strerror(errno));
+    if (!quiet)
+      fprintf(stderr, "stone-input on %s:%d: %s; view only for now\n", host, STONE_INPUT_PORT, strerror(errno));
     close(fd);
     return;
   }
@@ -505,7 +562,7 @@ static void *audio_thread(void *arg) {
                         .minreq = bps / 200, .fragsize = (uint32_t) -1 };
   pa_simple *pa = pa_simple_new(NULL, "stone-view", PA_STREAM_PLAYBACK, NULL,
                                 "external desktop", &ss, NULL, &ba, &err);
-  if (!pa) { fprintf(stderr, "sound: %s\n", pa_strerror(err)); close(fd); return NULL; }
+  if (!pa) { fprintf(stderr, "sound: %s\n", pa_strerror(err)); close(fd); audio_on = 0; return NULL; }
   uint8_t *buf = NULL; size_t cap = 0;
   for (;;) {
     struct stone_audio_chunk h;
@@ -536,23 +593,70 @@ static void *audio_thread(void *arg) {
   fprintf(stderr, "sound: stream closed\n");
   pa_simple_free(pa);
   close(fd);
+  audio_on = 0;
   return NULL;
 }
 
-static void connect_audio(void) {
+static void connect_audio(int quiet) {
   int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
   struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(STONE_AUDIO_PORT) };
   inet_pton(AF_INET, host, &a.sin_addr);
   if (connect(fd, (struct sockaddr *) &a, sizeof(a))) {
-    fprintf(stderr, "stone-audio on %s:%d: %s; no sound\n", host, STONE_AUDIO_PORT, strerror(errno));
+    if (!quiet)
+      fprintf(stderr, "stone-audio on %s:%d: %s; no sound for now\n", host, STONE_AUDIO_PORT, strerror(errno));
     close(fd);
     return;
   }
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  audio_on = 1;
   pthread_t th;
   pthread_create(&th, NULL, audio_thread, (void *) (intptr_t) fd);
   pthread_detach(th);
   printf("sound: stone-audio on %s:%d, %d ms output buffer\n", host, STONE_AUDIO_PORT, audio_target_ms);
+}
+
+/* The screen the window is on: its size in pixels and its rate. The scale is
+ * the one the compositor gives the window (fractional-scale), not the
+ * monitor's: GTK 4.22 works a monitor's scale out from its mode and logical
+ * widths, without the rotation, so a 4K monitor in portrait at scale 2 came
+ * out at 3.56 (3840 / 1080) and 3840x6827. Sent again only when it changes. */
+static GdkMonitor *screen_mon;
+static int screen_sent[3];
+static void report_screen(GdkSurface *surface, GdkMonitor *mon, int force) {
+  if (mon) screen_mon = mon;
+  mon = screen_mon;
+  if (!surface || !mon || in_fd < 0) return;
+  GdkRectangle g;
+  gdk_monitor_get_geometry(mon, &g);
+  double scale = gdk_surface_get_scale(surface);
+  int w = (int) (g.width * scale + 0.5), h = (int) (g.height * scale + 0.5);
+  int hz = (gdk_monitor_get_refresh_rate(mon) + 500) / 1000;
+  if (hz > 255) hz = 255;
+  if (!force && w == screen_sent[0] && h == screen_sent[1] && hz == screen_sent[2]) return;
+  screen_sent[0] = w; screen_sent[1] = h; screen_sent[2] = hz;
+  send_input(SI_SCREEN, hz, w, h);
+  printf("screen: %dx%d@%d\n", w, h, hz);
+}
+
+/* After (re)connecting the input link: always sent. The monitor the window
+ * last entered; GTK's monitor at the surface is only a guess on Wayland
+ * (no window positions), and it named another screen. */
+static void report_current_screen(void) {
+  GdkSurface *surface = main_win ? gtk_native_get_surface(GTK_NATIVE(main_win)) : NULL;
+  if (!surface) return;
+  report_screen(surface, screen_mon ? NULL :
+                gdk_display_get_monitor_at_surface(gdk_surface_get_display(surface), surface), 1);
+}
+
+static void on_enter_monitor(GdkSurface *surface, GdkMonitor *mon, gpointer data) {
+  (void) data;
+  report_screen(surface, mon, 0);
+}
+
+/* The compositor's scale for the window can come after enter-monitor */
+static void on_surface_scale(GObject *surface, GParamSpec *pspec, gpointer data) {
+  (void) pspec; (void) data;
+  report_screen(GDK_SURFACE(surface), NULL, 0);
 }
 
 static void on_realize(GtkWidget *w, gpointer data) {
@@ -560,6 +664,11 @@ static void on_realize(GtkWidget *w, gpointer data) {
   GdkFrameClock *clock = gtk_widget_get_frame_clock(w);
   if (measure && clock)
     g_signal_connect(clock, "after-paint", G_CALLBACK(on_after_paint), NULL);
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(w));
+  if (surface) {
+    g_signal_connect(surface, "enter-monitor", G_CALLBACK(on_enter_monitor), NULL);
+    g_signal_connect(surface, "notify::scale", G_CALLBACK(on_surface_scale), NULL);
+  }
 }
 
 int main(int argc, char **argv) {
@@ -588,13 +697,8 @@ int main(int argc, char **argv) {
   frame = av_frame_alloc();
   buf = g_malloc(cap);
 
-  sock_fd = socket(AF_INET, SOCK_STREAM, 0);
-  int one = 1;
-  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(5600) };
-  inet_pton(AF_INET, host, &a.sin_addr);
-  if (connect(sock_fd, (struct sockaddr *) &a, sizeof(a))) { perror("connect"); return 1; }
-  setsockopt(sock_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  fcntl(sock_fd, F_SETFL, fcntl(sock_fd, F_GETFL) | O_NONBLOCK);
+  sock_fd = connect_stream();
+  if (sock_fd < 0) { fprintf(stderr, "stone-cast on %s:5600: %s\n", host, strerror(errno)); return 1; }
 
   gtk_init();
   GdkCicpParams *cicp = gdk_cicp_params_new();
@@ -606,16 +710,17 @@ int main(int argc, char **argv) {
   bt709 = gdk_cicp_params_build_color_state(cicp, &err);
   if (!bt709) fprintf(stderr, "BT.709 colour state: %s\n", err->message);
 
-  GtkWidget *win = gtk_window_new();
+  GtkWidget *win = main_win = gtk_window_new();
   gtk_window_set_title(GTK_WINDOW(win), "stone-view");
   gtk_window_set_default_size(GTK_WINDOW(win), 1280, 720);
   picture = gtk_picture_new();
   gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
   gtk_window_set_child(GTK_WINDOW(win), picture);
   g_signal_connect(win, "realize", G_CALLBACK(on_realize), NULL);
-  if (input) connect_input();
-  if (audio) connect_audio();
-  if (in_fd >= 0) {
+  want_input = input; want_audio = audio;
+  if (input) connect_input(0);
+  if (audio) connect_audio(0);
+  if (input) {
     GtkEventController *legacy = gtk_event_controller_legacy_new();
     gtk_event_controller_set_propagation_phase(legacy, GTK_PHASE_CAPTURE);
     g_signal_connect(legacy, "event", G_CALLBACK(on_input_event), win);
@@ -629,6 +734,7 @@ int main(int argc, char **argv) {
   gtk_window_present(GTK_WINDOW(win));
 
   g_unix_fd_add(sock_fd, G_IO_IN | G_IO_HUP | G_IO_ERR, on_socket, NULL);
+  if (input || audio) g_timeout_add_seconds(2, keep_links, NULL);
   if (measure) g_timeout_add_seconds(5, print_stats, NULL);
 
   while (g_list_model_get_n_items(gtk_window_get_toplevels()) > 0)

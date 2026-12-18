@@ -2,12 +2,18 @@
 # stone-desktop: run a part of the external desktop (docs/desktop-convergence.md).
 # The systemd user units call it; the quick setting writes its settings file.
 #
-#   stone-desktop shell|cast|input|audio|sink-up|sink-down|stop-apps|show
+#   stone-desktop shell|cast|input|audio|sink-up|sink-down|stop-apps|power-hold|power-release|show
 #
-# Settings: ${XDG_CONFIG_HOME:-~/.config}/stone/desktop, KEY=VALUE lines:
+# Settings: ${XDG_CONFIG_HOME:-~/.config}/stone/desktop, KEY=VALUE lines
+# (stonedesktop.py reads them; the settings window and the quick setting
+# write them):
 #   mode=smooth      1360x768 at 120 Hz (the most the hardware encoder takes
 #                    at 120 frames a second; the default)
 #   mode=sharp       1920x1080 at 60 Hz
+#   mode=WxH@RATE    another size; the rate is capped at what the encoder
+#                    takes at that size (489,600 macroblocks a second)
+#   scale=S          the desktop's scale, e.g. 1.25 (default 1): the nearest
+#                    one mutter takes at the mode's size
 #   listen=ADDR      where stone-cast and stone-input listen (default
 #                    10.15.19.82, the phone's address on the USB link: whoever
 #                    reaches it can see the desktop and type into it)
@@ -16,28 +22,20 @@
 #                    its apps play to a null sink, stone-desktop, whose
 #                    monitor stone-audio streams; the phone's own sound stays
 #   audio=phone      the external desktop's sound plays on the phone
+#
+# The external desktop has a settings database of its own (dconf
+# stone_desktop, first copied from the phone's), so its text size, theme or
+# wallpaper don't change the phone's.
 L=/usr/lib/stone-desktop
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/stone/desktop"
-
-mode=smooth
-listen=10.15.19.82
-bitrate=40000000
-audio=pc
+S=/usr/share/stone-desktop
 SINK=stone-desktop
-if [ -r "$CONF" ]; then
-  while IFS='=' read -r k v; do
-    case "$k" in
-      mode) mode=$v ;;
-      listen) listen=$v ;;
-      bitrate) bitrate=$v ;;
-      audio) audio=$v ;;
-    esac
-  done < "$CONF"
-fi
-case "$mode" in
-  sharp) w=1920; h=1080; rate=60 ;;
-  *) mode=smooth; w=1360; h=768; rate=120 ;;
-esac
+
+w=1360 h=768 rate=120 scale=1 mode=smooth listen=10.15.19.82 bitrate=40000000 audio=pc
+vars=$(python3 -I "$L/stonedesktop.py" shell-vars) && eval "$vars"
+
+# mobile-power-saver's screen-off power saving, turned off while the external
+# desktop runs (power-hold); this file says it was on before
+POWER_MARK=${XDG_STATE_HOME:-$HOME/.local/state}/stone/screen-off-power-saving
 
 sink_module() {
   pactl list short modules | awk -v s="sink_name=$SINK" '$2 == "module-null-sink" && index($0, s) {print $1}'
@@ -51,6 +49,22 @@ case "$1" in
       rate=48000 channels=2 sink_properties=device.description=External-desktop > /dev/null ;;
   sink-down)
     for m in $(sink_module); do pactl unload-module "$m"; done ;;
+  power-hold)
+    # Before the nested shell. With the phone's screen off, mobile-power-saver
+    # dozes: it froze this service, stone-cast, stone-input, stone-audio and
+    # the external desktop's apps 30 s after the screen went off (the stream
+    # stopped, and the PC's connections waited unanswered), and capped the
+    # CPUs. Its screen-off-power-saving switch turns all of that off, and the
+    # root side puts the CPU and GPU governors back at once. Put back on by
+    # power-release, or by stone-desktop-power-restore.service at the next
+    # login if the phone went down meanwhile. A doze already running (the
+    # desktop started with the screen off) goes on until the screen is on.
+    [ "$(gsettings get org.adishatz.Mps screen-off-power-saving 2>/dev/null)" = true ] || exit 0
+    mkdir -p "${POWER_MARK%/*}" && : > "$POWER_MARK" &&
+      gsettings set org.adishatz.Mps screen-off-power-saving false ;;
+  power-release)
+    [ -e "$POWER_MARK" ] || exit 0
+    gsettings set org.adishatz.Mps screen-off-power-saving true && rm -f "$POWER_MARK" ;;
   stop-apps)
     # After the nested shell: the apps it started run in their own systemd
     # scopes, outside stone-desktop.service, and outlive it. Without their
@@ -73,6 +87,21 @@ case "$1" in
     kill -9 $left 2>/dev/null ;;
   shell)
     if [ "$audio" = pc ] && [ -n "$(sink_module)" ]; then export PULSE_SINK=$SINK; fi
+    # its own settings database, for the shell and its apps
+    db=${XDG_CONFIG_HOME:-$HOME/.config}/dconf
+    if [ ! -e "$db/stone_desktop" ] && [ -e "$db/user" ]; then
+      cp "$db/user" "$db/stone_desktop.new" && mv "$db/stone_desktop.new" "$db/stone_desktop"
+    fi
+    export DCONF_PROFILE=$S/dconf-profile
+    # its scale: mutter also reads monitors.xml from the XDG config dirs
+    x=$XDG_RUNTIME_DIR/stone-desktop/xdg
+    mkdir -p "$x"
+    if [ "$scale" = 1 ]; then
+      rm -f "$x/monitors.xml"
+    else
+      python3 -I "$L/stonedesktop.py" monitors-xml > "$x/monitors.xml"
+    fi
+    export XDG_CONFIG_DIRS="$x:${XDG_CONFIG_DIRS:-/etc/xdg}"
     NESTED_RES="${w}x${h}@${rate}" exec "$L/nested-run.sh" ;;
   audio)
     [ "$audio" = pc ] || exit 0
@@ -90,7 +119,7 @@ case "$1" in
     done
     exec "$L/stone-input" -l "$listen" ;;
   show)
-    echo "mode=$mode ${w}x${h}@${rate} listen=$listen bitrate=$bitrate audio=$audio" ;;
+    echo "mode=$mode ${w}x${h}@${rate} scale=$scale listen=$listen bitrate=$bitrate audio=$audio" ;;
   *)
     echo "usage: $0 shell|cast|input|audio|sink-up|sink-down|stop-apps|show" >&2; exit 2 ;;
 esac

@@ -9,8 +9,10 @@ Standards-Version: 4.6.2
 Package: stone-desktop
 Architecture: arm64
 Depends: ${shlibs:Depends}, ${misc:Depends}, gnome-shell (>= 48.4-1+stone1),
- libmutter-16-0 (>= 48.4-2+stone5), libglib2.0-bin, pulseaudio-utils
-Recommends: gnome-shell-extension-appindicator, gnome-shell-extension-dashtodock
+ libmutter-16-0 (>= 48.4-2+stone6), libglib2.0-bin, pulseaudio-utils, python3,
+ python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5)
+Recommends: gnome-shell-extension-appindicator, gnome-shell-extension-dashtodock,
+ gir1.2-dbusmenu-glib-0.4
 Suggests: chromium, mesa-vulkan-turnip-kgsl, gnome-shell-extension-manager
 Description: external desktop for stone: GNOME Shell beside Phosh, streamed to a PC
  The phone side of stone's desktop convergence over USB (route C of
@@ -27,6 +29,10 @@ Description: external desktop for stone: GNOME Shell beside Phosh, streamed to a
   - Chromium on the external desktop drawing on the GPU (X11, ANGLE on
     Vulkan through Turnip), when the chromium package is installed;
   - the system tray and a dock on the external desktop by default
-    (AppIndicator and Dash to Dock extensions).
+    (AppIndicator and Dash to Dock extensions);
+  - External Desktop, a settings window: resolution and rate (sizes that
+    fit the PC's screen, within the hardware encoder's limit), scale, text
+    size, style, sound and bitrate. The external desktop keeps a settings
+    database of its own, so its text size or theme don't change the phone's.
  Start and stop it with phosh-stone-desktop-quick-setting, or
  systemctl --user start stone-desktop.service.

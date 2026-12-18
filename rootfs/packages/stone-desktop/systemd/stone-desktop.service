@@ -8,8 +8,12 @@ Wants=stone-cast.service stone-input.service stone-audio.service
 Type=simple
 # the null sink the external desktop's apps play to (audio=pc)
 ExecStartPre=/usr/lib/stone-desktop/stone-desktop sink-up
+# no screen-off power saving meanwhile: it froze the desktop with the phone's
+# screen off (mobile-power-saver; put back after)
+ExecStartPre=-/usr/lib/stone-desktop/stone-desktop power-hold
 ExecStart=/usr/lib/stone-desktop/stone-desktop shell
 # its apps outlive it in their own scopes; end them, then the sink
 ExecStopPost=/usr/lib/stone-desktop/stone-desktop stop-apps
 ExecStopPost=/usr/lib/stone-desktop/stone-desktop sink-down
+ExecStopPost=-/usr/lib/stone-desktop/stone-desktop power-release
 Restart=no

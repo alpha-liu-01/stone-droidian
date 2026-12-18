@@ -1,0 +1,23 @@
+#!/bin/sh
+# chromium-stone: Chromium with the droidmedia video decoder, for stone's
+# external desktop (rootfs/packages/chromium-stone/README.md).
+#
+# Drawing as stone-desktop-chromium does (docs/desktop-convergence.md,
+# "Polishing 1"): on the nested desktop's Xwayland, with ANGLE on Vulkan
+# (Turnip). Its own profile, ~/.config/chromium-stone, and its own window
+# class, so it runs beside Debian's Chromium.
+#
+# --no-sandbox: the decoder runs in the renderer, which has to load libhybris
+# and talk to Android's media service over binder; the sandboxed renderer can
+# do neither. STONE_CHROMIUM_SANDBOX=1 keeps the sandbox, and video is then
+# decoded in software. Chromium shows a bar about --no-sandbox; it stays, as
+# a reminder.
+D=/usr/lib/chromium-stone
+P="${XDG_CONFIG_HOME:-$HOME/.config}/chromium-stone"
+set -- --user-data-dir="$P" --class=chromium-stone --ozone-platform=x11 --use-angle=vulkan \
+  --enable-features=Vulkan,DefaultANGLEVulkan,VulkanFromANGLE "$@"
+if [ "${STONE_CHROMIUM_SANDBOX:-0}" != 1 ]; then
+  set -- --no-sandbox "$@"
+fi
+export CHROME_DESKTOP=chromium-stone.desktop CHROME_WRAPPER=/usr/bin/chromium-stone
+exec "$D/chrome" "$@"

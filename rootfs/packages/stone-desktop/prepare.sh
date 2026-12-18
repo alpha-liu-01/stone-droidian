@@ -11,7 +11,8 @@ D=$OUT/stone-desktop-$V
 if [ -e "$D" ]; then echo "$D exists"; exit 1; fi
 mkdir -p "$D"
 cp -r "$HERE/debian" "$HERE/systemd" "$HERE/Makefile" "$HERE/stone-desktop" "$HERE/README" \
-   "$HERE/30_stone-desktop.gschema.override" "$D/"
+   "$HERE/30_stone-desktop.gschema.override" "$HERE/stonedesktop.py" "$HERE/stone-desktop-settings" \
+   "$HERE/stone-desktop-settings.desktop" "$HERE/dconf-profile" "$D/"
 cp "$T/stone-cast.c" "$T/stone-input.c" "$T/stone-input.h" "$T/stone-audio.c" "$T/stone-audio.h" \
    "$T/nested-run.sh" "$D/"
 cp -r "$T/protocols" "$T/desktop" "$D/"

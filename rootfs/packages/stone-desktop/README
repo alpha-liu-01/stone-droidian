@@ -15,11 +15,39 @@ On the phone
   TCP 5602) and stone-audio.service (the sound, TCP 5604); stopping it stops
   them.
 
-  Settings: ~/.config/stone/desktop, KEY=VALUE lines (the quick setting
-  writes mode=):
-    mode=smooth    1360x768 at 120 Hz (default; the most the hardware encoder
-                   takes at 120 frames a second)
+  While it runs, the phone's screen can go off: mobile-power-saver's
+  screen-off power saving (which froze the desktop and its apps, and capped
+  the CPUs) is turned off when it starts and back on when it stops
+  (gsettings org.adishatz.Mps screen-off-power-saving). If the phone went
+  down meanwhile, stone-desktop-power-restore.service turns it back on at the
+  next login. Start the desktop with the screen on: a doze that has already
+  begun goes on until the screen is on again.
+
+  Settings: the "External Desktop" app (stone-desktop-settings), on the
+  phone or on the external desktop itself:
+    - Resolution and rate: Smooth (1360x768 at 120 Hz, the default), Sharp
+      (1920x1080 at 60 Hz), sizes that fit the PC's screen (stone-view
+      reports it), or any size; the rate is capped at what the phone's
+      encoder takes at that size (489,600 macroblocks a second).
+    - Scale: the values mutter takes at that size (125 %, 150 %...).
+    - Text size and style: live, on the external desktop only.
+    - Sound on the PC or on the phone; the stream's bitrate.
+  Changing the screen or the sound restarts the external desktop (its
+  windows close); the bitrate restarts only the stream. stone-view on the PC
+  reconnects by itself.
+
+  The external desktop has a settings database of its own (dconf
+  stone_desktop, ~/.config/dconf/stone_desktop, first copied from the
+  phone's), so its text size, theme, wallpaper or extensions don't change
+  the phone's. GNOME Settings opened on the external desktop changes it;
+  its Displays panel shows the phone's screen, not the external one.
+
+  The settings file: ~/.config/stone/desktop, KEY=VALUE lines (the app
+  writes them; the quick setting writes mode=):
+    mode=smooth    1360x768 at 120 Hz (default)
     mode=sharp     1920x1080 at 60 Hz
+    mode=WxH@RATE  another size (the rate is capped as above)
+    scale=S        e.g. 1.25: the nearest scale mutter takes at that size
     listen=ADDR    where the stream and the input listen (default 10.15.19.82,
                    the phone on the USB link; anyone who reaches it can watch
                    the desktop and type into it)
@@ -29,8 +57,8 @@ On the phone
                    while the external desktop runs; the phone's own sound
                    (calls, apps on the phone) stays on the phone
     audio=phone    the external desktop's sound plays on the phone
-  A change applies the next time the external desktop starts (the quick
-  setting restarts it).
+  A change applies the next time the external desktop starts. The quick
+  setting shows a size other than Sharp as Smooth.
 
 On the PC
   stone-view from stone-droidian's tools/convergence (GTK 4, libavcodec):

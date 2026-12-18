@@ -63,9 +63,9 @@ gnome-software-plugin-android 1.0.0~git20261206.492f593+stone1 612888b4f0694db5e
 # external desktop: GNOME Shell beside Phosh streamed to a PC, FuriLabs' mutter and gnome-shell ported to 48 with stone's patches, stone-cast/stone-input as user services and their quick setting (rootfs/patches/mutter, gnome-shell; rootfs/packages/stone-desktop, phosh-stone-desktop-quick-setting; docs/desktop-convergence.md)
 gnome-shell 48.4-1+stone4 1cf5b43a8ad80ac39c61ff2c1b1b3ac922f32805b8034ea5e712f6564326c5ba gnome-shell_48.4-1+stone4_arm64.deb
 gnome-shell-common 48.4-1+stone4 95ceb314d77ebd1d7961ac0d4e997568f35fbb82c1cac2704c7b140974d66918 gnome-shell-common_48.4-1+stone4_all.deb
-libmutter-16-0 48.4-2+stone5 f000aab590faf67b9b1ab1cf52bfcb1dc990a1e9f074ab8059ef30e21be99aaa libmutter-16-0_48.4-2+stone5_arm64.deb
-mutter-common 48.4-2+stone5 9402525d17d15a4668b5bd86d88d59ba5cd7a7784140405e2bfc3bd367da4a47 mutter-common_48.4-2+stone5_all.deb
-mutter-common-bin 48.4-2+stone5 6fbe621b57fd31fbf6a5a09c816c95bb4ef8f56d564357f03fc286d8d784c45a mutter-common-bin_48.4-2+stone5_arm64.deb
-gir1.2-mutter-16 48.4-2+stone5 8991ff3664f9ed1bcdaddba21e2fb80d3333824e60cf819c53fe849184704e39 gir1.2-mutter-16_48.4-2+stone5_arm64.deb
-stone-desktop 5 30187bf396adb7e5ead6cd959d2e331ce899673333d2025a694dfca20582a96f stone-desktop_5_arm64.deb
+libmutter-16-0 48.4-2+stone6 5f55599daac6f8148756493153c4ee2ba1f3fb5920408886f9d7332c7bad8e9c libmutter-16-0_48.4-2+stone6_arm64.deb
+mutter-common 48.4-2+stone6 fdd6a9849f0a623062f36bb5078319a0f4059305fa24f01c585abb2fa4ce292c mutter-common_48.4-2+stone6_all.deb
+mutter-common-bin 48.4-2+stone6 d084fda1630be49fd5e7c7fd1e80fa0d273f45c853ac6a858bacb2ca5d33a6ef mutter-common-bin_48.4-2+stone6_arm64.deb
+gir1.2-mutter-16 48.4-2+stone6 702f398ba279cebd5ec0ceb7c8074a97134056c87c84557cec6989931f2f0f69 gir1.2-mutter-16_48.4-2+stone6_arm64.deb
+stone-desktop 7 85002c16392733d7615dec9d778cc9bb998b5018e9db9e6af54b7f0340eb0375 stone-desktop_7_arm64.deb
 phosh-stone-desktop-quick-setting 2 6d2f5e69a81d6205d6f1a45dfbddd78d0636ef066cc4623eceac5d6c79427b64 phosh-stone-desktop-quick-setting_2_arm64.deb

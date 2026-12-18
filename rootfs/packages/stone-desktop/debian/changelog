@@ -1,3 +1,38 @@
+stone-desktop (7) unstable; urgency=medium
+
+  * No screen-off power saving while the external desktop runs: with the
+    phone's screen off, mobile-power-saver froze the desktop, its stream,
+    input and sound services and its apps 30 s later. stone-desktop.service
+    turns org.adishatz.Mps screen-off-power-saving off when it starts
+    (power-hold) and back on when it stops (power-release);
+    stone-desktop-power-restore.service puts it back at the next login if
+    the phone went down meanwhile.
+  * The settings window's resolution list shows whole labels (libadwaita's
+    cut them at 20 characters), and the row the chosen one as its subtitle.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 11:25:00 -0500
+
+stone-desktop (6) unstable; urgency=medium
+
+  * External Desktop, a settings window (stone-desktop-settings, on the phone
+    and on the external desktop): the resolution and rate (presets, sizes
+    that fit the PC's screen as stone-view reports it, or any size, the rate
+    capped at what the encoder takes), the scale (the values mutter takes at
+    that size), text size and style (live), sound on the PC or the phone,
+    and the bitrate (restarts only the stream).
+  * mode=WxH@RATE and scale= in the settings file (stonedesktop.py); the
+    scale goes to the nested monitor through a monitors.xml in a runtime
+    XDG config dir. Needs mutter 48.4-2+stone6 (the stream's damage in the
+    view's pixels).
+  * The external desktop's own settings database (dconf stone_desktop,
+    first copied from the phone's), so its text size, theme or wallpaper
+    don't change the phone's.
+  * stone-input keeps the receiver's screen size (SI_SCREEN, from stone-view)
+    in ~/.cache/stone/receiver.
+  * Recommend gir1.2-dbusmenu-glib-0.4 (Dash to Dock's quicklists).
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 02:05:00 -0500
+
 stone-desktop (5) unstable; urgency=medium
 
   * The external desktop's default extensions: the system tray (AppIndicator)

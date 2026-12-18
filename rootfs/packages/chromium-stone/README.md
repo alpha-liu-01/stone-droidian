@@ -12,6 +12,28 @@ droidmedia and libhybris.
   `libdroidmedia` (static shim and headers) in `third_party/droidmedia`.
 - `args.gn`: the GN arguments (arm64, Chromium's own sysroot and clang).
 - `build.sh`: applies the decoder, `gn gen`, `autoninja`.
+- `package.sh OUT_DIR`: the `chromium-stone` .deb from the finished build, put
+  together with `dpkg-deb` on the build host (no source package: it's a cross
+  build). Version from `changelog`; `control` has the dependencies, written by
+  hand from `chrome`'s `NEEDED` list plus what it loads at run time
+  (`libhybris-common1`, `libpulse0`, `libgtk-3-0t64`). The layout follows
+  Chromium's own installer, in `/usr/lib/chromium-stone`, without
+  `chrome-sandbox`.
+- `chromium-stone`: the launcher, `/usr/bin/chromium-stone`. The external
+  desktop's flags (X11, ANGLE on Vulkan, as `stone-desktop-chromium`), its own
+  profile (`~/.config/chromium-stone`) and window class, and `--no-sandbox`:
+  the decoder runs in the renderer, which has to load libhybris and reach
+  Android's media service over binder. `STONE_CHROMIUM_SANDBOX=1` keeps the
+  sandbox, and video is then decoded in software.
+- `chromium-stone.desktop`: "Chromium (hardware video)", beside Debian's
+  Chromium.
+
+Build and package (about 75 minutes on 28 cores):
+
+```
+./build.sh              # chrome, with chrome_crashpad_handler
+./package.sh $STONE_BUILD/chromium/pkg
+```
 
 The source: depot_tools, and a `.gclient` for the tag with arm64 hooks (the
 sysroot), in `$STONE_BUILD/chromium`:
