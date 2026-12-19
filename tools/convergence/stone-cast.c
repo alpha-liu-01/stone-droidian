@@ -17,6 +17,14 @@
  *               restarts, doesn't count; $XDG_RUNTIME_DIR/stone-cast-receiver
  *               is touched each second while one is connected, so it holds
  *               across restarts), and "COMMAND left" when it goes
+ *   The receiver's refresh rate (stone-input keeps what it reports in
+ *   ${XDG_CACHE_HOME:-~/.cache}/stone/receiver, WIDTHxHEIGHT@RATE; read again
+ *   when it changes): when it is lower than FPS, at most that many frames a
+ *   second are encoded. A frame that comes too soon after the last waits
+ *   for its turn, and then the newest picture is encoded, so the last
+ *   change of a burst still goes out. A 60 Hz board showed only half of a
+ *   120 Hz desktop's frames, but had to decode them all (each frame needs
+ *   the one before); this halves its decoder's work and the encoder's.
  *   A receiver that vanishes without closing (its cable pulled, the
  *   computer asleep) is noticed by TCP keepalives within about 15 s. While
  *   there is none, frames aren't encoded; one that connects gets the last
@@ -177,6 +185,28 @@ static void run_hook(const char *what) {
     execl("/bin/sh", "sh", "-c", cmd, (char *) NULL);
     _exit(127);
   }
+}
+
+/* ---- the receiver's refresh rate: at most that many frames a second ---- */
+static int stream_fps;
+static int cap_hz;
+static int64_t min_interval_us, last_encode_us;
+static char receiver_file[512];
+static time_t receiver_mtime;
+
+static void check_receiver_rate(void) {
+  struct stat st;
+  if (!receiver_file[0] || stat(receiver_file, &st) || st.st_mtime == receiver_mtime) return;
+  receiver_mtime = st.st_mtime;
+  FILE *f = fopen(receiver_file, "r");
+  int w = 0, h = 0, hz = 0;
+  if (f) { if (fscanf(f, "%dx%d@%d", &w, &h, &hz) != 3) hz = 0; fclose(f); }
+  int cap = (hz > 0 && hz < stream_fps) ? hz : 0;
+  if (cap == cap_hz) return;
+  cap_hz = cap;
+  min_interval_us = cap ? 1000000 / cap : 0;
+  if (cap) fprintf(stderr, "receiver at %d Hz: at most %d frames a second\n", hz, cap);
+  else fprintf(stderr, "receiver at %d Hz: frames at the desktop's rate (%d)\n", hz, stream_fps);
 }
 
 static void touch_presence(void) {
@@ -433,6 +463,7 @@ static void check_receiver(void) {
 static gboolean print_stats(gpointer data) {
   (void) data;
   check_receiver();
+  check_receiver_rate();
   pthread_mutex_lock(&stat_lock);
   fprintf(stderr, "new frames %d, encoded %d, dropped %d: encode avg %.1f max %.1f ms; convert avg %.1f ms; %.1f Mbit/s; sync frames %d; client %s\n",
           new_frames, enc_n, dropped, enc_n ? enc_sum / 1000.0 / enc_n : 0, enc_max / 1000.0,
@@ -571,6 +602,18 @@ static void setup_native(GDBusConnection *bus, const char *stream, int *w, int *
   }
 }
 
+/* The newest frame, its turn come */
+static guint pending_timer;
+static gboolean encode_pending(gpointer data) {
+  (void) data;
+  pending_timer = 0;
+  if (client_fd >= 0 && last_slot >= 0) {
+    last_encode_us = now_us();
+    encode_slot(last_slot, 1);
+  }
+  return G_SOURCE_REMOVE;
+}
+
 static void on_frame_ready(GDBusConnection *c, const char *sender, const char *path, const char *iface,
                            const char *name, GVariant *params, gpointer data) {
   (void) c; (void) sender; (void) path; (void) iface; (void) data;
@@ -583,6 +626,17 @@ static void on_frame_ready(GDBusConnection *c, const char *sender, const char *p
   last_slot = (int) slot;
   /* no receiver: nothing to encode for (one that connects gets this frame) */
   if (client_fd < 0) { new_frames++; return; }
+  /* faster than the receiver shows: wait for this frame's turn */
+  int64_t t = now_us();
+  if (min_interval_us && t - last_encode_us < min_interval_us) {
+    if (!pending_timer) {
+      guint ms = (guint) ((min_interval_us - (t - last_encode_us) + 999) / 1000);
+      pending_timer = g_timeout_add(ms ? ms : 1, encode_pending, NULL);
+    }
+    new_frames++;
+    return;
+  }
+  last_encode_us = t;
   encode_slot((int) slot, 1);
 }
 
@@ -623,6 +677,11 @@ static gboolean memfd_tick(gpointer data) {
   int64_t drawn = (measure && fresh) ? read_barcode(src, (int) hdr->stride) : -1;
   if (fresh) { note_capture(drawn); new_frames++; }
   if (client_fd < 0) return G_SOURCE_CONTINUE;
+  if (min_interval_us && !resend && now_us() - last_encode_us < min_interval_us) {
+    last_seq = seq - 1;   /* still new at the next tick */
+    return G_SOURCE_CONTINUE;
+  }
+  last_encode_us = now_us();
   encode_frame(src, (int) hdr->stride, 0, drawn);
   return G_SOURCE_CONTINUE;
 }
@@ -652,6 +711,9 @@ int main(int argc, char **argv) {
   signal(SIGCHLD, SIG_IGN);   /* -x's commands: not waited for */
   const char *rt = getenv("XDG_RUNTIME_DIR");
   if (rt) snprintf(presence, sizeof(presence), "%s/stone-cast-receiver", rt);
+  const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+  if (cache && *cache) snprintf(receiver_file, sizeof(receiver_file), "%s/stone/receiver", cache);
+  else if (home) snprintf(receiver_file, sizeof(receiver_file), "%s/.cache/stone/receiver", home);
   gone_since = now_us();
 
   GError *err = NULL;
@@ -690,6 +752,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "memfd stream: %dx%d stride %u format %u\n", width, height, hdr->stride, hdr->format);
   }
 
+  stream_fps = fps;
+  check_receiver_rate();
   setup_encoder(width, height, fps, bitrate, high);
   setup_server(listen_addr, port);
 

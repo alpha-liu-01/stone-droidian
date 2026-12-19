@@ -1,3 +1,16 @@
+stone-desktop (15) unstable; urgency=medium
+
+  * stone-cast encodes at most as many frames a second as the receiver's
+    screen shows, from the rate the receiver reports (stone-input keeps it
+    in ~/.cache/stone/receiver; read again when it changes). A frame that
+    comes too soon waits for its turn and the newest picture goes then, so
+    a burst's last change isn't lost. A 60 Hz board decoded every frame of
+    a 120 Hz desktop to show half of them: on an RK3399 tablet its decoder
+    went from 7.3 % to 4.6 % of a core, the delay to the screen from 6 to
+    2-3 ms, and the phone's encoder from about 110 frames a second to 60.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 23:45:00 -0500
+
 stone-desktop (14) unstable; urgency=medium
 
   * The phone's screen goes off by itself while the desktop runs

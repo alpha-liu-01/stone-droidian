@@ -51,6 +51,11 @@ On the phone
   next login. Start the desktop with the screen on: a doze that has already
   begun goes on until the screen is on again.
 
+  The stream follows the receiver's screen: when it reports a lower refresh
+  rate than the desktop's (a 60 Hz monitor or board, a 120 Hz desktop),
+  stone-cast encodes at most that many frames a second, the newest each
+  time.
+
   With phone_screen=off (the default), the phone's idle timeout is also 60 s
   while the desktop runs, unless it is shorter: a phone woken meanwhile goes
   off again by itself. Its own timeout comes back when the desktop stops.

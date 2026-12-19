@@ -1,0 +1,34 @@
+# The receivers (docs/desktop-convergence.md, route C):
+#   stone-view  a PC: GTK 4, libavcodec, PulseAudio
+#   stone-dock  a single-board computer: GStreamer (hardware decoders, kmssink),
+#               libinput, ALSA (AUDIO=pulse for PulseAudio)
+# Both share stone-link.c (the link to the phone).
+#   make -f Makefile.receiver [stone-view] [stone-dock] [AUDIO=alsa|pulse]
+CC ?= cc
+CFLAGS ?= -O2
+CFLAGS += -Wall
+AUDIO ?= alsa
+LINK = stone-link.c stone-link.h stone-link-audio.h stone-input.h stone-audio.h
+
+ifeq ($(AUDIO),pulse)
+DOCK_AUDIO = stone-link-audio-pulse.c
+DOCK_AUDIO_PKG = libpulse-simple
+else
+DOCK_AUDIO = stone-link-audio-alsa.c
+DOCK_AUDIO_PKG = alsa
+endif
+
+all: stone-view stone-dock
+
+stone-view: stone-view.c stone-link-audio-pulse.c $(LINK)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ stone-view.c stone-link.c stone-link-audio-pulse.c $(LDFLAGS) \
+	  $$(pkg-config --cflags --libs gtk4 libavcodec libavutil libpulse-simple) -lpthread
+
+stone-dock: stone-dock.c $(DOCK_AUDIO) $(LINK)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ stone-dock.c stone-link.c $(DOCK_AUDIO) $(LDFLAGS) \
+	  $$(pkg-config --cflags --libs gstreamer-1.0 gstreamer-app-1.0 libinput libudev $(DOCK_AUDIO_PKG)) -lpthread
+
+clean:
+	rm -f stone-view stone-dock
+
+.PHONY: all clean

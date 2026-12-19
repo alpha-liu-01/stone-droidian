@@ -7,10 +7,11 @@
 #     stoneusb0 and connects automatically, so stone-view can reach the phone
 #     (and knock) as soon as it is plugged in.
 # Run as yourself; it asks for sudo for the .link file. Then plug the phone in
-# again (an interface that is up isn't renamed).
+# again (an interface that is up isn't renamed). Works on any systemd-udev
+# system (a PC, or a board or tablet as the receiver, e.g. postmarketOS).
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
-sudo install -m 644 "$HERE/10-stone-usbnet.link" /etc/systemd/network/10-stone-usbnet.link
+sudo install -D -m 644 "$HERE/10-stone-usbnet.link" /etc/systemd/network/10-stone-usbnet.link
 sudo udevadm control --reload
 if nmcli -t -f NAME connection show | grep -qx stone-usb; then
     nmcli connection modify stone-usb connection.interface-name stoneusb0 \
