@@ -7,10 +7,10 @@
 #
 # The gadget's MAC is random on every boot (kernel #21 refuses host_addr), so
 # the computer's interface is found by the gadget's USB strings
-# (stone-droidian / usbnet), and NetworkManager profile stone-usb
-# (10.15.19.100/24, no MAC) is brought up on it. With tools/host-usbnet
-# installed, the interface is named stoneusb0 by its USB strings and stone-usb
-# connects by itself when the phone is plugged in.
+# (stone-droidian / usbnet), and a NetworkManager profile (10.15.19.100/24)
+# is brought up on it: PocketDesk's pocketdesk-usb (pocketdesk-usb-host, which
+# also names the interface pocketdesk0 and connects by itself when the phone is
+# plugged in), else an older stone-usb.
 W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
 
 IF=
@@ -25,7 +25,9 @@ if [ -z "$IF" ]; then
     exit 1
 fi
 if ! ip -4 -o addr show dev "$IF" | grep -q ' 10\.15\.19\.100/'; then
-    nmcli -w 15 connection up stone-usb ifname "$IF" >/dev/null || exit 1
+    profile=stone-usb
+    nmcli -t -f NAME connection show | grep -qx pocketdesk-usb && profile=pocketdesk-usb
+    nmcli -w 15 connection up "$profile" ifname "$IF" >/dev/null || exit 1
 fi
 
 exec ssh -o UserKnownHostsFile="$W/secrets/known_hosts" -o StrictHostKeyChecking=yes \

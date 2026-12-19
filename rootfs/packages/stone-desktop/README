@@ -15,11 +15,11 @@ On the phone
   TCP 5602) and stone-audio.service (the sound, TCP 5604); stopping it stops
   them.
 
-  Started by the PC: stone-view knocks on TCP 5601 when it opens, and again
+  Started by the PC: pocketdesk-view knocks on TCP 5601 when it opens, and again
   when the phone comes back after being unreachable (plugged in again);
   stone-desktop-door.socket (on the USB address) then starts the desktop
   unless it runs. A desktop stopped on the phone isn't started again by
-  itself: a click in stone-view's window starts it. With no receiver for
+  itself: a click in pocketdesk-view's window starts it. With no receiver for
   15 minutes (a receiver whose cable was pulled is noticed within about
   15 s), the desktop stops, and its windows close. When a receiver connects
   after none for a minute, the phone's screen goes off and locks as the
@@ -29,19 +29,19 @@ On the phone
   give the door the same one (systemctl --user edit
   stone-desktop-door.socket).
 
-  With the PC's stone-view (protocol version 1, a hello on each connection):
+  With the PC's pocketdesk-view (protocol version 1, a hello on each connection):
     - the clipboard both ways, text and images: copied on the PC, it reaches
-      the desktop when stone-view's window gets the focus; copied on the
+      the desktop when pocketdesk-view's window gets the focus; copied on the
       desktop, it reaches the PC at once. The stone desktop extension
       (stone-desktop@stone-droidian, kept on in the desktop's own database)
       gives stone-input the desktop's clipboard over its own D-Bus session.
     - the keyboard's volume, mute, media and mic mute keys act on the
       external desktop (the extension: its sound, with GNOME's on-screen
       level; its media players; its microphone). Whether they reach
-      stone-view depends on the PC's desktop, which may keep them.
+      pocketdesk-view depends on the PC's desktop, which may keep them.
     - the PC's microphone, as the desktop's "PC microphone" source
-      (stone-desktop-mic, the default for its apps): stone-view records only
-      while an app on the desktop records. stone-view -M: never.
+      (stone-desktop-mic, the default for its apps): pocketdesk-view records only
+      while an app on the desktop records. pocketdesk-view -M: never.
 
   While it runs, the phone's screen can go off: mobile-power-saver's
   screen-off power saving (which froze the desktop and its apps, and capped
@@ -65,7 +65,7 @@ On the phone
     - Resolution and rate: Smooth (1360x768 at 120 Hz, the default), Video
       (1360x768 at 60 Hz: half of the video hardware, the other half left for
       chromium-stone's hardware decoder, up to 1080p30 or 720p60), Sharp
-      (1920x1080 at 60 Hz), sizes that fit the PC's screen (stone-view
+      (1920x1080 at 60 Hz), sizes that fit the PC's screen (pocketdesk-view
       reports it), or any size; the rate is capped at what the phone's
       encoder takes at that size (489,600 macroblocks a second).
     - Scale: the values mutter takes at that size (125 %, 150 %...).
@@ -75,7 +75,7 @@ On the phone
       (the default), 30 or 60 minutes or never, and the phone's screen
       going off when it connects.
   Changing the screen or the sound restarts the external desktop (its
-  windows close); the bitrate restarts only the stream. stone-view on the PC
+  windows close); the bitrate restarts only the stream. pocketdesk-view on the PC
   reconnects by itself.
 
   The external desktop has a settings database of its own (dconf
@@ -124,13 +124,12 @@ On the phone
   A change applies the next time the external desktop starts. The quick
   setting shows a size other than Sharp as Smooth.
 
-On the PC
-  stone-view from stone-droidian's tools/convergence (GTK 4, libavcodec):
-    gcc -O2 -o stone-view stone-view.c \
-        $(pkg-config --cflags --libs gtk4 libavcodec libavutil libpulse-simple) -lpthread
-    ./stone-view            (-f fullscreen; Ctrl+Alt+F toggles it,
-                             Ctrl+Alt+Q quits; -A no sound)
-  The phone's USB network must be up on the PC (the phone is 10.15.19.82).
+On the PC (or a board as a dock)
+  PocketDesk, the receivers (github.com/alpha-liu-01/pocketdesk; it was
+  stone-view and stone-dock here): pocketdesk-view shows the desktop in a
+  window, pocketdesk-dock on a screen of its own, and pocketdesk-usb-host
+  brings up the phone's USB network (the phone is 10.15.19.82, the receiver
+  10.15.19.100). Its README and user guide say how to install and use them.
 
 Chromium
   With the chromium package installed, Chromium on the external desktop

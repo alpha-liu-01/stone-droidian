@@ -29,7 +29,7 @@
 #                    fcitx5 itself started on the desktop (stone-desktop-im)
 #   im=none          none (GNOME passes Wayland input methods to IBus only,
 #                    which Droidian doesn't run)
-#   autostart=yes    start the desktop when a receiver asks: stone-view
+#   autostart=yes    start the desktop when a receiver asks: pocketdesk-view
 #                    knocks on TCP 5601 (stone-desktop-door.socket, on the
 #                    USB address; with another listen=, give it the same
 #                    address: systemctl --user edit stone-desktop-door.socket)

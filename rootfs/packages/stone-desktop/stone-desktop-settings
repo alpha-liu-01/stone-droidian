@@ -4,7 +4,7 @@
 desktop itself.
 
 - Screen: the resolution and rate (presets, sizes that fit the receiver's
-  screen as stone-view reports it, or any size the encoder takes) and the
+  screen as pocketdesk-view reports it, or any size the encoder takes) and the
   scale. These apply when the desktop starts, so changing them restarts it.
 - Text size and style: in the external desktop's own settings database
   (dconf stone_desktop), live, without touching the phone's.
@@ -270,7 +270,7 @@ class Window(Adw.ApplicationWindow):
                 if m and m not in [x[0] for x in modes]:
                     modes.append((m, 'Fits the PC'))
         else:
-            self.receiver_row.set_subtitle('Not reported yet: it is, once stone-view connects')
+            self.receiver_row.set_subtitle('Not reported yet: it is, once pocketdesk-view connects')
         if cur not in [x[0] for x in modes]:
             modes.append((cur, 'Current'))
         modes.append((None, 'Custom'))

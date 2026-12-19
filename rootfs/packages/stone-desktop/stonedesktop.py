@@ -6,7 +6,7 @@ Shared by the stone-desktop helper and the settings window:
   - the modes the phone's hardware H.264 encoder takes;
   - the monitor scales mutter takes for a mode (meta-monitor.c, ported with
     its 32-bit float arithmetic, so the values match);
-  - the receiver's screen, as stone-view reports it through stone-input.
+  - the receiver's screen, as pocketdesk-view reports it through stone-input.
 
   stonedesktop.py shell-vars     the settings as shell variables, for eval
   stonedesktop.py monitors-xml   the nested monitor's monitors.xml (its scale)
@@ -29,7 +29,7 @@ DEFAULTS = {
     'audio': 'pc',
     'scale': '1',
     'im': 'auto',
-    # start when a receiver asks (stone-view knocks on TCP 5601)
+    # start when a receiver asks (pocketdesk-view knocks on TCP 5601)
     'autostart': 'yes',
     # stop after this many minutes without a receiver (0: never)
     'autostop': '15',

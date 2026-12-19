@@ -21,11 +21,11 @@ Description: external desktop for stone: GNOME Shell beside Phosh, streamed to a
   - stone-desktop.service: GNOME Shell nested beside Phosh, offscreen
     (FuriLabs' mutter and gnome-shell, ported to 48 with stone's patches);
   - stone-cast.service: its frames, H.264 from the hardware encoder, over TCP
-    to stone-view on the PC;
-  - stone-input.service: keyboard and mouse from stone-view, through the
+    to pocketdesk-view on the PC;
+  - stone-input.service: keyboard and mouse from pocketdesk-view, through the
     nested desktop's virtual keyboard and pointer;
   - stone-audio.service: the external desktop's sound (its apps play to a
-    null sink) to stone-view, uncompressed;
+    null sink) to pocketdesk-view, uncompressed;
   - Firefox on the external desktop without Droidian's mobile configuration;
   - Chromium on the external desktop drawing on the GPU (X11, ANGLE on
     Vulkan through Turnip), when the chromium package is installed;

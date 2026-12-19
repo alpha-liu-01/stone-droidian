@@ -11,7 +11,7 @@ receiver can drop frames caught between two values. Black is 1.
 latency-measure.py reads it.
 
 A third row, in the same format one row-gap lower, counts the key presses the
-window has received (modulo 2^24). stone-view -m -K sends a key now and then
+window has received (modulo 2^24). pocketdesk-view -m -K sends a key now and then
 and reads the count back from the stream: input -> screen on the PC's clock.
 """
 import time

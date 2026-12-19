@@ -1,6 +1,6 @@
 /* stone-audio's wire format (docs/desktop-convergence.md, route C):
  * chunks of 16-bit little-endian stereo PCM at 48 kHz, each after this
- * header, from stone-audio on the phone to stone-view on the PC.
+ * header, from stone-audio on the phone to pocketdesk-view on the PC.
  *
  * Protocol version 1 (stone-input.h): the connection carries the receiver's
  * microphone too. Each chunk starts with the same header; its magic says

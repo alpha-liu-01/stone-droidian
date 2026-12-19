@@ -73,12 +73,12 @@
  * -m  measure: read latency-clock.py's barcode from each captured frame;
  *     print, each second, drawn -> captured and drawn -> encoded, and send
  *     each frame's drawn and encoded times in an SEI ahead of it (stone-recv
- *     and stone-view -m read them)
+ *     and pocketdesk-view -m read them)
  *
  * STONE_CAST_DUMP=FILE (with -n): write the 30th frame's buffer as raw
  * pixels, to check the buffer's layout.
  *
- * View on the computer: stone-view (tools/convergence/stone-view.c).
+ * View on the computer: pocketdesk-view (PocketDesk, github.com/alpha-liu-01/pocketdesk).
  *
  * Build on the phone (gcc, libdroidmedia-dev, libyuv-dev, libglib2.0-dev):
  *   gcc -O2 -I/usr/include/droidmedia $(pkg-config --cflags gio-unix-2.0) \

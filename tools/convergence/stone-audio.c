@@ -1,4 +1,4 @@
-/* stone-audio: the external desktop's sound, to stone-view on the PC, and the
+/* stone-audio: the external desktop's sound, to pocketdesk-view on the PC, and the
  * PC's microphone back (docs/desktop-convergence.md, route C).
  *
  *   stone-audio [-l ADDR] [-p PORT] [-d SOURCE] [-f MS] [-m SINK] [-M SOURCE]

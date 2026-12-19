@@ -1,4 +1,4 @@
-/* stone-input: keyboard and mouse from stone-view (on the PC) into the nested
+/* stone-input: keyboard and mouse from pocketdesk-view (on the PC) into the nested
  * GNOME Shell on the phone (docs/desktop-convergence.md, route C).
  *
  *   stone-input [-l ADDR] [-p PORT] [-d WAYLAND_DISPLAY] [-v]
@@ -13,7 +13,7 @@
  * - The pointer moves in absolute positions within the video frame, which
  *   mutter scales to its stage.
  * - Releases every key and button still held when the client goes away or
- *   asks for it (stone-view does when it loses focus), so none sticks.
+ *   asks for it (pocketdesk-view does when it loses focus), so none sticks.
  * - The receiver's screen size and rate (SI_SCREEN) go to
  *   ${XDG_CACHE_HOME:-~/.cache}/stone/receiver as WIDTHxHEIGHT@RATE, for the
  *   external desktop's settings window to offer a mode that fits it.

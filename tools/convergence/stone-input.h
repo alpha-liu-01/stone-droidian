@@ -1,4 +1,4 @@
-/* stone-input's wire format: the control connection between stone-view (the
+/* stone-input's wire format: the control connection between pocketdesk-view (the
  * receiver) and stone-input on the phone, over TCP (docs/desktop-convergence.md,
  * route C). 24-byte messages, little endian.
  *

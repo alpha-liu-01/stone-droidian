@@ -301,7 +301,7 @@ make_page_content (StoneDesktopQuickSetting *self)
   g_signal_connect (self->smooth, "toggled", G_CALLBACK (on_mode_toggled), self);
   g_signal_connect (self->sharp, "toggled", G_CALLBACK (on_mode_toggled), self);
 
-  hint = gtk_label_new ("Connect the PC by USB and run stone-view on it. "
+  hint = gtk_label_new ("Connect the PC by USB and open PocketDesk on it. "
                         "A new mode restarts the desktop.");
   gtk_label_set_line_wrap (GTK_LABEL (hint), TRUE);
   gtk_label_set_xalign (GTK_LABEL (hint), 0);
