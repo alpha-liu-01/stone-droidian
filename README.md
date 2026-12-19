@@ -32,7 +32,7 @@ Tested on one `sunstone_cn` unit (Redmi Note 12 5G, China) in December 2026.
 - Only SIM slot 1 is used: with both slots on, ModemManager got the empty one ([hardware log](docs/roadmap-05-hardware.md), items 2 and 25).
 - No deep sleep: the phone stays awake with the screen off, at the low standby current above.
 - Rarely, the compositor crashes inside the Adreno driver while Android is running, and the session restarts. The cause is unknown (item 16).
-- HEVC and VP9 videos are decoded in software.
+- Firefox decodes video in software. Android apps decode H.264, HEVC and VP9 in hardware, and so does Chromium on the external desktop for H.264 and VP9 (chromium-stone); AV1 has no hardware decoder on this chip.
 - The battery's time-left estimate jumps around.
 - System services that start with the screen off can take about 20 s (mobile-power-saver's power settings). `timedatectl` or `hostnamectl` run from a terminal then time out; run them again.
 - The proximity sensor doesn't block the fingerprint sensor in a pocket. Five wrong touches lock it for 30 s.

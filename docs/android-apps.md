@@ -515,3 +515,9 @@ Andromeda decides, in `tools/services/user_manager.py` (`makeDesktopFile`), when
 ## Hardware video decoding
 
 Android lists Qualcomm's decoders (`c2.qti.*`, run from the host's vendor, item 32) ahead of the software ones, for H.264, HEVC and VP9. AV1 has software decoders only (`c2.android.av1`, ffmpeg's): the SM6375 has no AV1 hardware. The NewPipe test (Big Buck Bunny, H.264) used `c2.qti.avc.decoder`.
+
+**Checked 2026-12-19, VP9 and HEVC** (the kernel's video driver logs each hardware session's codec when it closes; `dmesg` is readable without root):
+- NewPipe, a YouTube video in WebM at 720p60 (VP9): a hardware decoder session for 186 s, closed as `vp9d`.
+- Glimpse (the gallery), an HEVC clip (1280×720, 60 fps, Main profile, MP4, made with libx265 and put in `Download` through the shared folder): a hardware session for 24.6 s, closed as `h265d`.
+- So Android apps use the hardware decoders for all three codecs the chip has. Android's media service probes the codecs when it starts (a burst of `vp9d`, `h264e`, `h265e` sessions opened and closed).
+- The video hardware is shared with the external desktop's stream ("Android apps and the external desktop" in `docs/desktop-convergence.md`).
