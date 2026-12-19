@@ -80,6 +80,19 @@ chmod 600 ~/.ssh/authorized_keys
 
 Then, on the computer, run `ssh droidian@10.15.19.82`. sshd listens on Wi-Fi too, with the same rule.
 
+### External desktop
+
+The phone can run a full GNOME desktop on a computer's screen, next to its own, over the same USB cable. The computer needs [PocketDesk](https://github.com/alpha-liu-01/pocketdesk), the receiver:
+
+- **A Linux computer:** install `pocketdesk-usb-host` and `pocketdesk-view` (packages on PocketDesk's releases page), plug the phone in, and open *PocketDesk* from the application menu. The phone starts its desktop, and it appears in the window.
+- **A single-board computer as a dock:** `pocketdesk-usb-host` and `pocketdesk-dock`, then `sudo systemctl enable --now pocketdesk-dock`. From then on the board shows the phone's desktop whenever the phone is plugged in. PocketDesk's user guide covers choosing a board and its sound devices.
+
+On the phone:
+- The *External desktop* tile in the quick settings starts and stops it by hand.
+- The *External Desktop* app sets the resolution and refresh rate (Smooth: 1360×768 at 120 Hz, the default; Video: the same at 60 Hz; Sharp: 1920×1080 at 60 Hz; or a size that fits the computer's screen), the scale, the text size and style, where the sound plays, and the connection: whether a receiver may start it, how long it stays up without one (15 minutes by default; its windows close), and whether the phone's screen goes off meanwhile.
+- **Videos:** this phone's video hardware handles about one 1080p60 stream in all, shared by the external desktop's stream and any video played, in Chromium on the external desktop or in Android apps on the phone. Smooth and Sharp give all of it to the stream; for watching videos, choose Video, which leaves half of it for playing them in hardware.
+- The external desktop has its own settings and its own D-Bus session: its apps open there, with its sound. Android apps open on the phone only, and aren't listed on the external desktop.
+
 ## Updating
 
 - `sudo apt update && sudo apt upgrade` updates Droidian's packages. The port's own builds of Droidian packages are pinned (`/etc/apt/preferences.d/50-stone-next`), so apt keeps them; a newer Droidian version of one of them is not taken until a release of this port moves the pin. A full upgrade has not been tested on this port yet.

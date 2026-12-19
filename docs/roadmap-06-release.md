@@ -173,6 +173,30 @@ The phone has run images built before Andromeda, updated in place. The release i
 - stone-ut is the maintainer's own GPL-3.0 project, so its files could be relicensed too. Under this decision they stay GPL-3.0.
 - `README.md` and the release notes (`tools/release.sh`) now say this. A release carries `LICENSE`, `NOTICE` and the texts.
 
+## 9. The second release, 2026.12.19
+
+**The maintainer asked (2026-12-19)** for the next release, after the external desktop (`docs/desktop-convergence.md`) and the receiver's move to its own repository, [PocketDesk](https://github.com/alpha-liu-01/pocketdesk).
+
+- **What changed since 2026.12.17:**
+  - the external desktop: `stone-desktop` 16, gnome-shell and mutter `+stone6`, the two quick settings;
+  - `chromium-stone` and `stone-desktop-apps`;
+  - mobile-power-saver `+stone3`;
+  - WirePlumber masked.
+  
+  The lock grew from 48 packages to 58. The boot image and the kernel are unchanged (`49ae0362…`, tag `boot-49ae0362`).
+- **Release notes per release:** `tools/release.sh` adds `docs/releases/TAG.md`, if there is one, to `notes.md`. `docs/releases/2026.12.19.md` lists what's new, and says that updating means flashing again: the port's packages aren't in an apt repository.
+- **README and install guide:** the external desktop's status and its known issues; a new *External desktop* section in `docs/install.md`.
+- **The image** (`sh rootfs/build.sh release`, 2026-12-19, 02:39–03:08): `c4cdf4bd27c7d95f054da59a3ac8915c83d9702ceb7147cd1ca6849f637e72fb`, 7143948288 bytes, built 08:07Z. The 2026.12.17 image is kept as `out/stone-droidian-rootfs-release-2026.12.17.img`. Checked with `debugfs`:
+  - no ssh keys and an empty machine ID;
+  - `build-info.txt` says "release build";
+  - all 58 locked packages are installed at their versions;
+  - `wireplumber.service` is masked (a link to `/dev/null` in `/etc/systemd/user`), and WirePlumber isn't installed.
+- **Dry run** (`bash tools/release.sh 2026.12.19 --local`):
+  - xz took 69 s. The image compresses to 2032703144 bytes, 1.89 GiB, so it still ships as one file, 115 MB under GitHub's limit. The next release will probably be split.
+  - `SHA256SUMS` checked, and the `.xz` unpacks to `c4cdf4bd…`.
+  - `notes.md` includes `docs/releases/2026.12.19.md`.
+  - The files stay in `$W/release/stone-droidian-2026.12.19`: the real run makes them again in the same place.
+
 ## Events
 
 - 2026-12-17: items 1, 2, 4, 5 and 6 done; item 3 pushed.
@@ -194,3 +218,4 @@ The phone has run images built before Andromeda, updated in place. The release i
   - `stone-nr-mode`: "already nsa". Android reached `RUNNING` on request. The modem is registered (Fizz), Wi-Fi is connected, and bluetoothd is up.
 
 **Item 7, done:** the release image `997c68e6…` with boot image `49ae0362…` installs and first-boots as `docs/install.md` describes.
+- 2026-12-19: item 9, the second release: the image built and checked, and a dry run of the release script.

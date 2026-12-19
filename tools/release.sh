@@ -11,6 +11,7 @@
 #                                             (sh rootfs/build.sh release), xz-compressed; split
 #                                             into .001, .002 ... when over GitHub's 2 GiB limit
 #   SHA256SUMS                                the assets, plus the image itself once unpacked
+#   (notes.md: what's new from docs/releases/TAG.md, if there is one)
 #   LICENSE, NOTICE, and the texts in licenses/
 #
 # The release is created as a draft, on the commit main points to: push that commit
@@ -90,6 +91,7 @@ Droidian (Debian trixie with Phosh, on Halium 14) for the Redmi Note 12 5G (\`st
 | \`SHA256SUMS\` | Checksums, including the unpacked image |
 
 Built $built. What works and the known issues: [README](https://github.com/$REPO/blob/$TAG/README.md#status).
+$( [ -f "$ROOT/docs/releases/$TAG.md" ] && printf '\n%s\n' "$(cat "$ROOT/docs/releases/$TAG.md")" )
 
 The default user is \`droidian\` with the password \`1234\`: change it after the first boot (\`passwd\` in the terminal).
 

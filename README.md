@@ -26,7 +26,7 @@ Tested on one `sunstone_cn` unit (Redmi Note 12 5G, China) in December 2026.
 - **USB:** MTP, and a USB network for ssh. Also microSD, the IR emitter, vibration.
 - **Power:** offline charging; the clock is kept across reboots. Standby with the screen off draws about 21–34 mA, around 6 days from a full battery.
 - **Android apps:** Andromeda with GPU graphics, the camera, sound, and app icons in Phosh. Apps install from GNOME Software (F-Droid repositories) or as APK files.
-- **External desktop (in testing):** GNOME Shell beside Phosh, streamed to a PC over USB with the PC's keyboard and mouse, at up to 120 frames a second; a quick-settings tile starts it ([desktop convergence](docs/desktop-convergence.md)).
+- **External desktop:** a full GNOME desktop beside Phosh, on a computer's screen over one USB cable, at up to 120 frames a second. The receiver is [PocketDesk](https://github.com/alpha-liu-01/pocketdesk): a window on a Linux computer, or a single-board computer as a dock. Keyboard and mouse, sound and the computer's microphone, the clipboard both ways; it starts when the receiver connects, stops after a while without one, and turns the phone's screen off meanwhile. Chromium there decodes video in hardware. Settings in the *External Desktop* app ([install guide](docs/install.md#external-desktop), [development log](docs/desktop-convergence.md)).
 
 **Known issues:**
 - Only SIM slot 1 is used: with both slots on, ModemManager got the empty one ([hardware log](docs/roadmap-05-hardware.md), items 2 and 25).
@@ -34,6 +34,7 @@ Tested on one `sunstone_cn` unit (Redmi Note 12 5G, China) in December 2026.
 - Rarely, the compositor crashes inside the Adreno driver while Android is running, and the session restarts. The cause is unknown (item 16).
 - Firefox decodes video in software. Android apps decode H.264, HEVC and VP9 in hardware, and so does Chromium on the external desktop for H.264 and VP9 (chromium-stone); AV1 has no hardware decoder on this chip.
 - The battery's time-left estimate jumps around.
+- The external desktop: once, the compositor crashed as the desktop was being stopped, and the phone's session restarted; it didn't happen again in 12 tries. Android apps open on the phone's screen only, and aren't listed on the external desktop. The phone's video hardware is shared by the external desktop's stream and any video played (see the install guide).
 - System services that start with the screen off can take about 20 s (mobile-power-saver's power settings). `timedatectl` or `hostnamectl` run from a terminal then time out; run them again.
 - The proximity sensor doesn't block the fingerprint sensor in a pocket. Five wrong touches lock it for 30 s.
 - Not checked: the second SIM, Bluetooth headsets other than the one tested, the recovery in the boot image.
@@ -79,7 +80,7 @@ bash tools/release.sh TAG     # compress, checksums, notes, a draft GitHub relea
 | `kernel/` | Kernel patches (`0001`–`0015` from stone-ut, `0016` the battery's power-supply ABI), config, the ntsync module |
 | `tools/` | `phone` (ssh over USB), `phone-push`, `phone-apt`, `mkbootimg`, the release scripts, measurement and test scripts, `waydroid/` (the Android image build) |
 | `carryover/` | stone-ut files not adopted yet ([carryover/README.md](carryover/README.md)) |
-| `docs/` | The development log: [feasibility](docs/feasibility.md), [root filesystem](docs/roadmap-01-rootfs.md), [boot](docs/roadmap-02-boot.md), [flash](docs/roadmap-03-flash.md), [display](docs/roadmap-04-display.md), [hardware](docs/roadmap-05-hardware.md), [release](docs/roadmap-06-release.md); [Android apps](docs/android-apps.md) and [their packaging](docs/android-support-packaging.md); a [porting guide](docs/android-porting-guide.md) for Andromeda on other Halium devices; [desktop convergence](docs/desktop-convergence.md) (investigation) |
+| `docs/` | The development log: [feasibility](docs/feasibility.md), [root filesystem](docs/roadmap-01-rootfs.md), [boot](docs/roadmap-02-boot.md), [flash](docs/roadmap-03-flash.md), [display](docs/roadmap-04-display.md), [hardware](docs/roadmap-05-hardware.md), [release](docs/roadmap-06-release.md); [Android apps](docs/android-apps.md) and [their packaging](docs/android-support-packaging.md); a [porting guide](docs/android-porting-guide.md) for Andromeda on other Halium devices; [desktop convergence](docs/desktop-convergence.md) (the external desktop) |
 
 ## Licence
 
