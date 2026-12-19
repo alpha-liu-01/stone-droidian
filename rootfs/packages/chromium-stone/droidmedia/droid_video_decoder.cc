@@ -6,6 +6,7 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -14,7 +15,19 @@
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/task/bind_post_task.h"
+#include "base/synchronization/waitable_event.h"
+#include "base/task/thread_pool.h"
 #include "base/time/time.h"
+#include "components/viz/common/gpu/raster_context_provider.h"
+#include "components/viz/common/resources/shared_image_format.h"
+#include "gpu/command_buffer/client/client_shared_image.h"
+#include "gpu/command_buffer/client/context_support.h"
+#include "gpu/command_buffer/client/raster_interface.h"
+#include "gpu/command_buffer/client/shared_image_interface.h"
+#include "gpu/command_buffer/common/shared_image_usage.h"
+#include "media/video/gpu_video_accelerator_factories.h"
+#include "ui/gfx/gpu_memory_buffer_handle.h"
+#include "ui/gfx/native_pixmap_handle.h"
 #include "media/base/decoder_buffer.h"
 #include "media/base/decoder_status.h"
 #include "media/base/limits.h"
@@ -36,6 +49,12 @@ namespace {
 // linker di libhybris. Sta nel namespace hybris di ogni porting con droid-hal.
 constexpr char kHybrisCommon[] = "libhybris-common.so.1";
 constexpr char kDroidMedia[] = "libdroidmedia.so";
+
+// stone-droidian: Decode() calls, for the GPU copy's log
+std::atomic<int> g_decodes{0};
+base::TimeDelta g_decode_gap_sum;
+base::TimeTicks g_last_decode;
+int g_decode_gaps = 0;
 
 // L'unico valore OMX che siamo costretti a cablare: droidmedia non lo espone
 // tra le sue costanti, ma e' standard AOSP e diversi vendor lo usano.
@@ -329,7 +348,8 @@ const char* DroidVideoDecoder::AndroidMimeForCodec(VideoCodec codec) {
   }
 }
 
-DroidVideoDecoder::DroidVideoDecoder() = default;
+DroidVideoDecoder::DroidVideoDecoder(GpuVideoAcceleratorFactories* gpu_factories)
+    : gpu_factories_(gpu_factories) {}
 
 DroidVideoDecoder::~DroidVideoDecoder() {
   Teardown();
@@ -363,9 +383,24 @@ bool DroidVideoDecoder::AvviaCodec(const VideoDecoderConfig& config) {
   meta.parent.type = AndroidMimeForCodec(config.codec());
   meta.parent.width = config.coded_size().width();
   meta.parent.height = config.coded_size().height();
+  use_gpu_ = GpuPathPossible();  // stone-droidian: decides fps and flags below
   meta.parent.fps = 30;  // indicativo: il vendor lo usa solo per dimensionare
+  // stone-droidian: with graphic-buffer output Qualcomm's decoder clocks
+  // itself for the declared rate (measured with 720p60: 30 declared, ~32 fps
+  // after the first seconds; 60 declared, 60 fps in most runs, ~42 in some).
+  // So the GPU path asks for 60, and 30 if the hardware refuses that (beside
+  // the stream's encoder, 1080p60 doesn't fit). STONE_DROIDMEDIA_FPS forces it.
+  const char* fps_env = getenv("STONE_DROIDMEDIA_FPS");
+  if (fps_env) {
+    meta.parent.fps = atoi(fps_env);
+  } else if (use_gpu_ && fps_ != 30) {
+    meta.parent.fps = 60;
+  }
+  // stone-droidian: without NO_MEDIA_BUFFER the decoder writes into Android
+  // graphic buffers (droidmedia's buffer queue), for the GPU copy.
   meta.parent.flags = static_cast<DroidMediaCodecFlags>(
-      DROID_MEDIA_CODEC_HW_ONLY | DROID_MEDIA_CODEC_NO_MEDIA_BUFFER);
+      DROID_MEDIA_CODEC_HW_ONLY |
+      (use_gpu_ ? 0 : DROID_MEDIA_CODEC_NO_MEDIA_BUFFER));
 
   // extra_data = SPS/PPS per H.264, codec-private per VP9.
   if (!config.extra_data().empty()) {
@@ -427,9 +462,39 @@ bool DroidVideoDecoder::AvviaCodec(const VideoDecoderConfig& config) {
   };
   droid_media_codec_set_data_callbacks(codec_, &data_cb, ponte_.get());
 
+  if (use_gpu_) {
+    DroidMediaBufferQueue* queue = droid_media_codec_get_buffer_queue(codec_);
+    if (!queue) {
+      GpuPathFailed("no buffer queue");
+      Teardown();
+      return AvviaCodec(config);  // the CPU path: use_gpu_ is false now
+    }
+    DroidMediaBufferQueueCallbacks qcb;
+    memset(&qcb, 0, sizeof(qcb));
+    qcb.buffer_created = &DroidVideoDecoder::OnBufferCreated;
+    qcb.frame_available = &DroidVideoDecoder::OnFrameAvailable;
+    qcb.buffers_released = &DroidVideoDecoder::OnBuffersReleased;
+    // The data pointer must not be null: droidmedia skips every callback then.
+    droid_media_buffer_queue_set_callbacks(queue, &qcb, ponte_.get());
+    LOG(INFO) << "droidmedia: GPU copy (graphic buffers to the GPU)";
+    if (!feeder_) {
+      feeder_ = base::ThreadPool::CreateSequencedTaskRunner(
+          {base::MayBlock(), base::TaskPriority::USER_BLOCKING,
+           base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN});
+    }
+  }
+  feeder_mode_ = use_gpu_;
+
   if (!droid_media_codec_start(codec_)) {
     LOG(ERROR) << "droidmedia: start fallito";
     Teardown();
+    if (use_gpu_ && !fps_env && meta.parent.fps == 60) {
+      LOG(INFO) << "droidmedia: again at 30 fps declared";
+      fps_ = 30;
+      const bool ok = AvviaCodec(config);
+      fps_ = 0;
+      return ok;
+    }
     return false;
   }
 
@@ -497,6 +562,14 @@ void DroidVideoDecoder::Initialize(const VideoDecoderConfig& config,
 void DroidVideoDecoder::Teardown() {
   const base::TimeTicks t0 = base::TimeTicks::Now();
   const bool c_era = codec_ != nullptr;
+  if (codec_ && feeder_mode_) {
+    // stone-droidian: a feeder task may be blocked in droid_media_codec_queue;
+    // drain() wakes it (flush() wouldn't), then the feeder is waited for, so
+    // nothing touches the codec once it's destroyed.
+    droid_media_codec_drain(codec_);
+    WaitForFeeder();
+  }
+  feeder_mode_ = false;
   if (ponte_) {
     // Prima si scollega (aspettando l'eventuale callback in corso), poi si
     // chiude il codec: in quest'ordine nessun fotogramma in volo puo' trovare
@@ -538,6 +611,68 @@ void DroidVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
     return;
   }
 
+  if (feeder_mode_) {
+    // stone-droidian: the GPU path queues from the feeder (see the header).
+    {
+      const base::TimeTicks t = base::TimeTicks::Now();
+      if (!g_last_decode.is_null()) {
+        g_decode_gap_sum += t - g_last_decode;
+        if (++g_decode_gaps == 600) {
+          LOG(INFO) << "droidmedia: GPU copy input: mean gap between Decode() "
+                    << g_decode_gap_sum.InMillisecondsF() / 600 << " ms, "
+                    << pending_decodes_.size() << " pending";
+          g_decode_gap_sum = base::TimeDelta();
+          g_decode_gaps = 0;
+        }
+      }
+      g_last_decode = t;
+    }
+    const uint64_t id = next_decode_id_++;
+    pending_decodes_[id] = std::move(decode_cb);
+    auto done = base::BindOnce(&DroidVideoDecoder::FeedDone, weak_self_,
+                               decode_generation_, id);
+    // As a number: the binder won't take a pointer to droidmedia's opaque
+    // type. Teardown waits for the feeder before the codec goes.
+    const uintptr_t codec = reinterpret_cast<uintptr_t>(codec_);
+    if (buffer->end_of_stream()) {
+      drained_.store(true, std::memory_order_relaxed);
+      feeder_->PostTaskAndReply(
+          FROM_HERE,
+          base::BindOnce(
+              [](uintptr_t c) {
+                droid_media_codec_drain(reinterpret_cast<_DroidMediaCodec*>(c));
+              },
+              codec),
+          std::move(done));
+      return;
+    }
+    feeder_->PostTaskAndReply(
+        FROM_HERE,
+        base::BindOnce(
+            [](uintptr_t c, scoped_refptr<DecoderBuffer> buffer) {
+              DroidMediaCodecData data;
+              memset(&data, 0, sizeof(data));
+              data.data.size = buffer->data_size();
+              data.data.data = const_cast<uint8_t*>(buffer->data());
+              data.ts = buffer->timestamp().InMicroseconds();
+              data.decoding_ts = data.ts;
+              data.sync = buffer->is_key_frame();
+              auto* held = new scoped_refptr<DecoderBuffer>(buffer);
+              DroidMediaBufferCallbacks bcb;
+              memset(&bcb, 0, sizeof(bcb));
+              bcb.data = held;
+              bcb.ref = [](void*) {};
+              bcb.unref = [](void* d) {
+                delete static_cast<scoped_refptr<DecoderBuffer>*>(d);
+              };
+              droid_media_codec_queue(reinterpret_cast<_DroidMediaCodec*>(c),
+                                      &data, &bcb);
+            },
+            codec, buffer),
+        std::move(done));
+    return;
+  }
+
   if (buffer->end_of_stream()) {
     // drain() fa uscire dal decoder i frame ancora dentro: arriveranno per la
     // solita strada (data_available), e signal_eos chiudera' il giro.
@@ -550,6 +685,7 @@ void DroidVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
     return;
   }
 
+  ++g_decodes;
   DroidMediaCodecData data;
   memset(&data, 0, sizeof(data));
   data.data.size = buffer->data_size();
@@ -582,6 +718,23 @@ void DroidVideoDecoder::Decode(scoped_refptr<DecoderBuffer> buffer,
 void DroidVideoDecoder::Reset(base::OnceClosure closure) {
   LOG(INFO) << "droidmedia: Reset (codec " << (codec_ ? "presente" : "assente")
             << ", frame consegnati finora " << consegnati_ << ")";
+  if (feeder_mode_) {
+    // stone-droidian: drain to wake the feeder, abort what it hadn't queued,
+    // and start a new codec (a drained one stays silent).
+    if (codec_) {
+      droid_media_codec_drain(codec_);
+      WaitForFeeder();
+    }
+    AbortPendingDecodes();
+    Teardown();
+    if (!AvviaCodec(config_)) {
+      LOG(ERROR) << "droidmedia: no codec after Reset, the software decoder";
+      broken_.store(true, std::memory_order_relaxed);
+    }
+    drained_.store(false, std::memory_order_relaxed);
+    std::move(closure).Run();
+    return;
+  }
   if (drained_.load(std::memory_order_relaxed)) {
     // Il flusso era finito (fine video, o fine di un segmento su YouTube) e ora
     // si riparte: qui il flush non basta, il codec va ricreato da zero.
@@ -764,6 +917,419 @@ void DroidVideoDecoder::DeliverFrameOnSequence(scoped_refptr<VideoFrame> frame) 
   if (output_cb_) {
     output_cb_.Run(std::move(frame));
   }
+}
+
+// ---------------------------------------------------------------------------
+// stone-droidian: the GPU copy.
+//
+// Without NO_MEDIA_BUFFER, droidmedia's decoder renders into a buffer queue of
+// Android graphic buffers. On the Snapdragon 4 Gen 1 (Qualcomm gralloc) each is a
+// linear NV12 buffer in one dma-buf, "YCbCr_420_SP_VENUS": luma rows `stride`
+// bytes apart, `scanlines` rows, then the interleaved CbCr plane. Each buffer
+// is imported once into the GPU process as an NV12 shared image (Vulkan
+// imports the dma-buf: VK_EXT_external_memory_dma_buf with the linear DRM
+// modifier, through the X11 platform's import-only path, STONE_DMABUF_IMPORT).
+// Each frame is then copied on the GPU (CopySharedImage: Skia draws the YUV
+// image, so the conversion to RGB is the same pass) into an RGBA shared image
+// from a small pool, which the media pipeline gets as a VideoFrame. The
+// decoder's buffer goes back to it once the GPU process has run the copy.
+// Measured before this: the CPU path cost as much as software decoding.
+//
+// droidmedia hands each frame over with one reference of ours (buffer_created
+// comes before every frame_available while no user data is set): HeldBuffer
+// releases the buffer to the queue and drops that reference, whatever way the
+// frame goes (the GPU done with it, a stale codec, a dropped task).
+
+namespace {
+
+// Qualcomm's private_handle_t (gralloc 4, QTI): fds (buffer, metadata), then
+// ints: magic, flags, width (the stride), height (scanlines), unaligned width
+// and height, format, buffer type, layer count, id (64 bits), usage (64 bits),
+// size, ...
+struct NativeHandle {
+  int version;
+  int num_fds;
+  int num_ints;
+  int data[];
+};
+constexpr int kQtiMagic = 0x676d736d;  // "gmsm"
+constexpr int kQtiFlagUbwc = 0x08000000;
+constexpr int kHalYCbCr420SpVenus = 0x7fa30c04;
+
+// Once the GPU path has failed in this process, later decoders use the CPU.
+std::atomic<bool> g_gpu_path_failed{false};
+
+// What the GPU path did, for the log: frames, new imports, buffers given back
+// to the decoder, targets given back by the media pipeline.
+std::atomic<int> g_gpu_frames{0}, g_gpu_imports{0}, g_gpu_returned{0},
+    g_gpu_targets_back{0}, g_gpu_targets_made{0};
+bool LogNow(int n) {
+  return n <= 3 || n % 1800 == 0;
+}
+void LogGpuCounts(const char* what, int n) {
+  if (LogNow(n)) {
+    LOG(INFO) << "droidmedia: GPU copy " << what << " " << n << " (frames "
+              << g_gpu_frames << ", imports " << g_gpu_imports
+              << ", buffers back " << g_gpu_returned << ", targets made "
+              << g_gpu_targets_made << ", targets back " << g_gpu_targets_back
+              << ", decodes " << g_decodes << ")";
+  }
+}
+
+}  // namespace
+
+void DroidVideoDecoder::BufferDeleter::operator()(_DroidMediaBuffer* buffer) const {
+  droid_media_buffer_release(buffer, nullptr, nullptr);
+  droid_media_buffer_destroy(buffer);
+}
+
+DroidVideoDecoder::Target::Target() = default;
+DroidVideoDecoder::Target::Target(scoped_refptr<gpu::ClientSharedImage> i,
+                                  gpu::SyncToken t)
+    : image(std::move(i)), release_token(t) {}
+DroidVideoDecoder::Target::Target(Target&&) = default;
+DroidVideoDecoder::Target& DroidVideoDecoder::Target::operator=(Target&&) = default;
+DroidVideoDecoder::Target::~Target() = default;
+
+bool DroidVideoDecoder::GpuPathPossible() {
+  if (!gpu_factories_ || g_gpu_path_failed.load()) {
+    return false;
+  }
+  if (const char* env = getenv("STONE_DROIDMEDIA_GPU")) {
+    if (env[0] == '0') {
+      return false;
+    }
+  }
+  // The GPU process imports the dma-bufs only with the launcher's switch.
+  if (!getenv("STONE_DMABUF_IMPORT")) {
+    return false;
+  }
+  auto runner = gpu_factories_->GetTaskRunner();
+  if (!runner || !runner->RunsTasksInCurrentSequence()) {
+    return false;
+  }
+  return gpu_factories_->SharedImageInterface() &&
+         gpu_factories_->GetMediaContextProvider();
+}
+
+void DroidVideoDecoder::FeedDone(int generation, uint64_t id) {
+  if (generation != decode_generation_) {
+    return;  // aborted by a Reset
+  }
+  auto it = pending_decodes_.find(id);
+  if (it == pending_decodes_.end()) {
+    return;
+  }
+  DecodeCB cb = std::move(it->second);
+  pending_decodes_.erase(it);
+  std::move(cb).Run(broken_.load(std::memory_order_relaxed)
+                        ? DecoderStatus::Codes::kPlatformDecodeFailure
+                        : DecoderStatus::Codes::kOk);
+}
+
+void DroidVideoDecoder::WaitForFeeder() {
+  if (!feeder_) {
+    return;
+  }
+  base::WaitableEvent idle;
+  feeder_->PostTask(FROM_HERE, base::BindOnce(&base::WaitableEvent::Signal,
+                                              base::Unretained(&idle)));
+  idle.Wait();
+}
+
+void DroidVideoDecoder::AbortPendingDecodes() {
+  ++decode_generation_;
+  auto pending = std::move(pending_decodes_);
+  pending_decodes_.clear();
+  for (auto& [id, cb] : pending) {
+    std::move(cb).Run(DecoderStatus::Codes::kAborted);
+  }
+}
+
+void DroidVideoDecoder::GpuPathFailed(const char* why) {
+  LOG(ERROR) << "droidmedia: GPU copy failed (" << why
+             << "), the CPU path from the next decoder on";
+  g_gpu_path_failed.store(true);
+  use_gpu_ = false;
+}
+
+// static, droidmedia's thread
+bool DroidVideoDecoder::OnBufferCreated(void* data, _DroidMediaBuffer* buffer) {
+  return true;  // keep the reference; HeldBuffer drops it
+}
+
+// static, droidmedia's thread
+bool DroidVideoDecoder::OnFrameAvailable(void* data, _DroidMediaBuffer* buffer) {
+  HeldBuffer held(buffer);
+  auto* ponte = static_cast<Ponte*>(data);
+  if (!ponte) {
+    return true;  // `held` gives it back
+  }
+  ponte->Con([&held, ponte](DroidVideoDecoder* self) {
+    self->task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(&DroidVideoDecoder::GpuFrame, self->weak_self_,
+                                  scoped_refptr<Ponte>(ponte), std::move(held),
+                                  base::TimeTicks::Now()));
+  });
+  return true;
+}
+
+// static, droidmedia's thread: the queue dropped its buffers (a new size)
+void DroidVideoDecoder::OnBuffersReleased(void* data) {
+  auto* ponte = static_cast<Ponte*>(data);
+  if (!ponte) {
+    return;
+  }
+  ponte->Con([ponte](DroidVideoDecoder* self) {
+    self->task_runner_->PostTask(
+        FROM_HERE, base::BindOnce(&DroidVideoDecoder::ForgetSources,
+                                  self->weak_self_, scoped_refptr<Ponte>(ponte)));
+  });
+}
+
+void DroidVideoDecoder::ForgetSources(scoped_refptr<Ponte> ponte) {
+  if (ponte == ponte_) {
+    sources_.clear();
+  }
+}
+
+// static
+void DroidVideoDecoder::ReturnTarget(base::WeakPtr<DroidVideoDecoder> self,
+                                     scoped_refptr<gpu::ClientSharedImage> image,
+                                     const gpu::SyncToken& release_token) {
+  image->UpdateDestructionSyncToken(release_token);
+  LogGpuCounts("target back", ++g_gpu_targets_back);
+  if (self) {
+    self->free_targets_.emplace_back(std::move(image), release_token);
+  }
+}
+
+void DroidVideoDecoder::GpuFrame(scoped_refptr<Ponte> ponte, HeldBuffer buffer,
+                                 base::TimeTicks available) {
+  const base::TimeTicks started = base::TimeTicks::Now();
+  // A frame of a codec that's gone (Teardown, a new Initialize): `buffer`
+  // goes back as this returns.
+  if (ponte != ponte_ || !use_gpu_ || !output_cb_) {
+    return;
+  }
+  _DroidMediaBuffer* b = buffer.get();
+  DroidMediaBufferInfo info;
+  memset(&info, 0, sizeof(info));
+  droid_media_buffer_get_info(b, &info);
+  const auto* h = static_cast<const NativeHandle*>(droid_media_buffer_get_handle(b));
+  if (!h || h->num_fds < 1 || h->num_ints < 14) {
+    GpuPathFailed("no native handle");
+    broken_.store(true, std::memory_order_relaxed);
+    return;
+  }
+  const int* ints = h->data + h->num_fds;
+  const int fd = h->data[0];
+  const int stride = ints[2];
+  const int scanlines = ints[3];
+  const uint64_t id =
+      static_cast<uint32_t>(ints[9]) |
+      (static_cast<uint64_t>(static_cast<uint32_t>(ints[10])) << 32);
+  const DroidMediaRect crop = info.crop_rect;
+  const gfx::Rect visible_rect(crop.left, crop.top, crop.right - crop.left,
+                               crop.bottom - crop.top);
+  const gfx::Size coded(crop.right, crop.bottom);
+  if (ints[0] != kQtiMagic || (ints[1] & kQtiFlagUbwc) ||
+      info.format != kHalYCbCr420SpVenus || stride < coded.width() ||
+      scanlines < coded.height() || visible_rect.IsEmpty()) {
+    LOG(ERROR) << "droidmedia: graphic buffer not linear NV12 (format 0x"
+               << std::hex << info.format << ", flags 0x" << ints[1] << std::dec
+               << ", " << stride << "x" << scanlines << ")";
+    GpuPathFailed("buffer layout");
+    broken_.store(true, std::memory_order_relaxed);
+    return;
+  }
+  // Once: the CPU's view of the buffer must agree with the layout read from
+  // the handle.
+  if (!layout_checked_) {
+    DroidMediaBufferYCbCr ycbcr;
+    memset(&ycbcr, 0, sizeof(ycbcr));
+    if (!droid_media_buffer_lock_ycbcr(b, DROID_MEDIA_BUFFER_LOCK_READ, &ycbcr)) {
+      GpuPathFailed("lock");
+      broken_.store(true, std::memory_order_relaxed);
+      return;
+    }
+    const auto* y = static_cast<const uint8_t*>(ycbcr.y);
+    const auto* cb = static_cast<const uint8_t*>(ycbcr.cb);
+    const auto* cr = static_cast<const uint8_t*>(ycbcr.cr);
+    const bool ok = cb - y == static_cast<ptrdiff_t>(stride) * scanlines &&
+                    cr == cb + 1 &&
+                    ycbcr.ystride == static_cast<size_t>(stride) &&
+                    ycbcr.cstride == static_cast<size_t>(stride) &&
+                    ycbcr.chroma_step == 2;
+    droid_media_buffer_unlock(b);
+    if (!ok) {
+      GpuPathFailed("layout check");
+      broken_.store(true, std::memory_order_relaxed);
+      return;
+    }
+    layout_checked_ = true;
+    LOG(INFO) << "droidmedia: graphic buffers NV12 " << coded.ToString()
+              << ", stride " << stride << ", " << scanlines << " rows";
+  }
+
+  gpu::SharedImageInterface* sii = gpu_factories_->SharedImageInterface();
+  viz::RasterContextProvider* provider = gpu_factories_->GetMediaContextProvider();
+  if (!sii || !provider) {
+    GpuPathFailed("GPU context lost");
+    broken_.store(true, std::memory_order_relaxed);
+    return;
+  }
+
+  gfx::ColorSpace yuv = config_.color_space_info().ToGfxColorSpace();
+  if (!yuv.IsValid()) {
+    yuv = coded.height() >= 720 ? gfx::ColorSpace::CreateREC709()
+                                : gfx::ColorSpace::CreateREC601();
+  }
+
+  // The source: this gralloc buffer as an NV12 shared image, made once.
+  if (sources_.size() > 64 && !sources_.count(id)) {
+    sources_.clear();  // buffers come and go; don't keep them all
+  }
+  bool new_source = false;
+  scoped_refptr<gpu::ClientSharedImage>& source = sources_[id];
+  if (!source) {
+    const uint64_t luma = static_cast<uint64_t>(stride) * scanlines;
+    gfx::NativePixmapHandle pixmap;
+    pixmap.modifier = 0;  // DRM_FORMAT_MOD_LINEAR
+    pixmap.planes.emplace_back(stride, 0, luma, base::ScopedFD(dup(fd)));
+    pixmap.planes.emplace_back(stride, luma, luma / 2, base::ScopedFD(dup(fd)));
+    // One two-plane Vulkan image sampled through a YCbCr conversion (the
+    // backing that imports dma-bufs on Linux, ExternalVkImageBacking, makes
+    // one image per shared image; per-plane NV12 hit its CHECK).
+    viz::SharedImageFormat nv12 = viz::MultiPlaneFormat::kNV12;
+    nv12.SetPrefersExternalSampler();
+    source = sii->CreateSharedImage(
+        gpu::SharedImageInfo(nv12, coded, yuv,
+                             gpu::SHARED_IMAGE_USAGE_RASTER_READ,
+                             "DroidMediaDecodedFrame"),
+        gfx::GpuMemoryBufferHandle(std::move(pixmap)));
+    if (!source) {
+      sources_.erase(id);
+      GpuPathFailed("import");
+      broken_.store(true, std::memory_order_relaxed);
+      return;
+    }
+    new_source = true;
+    LogGpuCounts("import", ++g_gpu_imports);
+  }
+
+  // The target: an RGBA image of the visible size, from the pool. The one
+  // given back longest ago, and only with a few spare: its release sync token
+  // is then old, so the copy doesn't wait on the compositor's latest frame
+  // (taking the newest one tied every copy to it, and frames missed vsync).
+  // Zero copy (the decoder's buffer straight to the compositor) isn't
+  // possible: the decoder stops with about three buffers out.
+  constexpr size_t kSpareTargets = 3;
+  std::erase_if(free_targets_, [&visible_rect](const Target& t) {
+    return t.image->size() != visible_rect.size();
+  });
+  Target target;
+  if (free_targets_.size() > kSpareTargets) {
+    target = std::move(free_targets_.front());
+    free_targets_.erase(free_targets_.begin());
+  }
+  if (!target.image) {
+    target.image = sii->CreateSharedImage(
+        gpu::SharedImageInfo(viz::SinglePlaneFormat::kRGBA_8888,
+                             visible_rect.size(), yuv.GetAsFullRangeRGB(),
+                             gpu::SHARED_IMAGE_USAGE_RASTER_WRITE |
+                                 gpu::SHARED_IMAGE_USAGE_RASTER_READ |
+                                 gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
+                             "DroidMediaFrameRGBA"),
+        gpu::kNullSurfaceHandle);
+    if (!target.image) {
+      GpuPathFailed("target image");
+      broken_.store(true, std::memory_order_relaxed);
+      return;
+    }
+    target.release_token = target.image->creation_sync_token();
+    LogGpuCounts("target made", ++g_gpu_targets_made);
+  }
+
+  gpu::SyncToken copied;
+  {
+    // The media context provider is bound to this sequence: no lock needed.
+    gpu::raster::RasterInterface* ri = provider->RasterInterface();
+    if (new_source) {
+      ri->WaitSyncTokenCHROMIUM(source->creation_sync_token().GetConstData());
+    }
+    ri->WaitSyncTokenCHROMIUM(target.release_token.GetConstData());
+    ri->CopySharedImage(source->mailbox(), target.image->mailbox(), visible_rect,
+                        gfx::Rect(visible_rect.size()));
+    ri->GenSyncTokenCHROMIUM(copied.GetData());
+  }
+  source->UpdateDestructionSyncToken(copied);
+  // When the GPU process has run the copy: the log, and the buffer if held.
+  // Timing, for the log: decoder -> this sequence, and copy issued -> buffer
+  // back (the GPU process ran the copy), averaged over 120 frames.
+  static base::TimeDelta wait_sum, back_sum, between_sum;
+  static base::TimeTicks last_available;
+  static int timed = 0;
+  wait_sum += started - available;
+  if (!last_available.is_null()) {
+    between_sum += available - last_available;
+  }
+  last_available = available;
+  const base::TimeTicks issued = base::TimeTicks::Now();
+  // The decoder's buffer goes back now, not when the GPU has run the copy:
+  // droidmedia's queue lets us hold at most 3 buffers (max acquired 2), and a
+  // frame that comes while we hold 3 is not acquired, stays queued and only
+  // the next frame's callback takes one: each such overrun left one more frame
+  // stuck for good, until the decoder ran short of buffers and slowed to
+  // ~25 fps (logcat: "acquireBuffer: max acquired buffer count reached: 3
+  // (max 2)", the decoder's "Pending(7)"). Holding until the copy was done
+  // (2-4 ms, longer with the phone's screen on) overran now and then. The
+  // copy is in the GPU process's queue already, and the decoder writes a
+  // returned buffer again only after the others (27 of them, oldest first).
+  // STONE_DROIDMEDIA_HOLD=1 holds until the copy is done, as before.
+  static const bool hold = [] {
+    const char* env = getenv("STONE_DROIDMEDIA_HOLD");
+    return env && env[0] == '1';
+  }();
+  if (!hold) {
+    buffer.reset();
+  }
+  provider->ContextSupport()->SignalSyncToken(
+      copied, base::BindOnce(
+                  [](HeldBuffer, base::TimeTicks issued) {
+                    LogGpuCounts("buffer back", ++g_gpu_returned);
+                    back_sum += base::TimeTicks::Now() - issued;
+                    if (++timed == 600) {
+                      LOG(INFO) << "droidmedia: GPU copy timing (ms, mean of 600): "
+                                   "decoder->media thread "
+                                << wait_sum.InMillisecondsF() / 600
+                                << ", copy->buffer back "
+                                << back_sum.InMillisecondsF() / 600
+                                << ", between frames "
+                                << between_sum.InMillisecondsF() / 600;
+                      wait_sum = back_sum = between_sum = base::TimeDelta();
+                      timed = 0;
+                    }
+                  },
+                  std::move(buffer), issued));
+
+  scoped_refptr<gpu::ClientSharedImage> image = target.image;
+  scoped_refptr<VideoFrame> frame = VideoFrame::WrapSharedImage(
+      PIXEL_FORMAT_ABGR, image, copied,
+      base::BindPostTask(task_runner_,
+                         base::BindOnce(&DroidVideoDecoder::ReturnTarget,
+                                        weak_self_, image)),
+      gfx::Rect(visible_rect.size()),
+      config_.aspect_ratio().GetNaturalSize(gfx::Rect(visible_rect.size())),
+      // droidmedia gives the buffer's timestamp in nanoseconds
+      base::Nanoseconds(info.timestamp));
+  if (!frame) {
+    return;
+  }
+  frame->set_color_space(yuv.GetAsFullRangeRGB());
+  LogGpuCounts("frame", ++g_gpu_frames);
+  ++consegnati_;
+  DeliverFrameOnSequence(std::move(frame));
 }
 
 // static

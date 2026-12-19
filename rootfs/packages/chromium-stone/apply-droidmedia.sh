@@ -115,5 +115,84 @@ if 'DroidVideoDecoder' not in s:
     s = s.replace(vpx, ours + vpx, 1)
     open(p, 'w').write(s)
     print('default_decoder_factory.cc: wired')
+
+# stone-droidian's GPU copy (droidmedia/droid_video_decoder.cc, "The GPU
+# copy"): the decoder gets the renderer's GPU access, and its target the GPU
+# client libraries
+s = open(p).read()
+if 'std::make_unique<DroidVideoDecoder>()' in s:
+    s = s.replace('std::make_unique<DroidVideoDecoder>()',
+                  'std::make_unique<DroidVideoDecoder>(gpu_factories)', 1)
+    open(p, 'w').write(s)
+    print('default_decoder_factory.cc: GPU factories passed')
+p = cr + '/media/filters/BUILD.gn'
+s = open(p).read()
+old = '''    configs += [ "//third_party/droidmedia:droidmedia_config" ]
+    deps += [ "//third_party/libyuv" ]'''
+new = '''    configs += [ "//third_party/droidmedia:droidmedia_config" ]
+    deps += [
+      "//gpu/command_buffer/client",
+      "//gpu/command_buffer/client:raster_interface",
+      "//gpu/command_buffer/common",
+      "//third_party/libyuv",
+    ]'''
+if old in s:
+    s = s.replace(old, new, 1)
+    open(p, 'w').write(s)
+    print('media/filters/BUILD.gn: GPU client deps')
+
+# The X11 platform imports dma-bufs only through a GBM device, which this phone
+# hasn't (Adreno through KGSL, no DRM render node). With STONE_DMABUF_IMPORT
+# set (the launcher sets it) and no GBM device, the GPU process accepts
+# dma-buf handles anyway and wraps them as they are; Vulkan imports them
+# (VK_EXT_external_memory_dma_buf, VK_EXT_image_drm_format_modifier). Import
+# only: allocations still need GBM, so they go to the other backings as before.
+def patch(path, old, new, marker):
+    s = open(path).read()
+    if marker in s:
+        return
+    assert s.count(old) == 1, 'anchor not found in ' + path
+    s = s.replace(old, new, 1)
+    if '#include <stdlib.h>' not in s:  # getenv
+        i = s.index('#include ')
+        j = s.index('\n', i) + 1
+        s = s[:j] + '\n#include <stdlib.h>\n' + s[j:]
+    open(path, 'w').write(s)
+    print(path[len(cr) + 1:] + ': dma-buf import without GBM')
+
+patch(cr + '/ui/ozone/platform/x11/ozone_platform_x11.cc',
+      '''    if (has_initialized_gpu() &&
+        ui::GBMSupportX11::GetInstance()->has_gbm_device()) {''',
+      '''    // stone-droidian: dma-buf import without a GBM device
+    if (has_initialized_gpu() &&
+        (ui::GBMSupportX11::GetInstance()->has_gbm_device() ||
+         getenv("STONE_DMABUF_IMPORT"))) {''',
+      'stone-droidian: dma-buf import without a GBM device')
+patch(cr + '/ui/ozone/platform/x11/x11_surface_factory.cc',
+      '''    gfx::NativePixmapHandle handle) {
+  scoped_refptr<gfx::NativePixmapDmaBuf> pixmap;
+  auto buffer = ui::GBMSupportX11::GetInstance()->CreateBufferFromHandle(''',
+      '''    gfx::NativePixmapHandle handle) {
+  // stone-droidian: no GBM device, but STONE_DMABUF_IMPORT: the dma-buf as it
+  // is, for Vulkan to import
+  if (!ui::GBMSupportX11::GetInstance()->has_gbm_device() &&
+      getenv("STONE_DMABUF_IMPORT")) {
+    return base::MakeRefCounted<gfx::NativePixmapDmaBuf>(size, format,
+                                                         std::move(handle));
+  }
+  scoped_refptr<gfx::NativePixmapDmaBuf> pixmap;
+  auto buffer = ui::GBMSupportX11::GetInstance()->CreateBufferFromHandle(''',
+      'stone-droidian: no GBM device, but STONE_DMABUF_IMPORT')
+patch(cr + '/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc',
+      '''  if (!factory->CanCreateNativePixmapForFormat(format)) {
+    return false;
+  }''',
+      '''  // stone-droidian: without GBM on X11 nothing can be allocated here, but a
+  // client's dma-buf can still be imported (STONE_DMABUF_IMPORT)
+  if (!factory->CanCreateNativePixmapForFormat(format) &&
+      !(gmb_type == gfx::NATIVE_PIXMAP && getenv("STONE_DMABUF_IMPORT"))) {
+    return false;
+  }''',
+      'stone-droidian: without GBM on X11')
 PY
 echo "droidmedia decoder in $CR"

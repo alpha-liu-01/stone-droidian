@@ -1,0 +1,11 @@
+[Unit]
+Description=stone external desktop: its X display in its D-Bus session's activation environment
+Documentation=file:///usr/share/doc/stone-desktop/README
+BindsTo=stone-desktop.service
+PartOf=stone-desktop.service
+After=stone-desktop.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/lib/stone-desktop/stone-desktop env

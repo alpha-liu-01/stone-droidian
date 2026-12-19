@@ -2,7 +2,10 @@
  * hardware encoder, served over TCP (docs/desktop-convergence.md, route C).
  *
  *   stone-cast [-l ADDR] [-p PORT] [-w WIDTH -h HEIGHT] [-r FPS] [-b BITRATE]
- *              [-g SECONDS] [-n] [-k] [-m] [-H]
+ *              [-g SECONDS] [-n] [-k] [-m] [-H] [-F] [-o FILE]
+ *
+ * -F  presentation times in fixed 1/FPS steps instead of real time (see
+ *     real_ts below); -o FILE  the stream as sent also written to FILE
  *
  * Capture, from FuriLabs' screencast (io.furios.Mutter.ScreenCast) on the
  * session bus:
@@ -123,6 +126,16 @@ static int (*codec_set_params)(AMediaCodec *, const AMediaFormat *);
 static AMediaCodec *codec;
 static int enc_w, enc_h, enc_stride, enc_slice;
 static int64_t frame_us, frame_no;
+/* Presentation times: the real time of each frame (microseconds since the
+ * first), not frame number x 1/FPS. Frames come only when the desktop
+ * changes, often 60-80 a second at 120 Hz; stamped 1/120 s apart, the
+ * encoder's rate control swung between QP 1 and QP 51 (the coarsest) for
+ * seconds at a time while a video played: big blocks of colour that cleared
+ * up a few seconds later. With real times its worst frame was QP 20 on the
+ * same video (measured with -o and a decode of the QP). -F: the old fixed
+ * steps, for comparison. */
+static int real_ts = 1;
+static int64_t ts_start, ts_last, out_no;
 
 /* ---- the client socket, written from the output thread ---- */
 static pthread_mutex_t client_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -138,6 +151,8 @@ static int64_t drawn_ms[MAXQ];
 static int64_t enc_sum, enc_max; static int enc_n; static long bytes_out;
 static int sync_frames, new_frames, dropped;
 static int64_t conv_sum; static int conv_n;
+/* -o FILE: the stream as sent, also written to FILE (for measuring) */
+static FILE *stream_dump;
 static int measure;
 static int64_t cap_sum, cap_max, encd_sum, encd_max; static int cap_n, encd_n;
 
@@ -165,9 +180,12 @@ static void send_all(int fd, const void *p, size_t n) {
   }
 }
 
+
 static void deliver(const uint8_t *data, size_t size, int64_t ts_us, int key, int config) {
   int64_t t = now_us();
-  int idx = (int) ((ts_us / frame_us) % MAXQ);
+  /* the stats slot of this frame: frames come out in order (no B-frames) */
+  int idx = real_ts ? (int) ((config ? out_no : out_no++) % MAXQ)
+                    : (int) ((ts_us / frame_us) % MAXQ);
   int sync = key || config;
   pthread_mutex_lock(&stat_lock);
   if (!config && queued_at[idx]) {
@@ -181,9 +199,16 @@ static void deliver(const uint8_t *data, size_t size, int64_t ts_us, int key, in
   }
   bytes_out += (long) size;
   if (key) sync_frames++;
+
   int64_t drawn = drawn_ms[idx];
   pthread_mutex_unlock(&stat_lock);
 
+  if (stream_dump) {
+    static const uint8_t aud_dump[] = { 0, 0, 0, 1, 0x09, 0xf0 };
+    fwrite(data, 1, size, stream_dump);
+    if (!config) fwrite(aud_dump, 1, sizeof(aud_dump), stream_dump);
+    fflush(stream_dump);
+  }
   pthread_mutex_lock(&client_lock);
   if (client_fd >= 0) {
     if (!client_synced && sync) client_synced = 1;
@@ -308,8 +333,15 @@ static void encode_frame(const uint8_t *src, int src_stride, int abgr, int64_t d
   queued_at[frame_no % MAXQ] = now_us();
   drawn_ms[frame_no % MAXQ] = drawn;
   pthread_mutex_unlock(&stat_lock);
+  int64_t pts = frame_no * frame_us;
+  if (real_ts) {
+    if (!ts_start) ts_start = now_us();
+    pts = now_us() - ts_start;
+    if (pts <= ts_last) pts = ts_last + 1;
+    ts_last = pts;
+  }
   codec_queue_in(codec, (size_t) idx, 0, (size_t) enc_stride * enc_slice * 3 / 2,
-                 (uint64_t) (frame_no * frame_us), 0);
+                 (uint64_t) pts, 0);
   frame_no++;
 }
 
@@ -510,6 +542,8 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[i], "-p") && i + 1 < argc) port = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-l") && i + 1 < argc) listen_addr = argv[++i];
     else if (!strcmp(argv[i], "-g") && i + 1 < argc) gop_seconds = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "-F")) real_ts = 0;
+    else if (!strcmp(argv[i], "-o") && i + 1 < argc) stream_dump = fopen(argv[++i], "wb");
     else if (!strcmp(argv[i], "-w") && i + 1 < argc) width = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-h") && i + 1 < argc) height = atoi(argv[++i]);
     else if (!strcmp(argv[i], "-r") && i + 1 < argc) fps = atoi(argv[++i]);
@@ -518,7 +552,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "-m")) measure = 1;
     else if (!strcmp(argv[i], "-n")) native = 1;
     else if (!strcmp(argv[i], "-H")) high = 1;
-    else { fprintf(stderr, "usage: %s [-l ADDR] [-p PORT] [-w W -h H] [-r FPS] [-b BITRATE] [-g SECONDS] [-n] [-k] [-m] [-H]\n", argv[0]); return 2; }
+    else { fprintf(stderr, "usage: %s [-l ADDR] [-p PORT] [-w W -h H] [-r FPS] [-b BITRATE] [-g SECONDS] [-n] [-k] [-m] [-H] [-F] [-o FILE]\n", argv[0]); return 2; }
   }
   signal(SIGPIPE, SIG_IGN);
 

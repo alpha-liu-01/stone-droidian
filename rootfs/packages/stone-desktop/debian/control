@@ -8,12 +8,13 @@ Standards-Version: 4.6.2
 
 Package: stone-desktop
 Architecture: arm64
-Depends: ${shlibs:Depends}, ${misc:Depends}, gnome-shell (>= 48.4-1+stone1),
- libmutter-16-0 (>= 48.4-2+stone6), libglib2.0-bin, pulseaudio-utils, python3,
+Depends: ${shlibs:Depends}, ${misc:Depends}, gnome-shell (>= 48.4-1+stone5),
+ libmutter-16-0 (>= 48.4-2+stone6), libglib2.0-bin, dbus-daemon, pulseaudio-utils, python3,
  python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1 (>= 1.5)
 Recommends: gnome-shell-extension-appindicator, gnome-shell-extension-dashtodock,
  gir1.2-dbusmenu-glib-0.4
-Suggests: chromium, mesa-vulkan-turnip-kgsl, gnome-shell-extension-manager
+Suggests: chromium, mesa-vulkan-turnip-kgsl, gnome-shell-extension-manager,
+ stone-desktop-apps, fcitx5-frontend-gtk3, fcitx5-frontend-gtk4, fcitx5-frontend-qt6
 Description: external desktop for stone: GNOME Shell beside Phosh, streamed to a PC
  The phone side of stone's desktop convergence over USB (route C of
  docs/desktop-convergence.md in stone-droidian):

@@ -19,7 +19,9 @@ D=${STONE_DESKTOP:-$HERE/desktop}
 [ -d "$D" ] || D=/usr/share/stone-desktop
 
 export XDG_SESSION_TYPE=wayland
-export GNOME_SHELL_SKIP_DBUS=1
+# 1 (FuriLabs' setting): the phone's D-Bus session, where Phosh owns the shell's
+# names; stone-desktop gives it a session of its own and sets 0
+export GNOME_SHELL_SKIP_DBUS=${GNOME_SHELL_SKIP_DBUS:-1}
 export GNOME_SHELL_WAYLAND_SOCKET=wayland-1
 export GNOME_SHELL_DISABLE_OSK=1
 [ -n "$NESTED_RES" ] && export MUTTER_WAYLAND_NESTED_DISPLAY_RESOLUTION="$NESTED_RES"

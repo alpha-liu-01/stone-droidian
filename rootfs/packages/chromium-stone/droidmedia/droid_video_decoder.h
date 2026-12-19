@@ -13,12 +13,16 @@
 #define MEDIA_FILTERS_DROID_VIDEO_DECODER_H_
 
 #include <atomic>
+#include <map>
 #include <memory>
+#include <vector>
 
 #include "base/memory/ref_counted.h"
 #include "base/memory/weak_ptr.h"
 #include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
+#include "gpu/command_buffer/common/sync_token.h"
 #include "media/base/media_export.h"
 #include "media/base/video_decoder.h"
 #include "media/base/video_decoder_config.h"
@@ -29,8 +33,15 @@
 // cioe' struct ANONIME, che non hanno un nome da dichiarare in anticipo. Per
 // quelle il tipo resta confinato nel .cc (errore preso al primo build, 17/09).
 struct _DroidMediaCodec;
+struct _DroidMediaBuffer;
+
+namespace gpu {
+class ClientSharedImage;
+}
 
 namespace media {
+
+class GpuVideoAcceleratorFactories;
 
 class MEDIA_EXPORT DroidVideoDecoder : public VideoDecoder {
  public:
@@ -56,7 +67,12 @@ class MEDIA_EXPORT DroidVideoDecoder : public VideoDecoder {
   // senza risoluzione): usabile ovunque, anche sul thread principale.
   static bool IsHardwareCodecSupported(VideoCodec codec);
 
-  DroidVideoDecoder();
+  // stone-droidian: with `gpu_factories` (the renderer's GPU access), the
+  // decoder writes into Android graphic buffers, which go to the GPU as
+  // dma-bufs and are copied there into Chromium's own images: no copy through
+  // the CPU (see "The GPU copy" in the .cc). Without it, or when that path
+  // fails, frames come through the CPU as before.
+  explicit DroidVideoDecoder(GpuVideoAcceleratorFactories* gpu_factories = nullptr);
   DroidVideoDecoder(const DroidVideoDecoder&) = delete;
   DroidVideoDecoder& operator=(const DroidVideoDecoder&) = delete;
   ~DroidVideoDecoder() override;
@@ -136,12 +152,62 @@ class MEDIA_EXPORT DroidVideoDecoder : public VideoDecoder {
 
   void DeliverFrameOnSequence(scoped_refptr<VideoFrame> frame);
 
+  // stone-droidian: the GPU copy (see the .cc).
+  struct BufferDeleter {
+    void operator()(_DroidMediaBuffer* buffer) const;
+  };
+  using HeldBuffer = std::unique_ptr<_DroidMediaBuffer, BufferDeleter>;
+  struct Target {
+    Target();
+    Target(scoped_refptr<gpu::ClientSharedImage> image, gpu::SyncToken token);
+    Target(Target&&);
+    Target& operator=(Target&&);
+    ~Target();
+    scoped_refptr<gpu::ClientSharedImage> image;
+    gpu::SyncToken release_token;  // wait for it before writing again
+  };
+  bool GpuPathPossible();
+  // The feeder: droid_media_codec_queue() blocks while droidmedia's input list
+  // is full, and on the GPU path the decoded frames need this sequence to move
+  // on; so input is queued from a sequence of its own, and each Decode()'s
+  // callback runs once its buffer is in.
+  void FeedDone(int generation, uint64_t id);
+  void WaitForFeeder();
+  void AbortPendingDecodes();
+  static bool OnBufferCreated(void* data, _DroidMediaBuffer* buffer);
+  static bool OnFrameAvailable(void* data, _DroidMediaBuffer* buffer);
+  static void OnBuffersReleased(void* data);
+  void GpuFrame(scoped_refptr<Ponte> ponte, HeldBuffer buffer,
+                base::TimeTicks available);
+  void ForgetSources(scoped_refptr<Ponte> ponte);
+  void GpuPathFailed(const char* why);
+  static void ReturnTarget(base::WeakPtr<DroidVideoDecoder> self,
+                           scoped_refptr<gpu::ClientSharedImage> image,
+                           const gpu::SyncToken& release_token);
+
   // Traduce il codec di Chromium nel MIME Android ("video/avc",
   // "video/x-vnd.on2.vp9", ...). Stringa vuota = codec che non proviamo.
   static const char* AndroidMimeForCodec(VideoCodec codec);
 
   scoped_refptr<base::SequencedTaskRunner> task_runner_;
   _DroidMediaCodec* codec_ = nullptr;
+
+  // stone-droidian: the GPU copy. `gpu_factories_` belongs to the renderer and
+  // outlives every decoder. `use_gpu_`: the current codec writes into graphic
+  // buffers. `sources_`: each gralloc buffer imported once (by its allocation
+  // id) as an NV12 shared image. `free_targets_`: RGBA images the media
+  // pipeline has given back. All on the decoder's sequence.
+  RAW_PTR_EXCLUSION GpuVideoAcceleratorFactories* gpu_factories_ = nullptr;
+  bool use_gpu_ = false;
+  bool feeder_mode_ = false;  // the current codec gets its input from feeder_
+  int fps_ = 0;  // a declared frame rate forced for the next codec (0: default)
+  scoped_refptr<base::SequencedTaskRunner> feeder_;
+  std::map<uint64_t, DecodeCB> pending_decodes_;
+  uint64_t next_decode_id_ = 0;
+  int decode_generation_ = 0;
+  bool layout_checked_ = false;
+  std::map<uint64_t, scoped_refptr<gpu::ClientSharedImage>> sources_;
+  std::vector<Target> free_targets_;
 
   // Si alza quando il vendor segnala un errore o quando il codec ci consegna un
   // formato di pixel che non sappiamo convertire. Da quel momento ogni Decode()

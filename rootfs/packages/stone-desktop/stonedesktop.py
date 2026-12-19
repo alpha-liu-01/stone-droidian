@@ -28,14 +28,19 @@ DEFAULTS = {
     'bitrate': '40000000',
     'audio': 'pc',
     'scale': '1',
+    'im': 'auto',
 }
 
-# The phone's video core (Venus, SM6375) encodes at most 489,600 macroblocks
+# The phone's video core (Venus; Snapdragon 4 Gen 1) encodes at most 489,600 macroblocks
 # a second, shared with any decoding: 1360x768 at 120 Hz and 1920x1080 at
 # 60 Hz each fill it.
 MACROBLOCKS_PER_SECOND = 489600
+# smooth and sharp take all of the video hardware's 489,600 macroblocks a
+# second for the stream; video takes half, leaving the other half for
+# Chromium's hardware decoder (chromium-stone): up to 1080p30 or 720p60
 PRESETS = {
     'smooth': (1360, 768, 120),
+    'video': (1360, 768, 60),
     'sharp': (1920, 1080, 60),
 }
 MIN_W, MIN_H = 800, 480
@@ -88,7 +93,7 @@ def max_rate(w, h):
 
 
 def parse_mode(mode):
-    """(w, h, rate) for smooth, sharp or WxH[@RATE]; None if it isn't one.
+    """(w, h, rate) for smooth, video, sharp or WxH[@RATE]; None if it isn't one.
     The size is clamped and made even, the rate capped at what the encoder
     takes at that size."""
     if mode in PRESETS:
@@ -262,9 +267,11 @@ def monitors_xml(w, h, rate, scale):
 def main(argv):
     if len(argv) >= 2 and argv[1] == 'shell-vars':
         s, w, h, rate, scale = current()
-        print('w=%d h=%d rate=%d scale=%s mode=%s listen=%s bitrate=%s audio=%s' % (
+        # vfree: what the stream leaves of the video hardware, for decoding
+        vfree = max(0, MACROBLOCKS_PER_SECOND - macroblocks(w, h) * rate)
+        print('w=%d h=%d rate=%d scale=%s mode=%s listen=%s bitrate=%s audio=%s im=%s vfree=%d' % (
             w, h, rate, scale_text(scale), _quote(mode_name(w, h, rate)), _quote(s['listen']),
-            _quote(s['bitrate']), _quote(s['audio'])))
+            _quote(s['bitrate']), _quote(s['audio']), _quote(s['im']), vfree))
         return 0
     if len(argv) >= 2 and argv[1] == 'monitors-xml':
         s, w, h, rate, scale = current()

@@ -778,7 +778,7 @@ The maintainer's list, with what was found for each and what's planned. They are
      - The resolution belongs to the screen at the far end. A receiver (the PC now, a single-board computer later) should tell the phone its monitor's size, and the phone should pick the nearest mode the encoder takes, with the settings window as an override.
      - The phone's tile keeps on/off and the mode.
    - The external desktop shares the phone's settings database (dconf), so a text size or theme set for it changes the phone too. A database of its own (`DCONF_PROFILE` for the nested shell and its apps) would separate them.
-4. **Desktop apps.**
+4. **Desktop apps.** *Outcome (below): `stone-desktop-apps` 1; with it, window buttons and title bars, and fcitx5 (`stone-desktop` 10).*
    - Droidian's phone apps are there (Portfolio as the file manager, Console, Text Editor, Loupe, Papers, Archive Manager), but no desktop file manager.
    - Available from the archive: Nautilus (Files), System Monitor, Disk Usage Analyzer, Disks.
    - **Plan:** a `stone-desktop-apps` metapackage that recommends them, checked with `apt-get -s` first so nothing of Droidian's is removed.
@@ -855,7 +855,39 @@ The maintainer's list, with what was found for each and what's planned. They are
 - Not in `rootfs/stone-debs.lock` until it has been tested on the phone.
 - **Tested (`apt-get -s` clean, installed):** it runs on the external desktop with the launcher's flags. The decoder sees the H.264 720p60 test video ("Initialize h264 1280x720"), but droidmedia's start fails, and Chromium falls back to its software decoder: 60 fps, nothing dropped, about 1.07 cores, the same as Debian's Chromium.
   - `dmdec` (a small test program on the phone) gets the same answer outside Chromium. Only Google's software decoder starts (`DROID_MEDIA_CODEC_SW_ONLY`). With the hardware-only flag, with no flags, and with or without ByteBuffer output, Qualcomm's decoder is created but doesn't start, for H.264 and VP9 alike, and `droid_media_init()` (the binder thread pool) makes no difference.
-  - So the cause is in Android's decoder setup, not in Chromium. Its log (logcat, readable as root) is the next step.
+  - ~~So the cause is in Android's decoder setup~~ **Cause found after a reboot: the encoder and the decoder share the video hardware's capacity.** With the external desktop stopped, `dmdec` starts the hardware decoder. With it running at Smooth (1360×768 at 120 fps), start fails, and Sharp (1920×1080 at 60) fills the same budget: 489,600 macroblocks a second, the limit measured for the encoder. At 1360×768 and 60 Hz (half of it), the decoder starts for H.264 720p and 1080p and VP9 1080p. 4K isn't offered.
+  - **Chromium at 1360×768 and 60 Hz**: `DroidVideoDecoder` takes the stream and delivers every frame. Compared with the same test with the decoder switched off (`RT_DROIDMEDIA=0`), Chromium's CPU in cores:
+
+    | test video | shown | hardware | software |
+    |---|---|---|---|
+    | H.264 720p60 | 60 fps, <1 % dropped | 0.91 | 0.81 |
+    | H.264 1080p30 | 30 fps, <1 % dropped | 0.62 | 0.64 |
+    | VP9 720p60 | 59 fps, ~1.7 % dropped | 0.93 | 1.30 |
+
+  - So for H.264 it saves nothing: the software decoder is cheap on these cores, and the hardware path's copies (droidmedia's output buffer, then libyuv into Chromium's frame) cost as much. For VP9 it saves about 0.37 cores. The test pattern is easier to decode than real video, so real savings may be larger.
+  - **AV1**, which YouTube serves to Chromium for most videos, has no hardware decoder on this chip, and dav1d in software took 2.8 cores with the page (above). Chromium 156 has no switch to hide it; it's a build option (`enable_dav1d_decoder`) or a patch to `media/base/supported_types.cc`. Without it, YouTube would pick VP9, which is cheaper even in software.
+- **The GPU copy (2026-12-18, `chromium-stone` +stone3).** The decoder writes into Android graphic buffers instead of byte buffers. Each buffer goes to the GPU as a dma-buf, and is copied and converted there into an RGBA image for the media pipeline. No copy through the CPU.
+  - **The buffers:** droidmedia's decoder without `NO_MEDIA_BUFFER` renders into its buffer queue. On this chip each buffer is a linear NV12 dma-buf from ION, Qualcomm's `YCbCr_420_SP_VENUS`: stride 1536 and 1024 rows for 720p, CbCr at stride × rows, flags without UBWC. The layout comes from Qualcomm's gralloc handle and is checked once against a CPU lock.
+  - **The import, checked outside Chromium first:** `vkimport` imported one into Turnip as a linear two-plane NV12 image (`VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier`). Copied back out on the GPU, it matched the CPU's view byte for byte.
+  - **In Chromium:**
+    - Each gralloc buffer, recognised by its allocation id, is imported once as an externally sampled NV12 shared image (`ExternalVkImageBacking`; per-plane NV12 hit a CHECK there). The decoder cycles through about 27 to 46 buffers.
+    - Each frame, `CopySharedImage` copies it into an RGBA image from a pool; Skia's YUV sampling does the conversion in the same pass.
+    - The decoder's buffer goes back once the GPU process has run the copy (`SignalSyncToken`, 2–4 ms).
+    - The X11 platform needed three small patches to accept dma-bufs without a GBM device (`STONE_DMABUF_IMPORT`, set by the launcher); this phone has no DRM render node.
+  - **Found on the way:**
+    - droidmedia's buffer queue skips every callback while its data pointer is null.
+    - `droid_media_codec_queue()` blocks while droidmedia's input list holds 5 buffers. On the media thread that deadlocked: the decoded frames need that thread to move on. Input now goes in from a sequence of its own, and each `Decode()`'s callback runs once its buffer is queued. Reset and teardown drain the codec to wake it (`flush()` doesn't), then recreate the codec.
+    - Zero copy isn't possible: handing the decoder's buffers straight to the compositor stopped the decoder after three frames, below the four or so frames the video renderer buffers before it starts.
+  - **Measured** at 1360×768 and 60 Hz, cores for Chromium (GPU copy / the CPU path / software):
+    - H.264 1080p30: **0.23** / 0.62 / 0.64, at 30 fps steady.
+    - VP9 720p60: **0.53** / 0.93 / 1.30, at 59.5 fps.
+    - H.264 720p60: 0.56–0.71 with the phone's screen on (the CPU path 0.96 then) / 0.91 / 0.81, at 59 fps. Before the fix below, some runs slowed after the first seconds to 25–42 fps, more often with the screen on.
+    - The decoder alone (`dmgpu`) ran at 215 fps. The declared frame rate matters: 30 declared gave ~32 fps, so the GPU path declares 60, and 30 if the hardware refuses that (1080p60 doesn't fit beside the stream's encoder). 120 is refused.
+    - The nested desktop presents about 50 frames a second to Chromium with either path (`requestVideoFrameCallback`).
+  - **The slowdowns, found in Android's log:** "BufferQueueConsumer: [DroidMediaCodecBufferQueue] acquireBuffer: max acquired buffer count reached: 3 (max 2)". droidmedia's queue lets the consumer hold at most 3 buffers. A frame that comes while 3 are held isn't acquired and stays queued, and only the next frame's callback takes one, so each overrun left one more frame stuck for good. Qualcomm's decoder then ran short of buffers ("Pending(7) i/p-done(3)" in its stats, against "Pending(3)") and slowed to its free-buffer rate.
+    - Holding each buffer until the GPU had run the copy (2–4 ms, longer with the screen on and the GPU process busier) overran now and then.
+    - **+stone3** gives the buffer back as soon as the copy is issued. The decoder writes a returned buffer again only after the others (27, oldest first), long after the copy.
+    - Three runs with the screen on held 59 fps, and frames from the stream showed no torn or mixed pictures. `STONE_DROIDMEDIA_HOLD=1` brings the old behaviour back for comparison.
 - **Copies, and what fewer would take:** today a frame may be copied inside Android (ByteBuffer output), then through the CPU into Chromium's frame, then uploaded to the GPU. Copying on the GPU, or no copy at all, would mean:
   - moving the decoder into Chromium's GPU process (the renderer could then keep its sandbox);
   - taking frames from droidmedia's buffer queue as gralloc buffers (dma-bufs), with their layout read from the gralloc handle;
@@ -927,12 +959,77 @@ The maintainer's list, with what was found for each and what's planned. They are
 - **With the phone's screen off, the external desktop froze.** 30 s after the screen went off, mobile-power-saver froze every user service that isn't on its list: the nested shell, `stone-cast`, `stone-input` and `stone-audio`, and the external desktop's apps. The PC's connections then waited unanswered. A restart with the screen off took about 65 s instead of 5 s.
   - Its `screen-off-power-saving` switch turns all of it off: the root side then puts the CPU and GPU governors back at once and ignores the screen, and the user side starts no doze.
   - **`stone-desktop` 7** turns it off before the shell starts and back on after the shell stops. A marker in `~/.local/state/stone/` records that it was on before, and `stone-desktop-power-restore.service` (enabled at login) puts it back if the phone went down meanwhile.
-  - Changing the switch doesn't end a doze that has already begun, so the desktop should be started with the screen on, as the quick setting does.
+  - Changing the switch didn't end a doze that had already begun: it went on freezing the desktop every few minutes (seen again the same day, after a reboot with the screen going off before the desktop started), and with the switch off the power saver's root side no longer passes "screen on" along, so it never ended. **mobile-power-saver patch 0003 (+stone3)** stops dozing when the switch goes off. Checked: with the switch on and the screen off, the desktop's services froze 30 s later; switching it off thawed them within a second, and nothing froze again in the next minute with the screen still off.
 - The resolution list cut its labels ("Smooth: 1360 × 768, 120 …"): libadwaita's own list ellipsizes at 20 characters. Version 7 uses a list that shows whole labels and the chosen one as the row's subtitle.
 
 **Not done yet:**
 - The quick setting still picks only Smooth or Sharp, and shows any other size as Smooth.
 - The phone doesn't switch modes by itself when a different receiver connects. That belongs with starting on connect (5.5).
+
+## Polishing 4: desktop apps, window buttons, input method (2026-12-18)
+
+**Apps: `stone-desktop-apps` 1**, a metapackage: Files (Nautilus), System Monitor, Disk Usage Analyzer, Disks, Tweaks, Fonts, Characters. Its dependencies are Depends, because Droidian's apt installs no recommended packages (`APT::Install-Recommends "0"`). Simulated: 31 new packages, nothing removed. Files brings GNOME's file indexer.
+
+**Window buttons and title bars.** Many windows had no title bar, or no close, minimize or maximize: Firefox, Phosh's libadwaita apps, and Qt apps such as SpeedyNote. Chromium (on X11) and LibreOffice had theirs, since the compositor draws title bars for X11 windows. Three causes, all phone settings that reach the external desktop:
+- **`button-layout` is `'appmenu:'`** (Phosh: no window buttons), copied into the desktop's own database. GTK 3 apps (Firefox) read it from there: with `'appmenu:minimize,maximize,close'` written to that database, Firefox shows all three.
+- **The settings portal.** GTK 4 and Qt read the setting through `org.freedesktop.portal.Settings`, and there is one portal for the D-Bus session the phone shares, reading the phone's database. With `GDK_DEBUG=no-portals` GTK 4 reads the desktop's own database: Text Editor showed its buttons, and libadwaita apps follow the desktop's own style too. GTK then uses its own file dialog; Flatpak apps don't get the variable.
+- **`QT_WAYLAND_DISABLE_WINDOWDECORATION=1`** (Droidian, for the phone). GNOME's compositor draws no title bars for Wayland apps, so Qt apps had none. Unset, qtwayland's Adwaita decoration drew a title bar, but takes its buttons from the portal only, so it had none. The bradient decoration always draws them (checked with SpeedyNote). Qt's X11 plugin isn't installed.
+- `stone-desktop` 10 does all three for the external desktop only; the phone keeps `'appmenu:'` and its environment.
+
+**fcitx5.** It ran on the external desktop, with the Input Method Panel extension (kimpanel), but typed nothing:
+- GNOME passes Wayland input-method traffic (text-input-v3) to IBus only, and Droidian runs no IBus. Droidian's environment also sets `QT_IM_MODULE=textinputv3`.
+- So the desktop's apps need fcitx5's own toolkit modules: `GTK_IM_MODULE=fcitx`, `QT_IM_MODULE=fcitx`, `XMODIFIERS=@im=fcitx`, with `fcitx5-frontend-gtk3`, `-gtk4` and `-qt6` installed (they weren't).
+- `stone-desktop` 10: `im=auto` (fcitx5 when it's installed), `im=fcitx5` or `im=none` in the settings file. With fcitx5, the shell's environment gets the modules, and `stone-desktop-im.service` starts fcitx5 on the desktop's Wayland socket and X display (the X display whose lock file holds the nested shell's pid), replacing the session's fcitx5 while the desktop runs.
+
+## The external desktop's own D-Bus session (2026-12-18, `stone-desktop` 11)
+
+**Seen:** local audio and video opened from Files played on the phone's screen and speaker, in Clapper and also in mpv. Chromium and the shell's sounds went to the PC.
+
+**Cause:** the session's D-Bus log: `Activating service name='org.gnome.Nautilus' requested by … comm="gnome-shell --wayland --nested"`. Files had been started by D-Bus (probably through its search provider), and D-Bus starts services with the session's environment, the phone's (`WAYLAND_DISPLAY=wayland-0`, no `PULSE_SINK`). Clapper is D-Bus-activated too (`DBusActivatable=true`), and everything Files opened inherited its environment, mpv included.
+
+**What FuriLabs do** (their `gnome-shell` and `external-displays`): they share the phone's D-Bus session and handle only launches from the shell.
+- Patch 0002 starts D-Bus-activatable apps from their `Exec` line in the nested setup. Its message names the problem: "in nested we reuse session bus which has variables for master compositor which leads to dbus activatable apps always spawning on master rather than slave."
+- Patch 0007 kills an app's instances running outside the nested shell before launching it there, the phone's included.
+- Their start script changes nothing in D-Bus, and doesn't route sound.
+- So on their setup too, apps started by D-Bus from elsewhere (an app opening a file, a search provider, "open with") open on the phone. stone carries both patches.
+
+**Fix: a D-Bus session for the external desktop.**
+- The helper starts a `dbus-daemon` in `stone-desktop.service` (`$XDG_RUNTIME_DIR/stone-desktop/bus`) with the desktop's environment: its Wayland socket, sound sink, settings database, toolkit and input-method settings. The shell and its apps use it, and so do `stone-cast` (the screencast service) and fcitx5.
+- `stone-desktop-env.service` adds the X display and Xwayland's authority file to its activation environment once the shell is up.
+- The shell owns its D-Bus names there (`GNOME_SHELL_SKIP_DBUS=0`; every check in patches 0001, 0008 and 0010 is for `1`).
+- gnome-shell 0011 (+stone5) limits 0007's kill to `GNOME_SHELL_SKIP_DBUS=1`: on its own session it only closed the phone's copy of an app launched on the desktop.
+
+**Checked on the phone:**
+- On the desktop's session: the shell owns `org.gnome.Shell`, its screenshot, notification and Mutter services (`DisplayConfig`, `ScreenCast`); its own settings portal, dconf service, GVFS, accessibility bus and fcitx5 run there.
+- Files and Clapper, started by D-Bus from the desktop (`gio open`, as Files opens a file), run with `WAYLAND_DISPLAY=wayland-1` and `PULSE_SINK=stone-desktop`; a video with sound played on the external desktop, its sound stream on the `stone-desktop` sink. Notifications (`notify-send`) appear on the external desktop.
+- The desktop's dark style now reaches its shell (its wallpaper changed to the dark variant): the shell reads it through the desktop's own portal.
+- Not shared any more: the phone's keyring (saved passwords aren't unlocked on the desktop), drives mounted on the phone, calls and SMS. GNOME's app scopes (systemd on the session bus) aren't made: log warnings only.
+
+**Qt title bars, GNOME's style (`stone-desktop` 12).** With the desktop's own session, its settings portal serves the desktop's database, so qtwayland's Adwaita decoration (Qt 6) gets the buttons it lacked before: `QT_WAYLAND_DECORATION=adwaita` replaces bradient. SpeedyNote showed GNOME's title bar with minimize, maximize and close. Qt 5 has no Adwaita plugin and falls back to one of its own, which has buttons too (no Qt 5 widget app is installed to check).
+
+**Found: "Connection failed / Activation of network connection failed"** on the external desktop, from "System", while the network was fine. It is the nested shell's network indicator, which notifies every connection NetworkManager fails to bring up. Here that was mobile data: the gsm connection "Media" (APN `media.videotron`, roaming on Fizz EXT, two duplicate profiles, both set to connect automatically) stays in "connecting (prepare)" and fails, and NetworkManager retries it. ModemManager shows the modem registered (HSPA, roaming), oFono attached with roaming allowed, but no context comes up; Wi-Fi carried the traffic. Phosh shows nothing for this, so it only appeared on the desktop.
+- gnome-shell 0012 (+stone6): beside phosh (`GNOME_SHELL_DISABLE_OSK=1`), the modem toggle's activation failures aren't notified. Mobile data is the phone's; Wi-Fi, wired, Bluetooth and VPN failures still are.
+- Mobile data failing to activate while roaming is a phone-side issue, still open (it needs the radio log, as root).
+
+**Also found: Clapper on the external desktop** said "Could not initialize supporting library". gst-droid's hardware decoder (`droidvdec`) failed to start, since Smooth gives the stream the whole video budget, and GStreamer's `playbin` doesn't fall back to software. `stone-desktop` 11 hides `droidvdec` from the desktop's apps when the stream leaves less than 720p30's worth (`GST_PLUGIN_FEATURE_RANK=droidvdec:NONE`; Smooth and Sharp leave nothing, Video half); Clapper then played in software.
+
+## Found: blocky seconds while a video plays (2026-12-18)
+
+**Seen:** now and then part of the external desktop turned into big blocks of colour, and cleared up a few seconds later. Not tied to whether a video was being decoded.
+
+**In `stone-cast`'s log:** while a YouTube video played, frames kept coming at 60–80 a second, but every 20–40 s the stream's bitrate fell to 0.5–1.8 Mbit/s for about 5 s. A screenshot of the blocks (YouTube's overlay at 14:50:22) fell on the start of one of those stretches (14:50:24–28 at 0.5–0.9 Mbit/s). Even outside them the bitrate stayed far below the 40 Mbit/s asked for.
+
+**Measured:**
+- `stone-cast -o FILE` writes the stream it sends to a file. A small decoder tool (`qpstat`, libavcodec's exported per-block QP) gives each frame's mean QP, checked against x264 streams at a known QP.
+- The encoder's own report (`video-qp-average`) stays 0, and its slice headers carry QP 0 or 10, with the real quantization per macroblock.
+- The same YouTube video, 60 s from its start, three ways:
+  - as before: whole 120-frame stretches at QP 51, the coarsest H.264 has (1.1 Mbit for 120 frames), between stretches near QP 1;
+  - with real timestamps: no frame at QP 40 or above, the worst at QP 20;
+  - with a QP ceiling (`video-qp-max` 36) and intra refresh (`intra-refresh-period` 120) as well: no better, and up to ~80 Mbit/s with the refresh.
+
+**Cause:** `stone-cast` stamped each frame number × 1/FPS. Frames come only when the desktop changes, so at 120 Hz they came stamped 1/120 s apart but often 15–30 ms apart in fact, and the encoder's rate control (CBR) swung between extremes.
+
+**Fix (`stone-desktop` 9):** each frame carries its real time. `-F` brings the fixed steps back for comparison.
 
 ## Measured: the hardware H.264 encoder
 

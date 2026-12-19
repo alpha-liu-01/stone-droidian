@@ -19,5 +19,9 @@ set -- --user-data-dir="$P" --class=chromium-stone --ozone-platform=x11 --use-an
 if [ "${STONE_CHROMIUM_SANDBOX:-0}" != 1 ]; then
   set -- --no-sandbox "$@"
 fi
+# The decoded frames go to the GPU as dma-bufs (the GPU copy): the X11
+# platform imports them without a GBM device (STONE_DMABUF_IMPORT).
+# STONE_DROIDMEDIA_GPU=0 copies them through the CPU instead, as before.
+export STONE_DMABUF_IMPORT=1
 export CHROME_DESKTOP=chromium-stone.desktop CHROME_WRAPPER=/usr/bin/chromium-stone
 exec "$D/chrome" "$@"

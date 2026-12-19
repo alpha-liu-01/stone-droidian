@@ -27,6 +27,18 @@ droidmedia and libhybris.
   sandbox, and video is then decoded in software.
 - `chromium-stone.desktop`: "Chromium (hardware video)", beside Debian's
   Chromium.
+- The GPU copy (+stone2; `docs/desktop-convergence.md`, "The GPU copy"): the
+  decoder writes into Android graphic buffers, imported into the GPU as
+  dma-bufs and copied there into RGBA images, so no frame goes through the
+  CPU. The X11 platform accepts dma-bufs without a GBM device only with
+  `STONE_DMABUF_IMPORT` (the launcher sets it); `apply-droidmedia.sh` patches
+  `ui/ozone/platform/x11` and the Ozone backing factory for it, import only.
+  For testing: `STONE_DROIDMEDIA_GPU=0` uses the CPU path,
+  `STONE_DROIDMEDIA_FPS` sets the frame rate declared to the decoder (default
+  60 on the GPU path, 30 if refused), `STONE_DROIDMEDIA_HOLD=1` keeps each
+  decoder buffer until the GPU has run its copy (+stone2's behaviour, which
+  overran droidmedia's queue), `RT_DROIDMEDIA=0` (RooTitanium's) turns
+  hardware decoding off.
 
 Build and package (about 75 minutes on 28 cores):
 

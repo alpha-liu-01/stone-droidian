@@ -126,7 +126,10 @@ class Window(Adw.ApplicationWindow):
         screen = Adw.PreferencesGroup(
             title='Screen',
             description='Applies when the external desktop starts: changing it '
-                        'restarts the desktop, and its windows close.')
+                        'restarts the desktop, and its windows close. Video leaves '
+                        'half of the phone\'s video hardware to play videos '
+                        '(Chromium, up to 1080p30 or 720p60); Smooth and Sharp '
+                        'give all of it to the stream.')
         page.add(screen)
 
         self.modes = []
@@ -215,7 +218,8 @@ class Window(Adw.ApplicationWindow):
     # ---- the resolution list ----
     def fill_modes(self, cur):
         rec = sd.receiver()
-        modes = [(sd.PRESETS['smooth'], 'Smooth'), (sd.PRESETS['sharp'], 'Sharp')]
+        modes = [(sd.PRESETS['smooth'], 'Smooth'), (sd.PRESETS['video'], 'Video'),
+                 (sd.PRESETS['sharp'], 'Sharp')]
         if rec:
             rw, rh, rhz = rec
             self.receiver_row.set_subtitle('%d × %d, %d Hz' % (rw, rh, rhz) if rhz

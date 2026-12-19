@@ -9,9 +9,9 @@ ofono2mm 1.1.0+git20250215144254.0c3d65f.next.production+stone2 9c1e49013c2a7cd9
 # boot: APEX loop devices (rootfs/patches/droidian-apex-manager; roadmap-05 item 5)
 droidian-apex-manager 1.0.1+git20260811150812.2cbb39b.next.production+stone1 01c1352ab5a1c93ec164021c41bc1f49df92be4e30fc3a87c5cb16885932af6f droidian-apex-manager_1.0.1+git20260811150812.2cbb39b.next.production+stone1_arm64.deb
 # power (rootfs/patches/mobile-power-saver, geoclue; roadmap-05 items 3, 16, 29)
-mobile-power-saver 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 c828a8768e0fc1354164a9da386f361c1cc48ad169a73cd70fbc3cf08e3eadb7 mobile-power-saver_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
-mobile-power-saver-droidian-phosh 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 168fef4d4fb6c29a9ec796990a717021819a4780be78652a1e862d313a2952a5 mobile-power-saver-droidian-phosh_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
-mobile-power-saver-gnome 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2 ff6dd8f9cbda976b87c724087316abb4641eece8c820ae25d954122b6bf90f96 mobile-power-saver-gnome_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone2_arm64.deb
+mobile-power-saver 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone3 b1c3c6694e227ef820edef2def37fe800f21b20131d0bc574fd8578e9ddec68c mobile-power-saver_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone3_arm64.deb
+mobile-power-saver-droidian-phosh 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone3 334a54f5a7e52410ec3f3ef3eded1c2759b20c74f0e3939d441b5087712a11c4 mobile-power-saver-droidian-phosh_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone3_arm64.deb
+mobile-power-saver-gnome 0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone3 a7125305ea6c377a0f3614aa529cbe9bc2a6906b244395a075c4ac2fbfffdacf mobile-power-saver-gnome_0.9.7-1+droidian0+git20250812201936.477f4f6.next.production+stone3_arm64.deb
 geoclue-2.0 2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1 de0d44ba0384e410ce3b5c344bf58bc30f18cac3c357bb775882eaaf544a1664 geoclue-2.0_2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1_arm64.deb
 libgeoclue-2-0 2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1 ffacbbd2f661f21f1a0acf39430b23eb0810395d3181a8ba2b42e778de6c094e libgeoclue-2-0_2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1_arm64.deb
 gir1.2-geoclue-2.0 2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1 d9cadd04a158d42b2c5a2fbb2e5ab6b7a134e1a77f1adc4e699128a45ea54d97 gir1.2-geoclue-2.0_2.7.1-2+droidian1+git20250406031325.214af16.next.2.7.2+stone1_arm64.deb
@@ -61,11 +61,11 @@ phosh-android-quick-setting 1 c2cde1774a90f2ab7850bfee58faf492bb85cc2a47739d6d22
 store-provider 0~git20261206.3fba506+stone2 5bb4616291c02ee33632010075f14a1a7bcfbc83f4b791c049879de781e91ec0 store-provider_0~git20261206.3fba506+stone2_all.deb
 gnome-software-plugin-android 1.0.0~git20261206.492f593+stone1 612888b4f0694db5ea158f28655973c638f56d72d7df4d049001eb49cd82be52 gnome-software-plugin-android_1.0.0~git20261206.492f593+stone1_arm64.deb
 # external desktop: GNOME Shell beside Phosh streamed to a PC, FuriLabs' mutter and gnome-shell ported to 48 with stone's patches, stone-cast/stone-input as user services and their quick setting (rootfs/patches/mutter, gnome-shell; rootfs/packages/stone-desktop, phosh-stone-desktop-quick-setting; docs/desktop-convergence.md)
-gnome-shell 48.4-1+stone4 1cf5b43a8ad80ac39c61ff2c1b1b3ac922f32805b8034ea5e712f6564326c5ba gnome-shell_48.4-1+stone4_arm64.deb
-gnome-shell-common 48.4-1+stone4 95ceb314d77ebd1d7961ac0d4e997568f35fbb82c1cac2704c7b140974d66918 gnome-shell-common_48.4-1+stone4_all.deb
+gnome-shell 48.4-1+stone6 12fedcd5bf0dd0abc76125fdf6d36dc6448ab8e31c27fb2ee47a687cf5f3a3b5 gnome-shell_48.4-1+stone6_arm64.deb
+gnome-shell-common 48.4-1+stone6 d29cf3e02a1887f818381f165dfaf6b58bacbf17a04c1ad4e45edf1e0ccb42da gnome-shell-common_48.4-1+stone6_all.deb
 libmutter-16-0 48.4-2+stone6 5f55599daac6f8148756493153c4ee2ba1f3fb5920408886f9d7332c7bad8e9c libmutter-16-0_48.4-2+stone6_arm64.deb
 mutter-common 48.4-2+stone6 fdd6a9849f0a623062f36bb5078319a0f4059305fa24f01c585abb2fa4ce292c mutter-common_48.4-2+stone6_all.deb
 mutter-common-bin 48.4-2+stone6 d084fda1630be49fd5e7c7fd1e80fa0d273f45c853ac6a858bacb2ca5d33a6ef mutter-common-bin_48.4-2+stone6_arm64.deb
 gir1.2-mutter-16 48.4-2+stone6 702f398ba279cebd5ec0ceb7c8074a97134056c87c84557cec6989931f2f0f69 gir1.2-mutter-16_48.4-2+stone6_arm64.deb
-stone-desktop 7 85002c16392733d7615dec9d778cc9bb998b5018e9db9e6af54b7f0340eb0375 stone-desktop_7_arm64.deb
+stone-desktop 12 155c157d5e235ff6c8a0e0ba8d58af62f8de0e7898d4991796adc518052cc451 stone-desktop_12_arm64.deb
 phosh-stone-desktop-quick-setting 2 6d2f5e69a81d6205d6f1a45dfbddd78d0636ef066cc4623eceac5d6c79427b64 phosh-stone-desktop-quick-setting_2_arm64.deb

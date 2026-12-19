@@ -2,13 +2,15 @@
 # stone-desktop: run a part of the external desktop (docs/desktop-convergence.md).
 # The systemd user units call it; the quick setting writes its settings file.
 #
-#   stone-desktop shell|cast|input|audio|sink-up|sink-down|stop-apps|power-hold|power-release|show
+#   stone-desktop shell|cast|input|audio|env|im|sink-up|sink-down|stop-apps|power-hold|power-release|show
 #
 # Settings: ${XDG_CONFIG_HOME:-~/.config}/stone/desktop, KEY=VALUE lines
 # (stonedesktop.py reads them; the settings window and the quick setting
 # write them):
 #   mode=smooth      1360x768 at 120 Hz (the most the hardware encoder takes
 #                    at 120 frames a second; the default)
+#   mode=video       1360x768 at 60 Hz: half of the video hardware, leaving
+#                    the other half for Chromium's hardware decoder
 #   mode=sharp       1920x1080 at 60 Hz
 #   mode=WxH@RATE    another size; the rate is capped at what the encoder
 #                    takes at that size (489,600 macroblocks a second)
@@ -22,6 +24,11 @@
 #                    its apps play to a null sink, stone-desktop, whose
 #                    monitor stone-audio streams; the phone's own sound stays
 #   audio=phone      the external desktop's sound plays on the phone
+#   im=auto          the input method: fcitx5 if it's installed (the default)
+#   im=fcitx5        fcitx5: its toolkit modules for the desktop's apps, and
+#                    fcitx5 itself started on the desktop (stone-desktop-im)
+#   im=none          none (GNOME passes Wayland input methods to IBus only,
+#                    which Droidian doesn't run)
 #
 # The external desktop has a settings database of its own (dconf
 # stone_desktop, first copied from the phone's), so its text size, theme or
@@ -30,8 +37,12 @@ L=/usr/lib/stone-desktop
 S=/usr/share/stone-desktop
 SINK=stone-desktop
 
-w=1360 h=768 rate=120 scale=1 mode=smooth listen=10.15.19.82 bitrate=40000000 audio=pc
+w=1360 h=768 rate=120 scale=1 mode=smooth listen=10.15.19.82 bitrate=40000000 audio=pc im=auto vfree=0
 vars=$(python3 -I "$L/stonedesktop.py" shell-vars) && eval "$vars"
+
+# The external desktop's own D-Bus session (shell, below): the phone's is shared
+# with Phosh, and whatever it starts gets the phone's environment
+BUS=$XDG_RUNTIME_DIR/stone-desktop/bus
 
 # mobile-power-saver's screen-off power saving, turned off while the external
 # desktop runs (power-hold); this file says it was on before
@@ -65,6 +76,44 @@ case "$1" in
   power-release)
     [ -e "$POWER_MARK" ] || exit 0
     gsettings set org.adishatz.Mps screen-off-power-saving true && rm -f "$POWER_MARK" ;;
+  env)
+    # stone-desktop-env.service: once the nested shell is up, its X display
+    # (the lowest whose lock file holds its pid) and Xwayland's authority file
+    # go into its D-Bus session's activation environment
+    i=0
+    until [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && [ -S "$BUS" ]; do
+      i=$((i + 1)); [ $i -gt 60 ] && exit 1; sleep 1
+    done
+    shell=$(systemctl --user show -p MainPID --value stone-desktop.service)
+    for n in 0 1 2 3 4 5 6 7 8 9; do
+      if [ "$(tr -d ' ' < /tmp/.X$n-lock 2>/dev/null)" = "$shell" ]; then
+        xauth=$(ls -t "$XDG_RUNTIME_DIR"/.mutter-Xwaylandauth.* 2>/dev/null | head -1)
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS" \
+          dbus-update-activation-environment DISPLAY=:$n ${xauth:+XAUTHORITY=$xauth}
+        exit 0
+      fi
+    done
+    exit 0 ;;
+  im)
+    # fcitx5 for the external desktop (stone-desktop-im.service), once the
+    # nested shell's Wayland socket and X display are up, on the desktop's own
+    # D-Bus session (the phone keeps its own fcitx5).
+    [ "$im" = auto ] && { command -v fcitx5 > /dev/null && im=fcitx5 || im=none; }
+    [ "$im" = fcitx5 ] || exit 0
+    i=0
+    until [ -S "$XDG_RUNTIME_DIR/wayland-1" ]; do
+      i=$((i + 1)); [ $i -gt 60 ] && exit 1; sleep 1
+    done
+    # the nested shell's X display: the lowest whose lock file holds its pid
+    shell=$(systemctl --user show -p MainPID --value stone-desktop.service)
+    display=""
+    for n in 0 1 2 3 4 5 6 7 8 9; do
+      [ "$(tr -d ' ' < /tmp/.X$n-lock 2>/dev/null)" = "$shell" ] && { display=:$n; break; }
+    done
+    export WAYLAND_DISPLAY=wayland-1 DISPLAY=$display DCONF_PROFILE=$S/dconf-profile
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS" 
+    export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx
+    exec fcitx5 --replace ;;
   stop-apps)
     # After the nested shell: the apps it started run in their own systemd
     # scopes, outside stone-desktop.service, and outlive it. Without their
@@ -102,6 +151,60 @@ case "$1" in
       python3 -I "$L/stonedesktop.py" monitors-xml > "$x/monitors.xml"
     fi
     export XDG_CONFIG_DIRS="$x:${XDG_CONFIG_DIRS:-/etc/xdg}"
+    # The phone's settings a desktop doesn't want. Window buttons: Phosh has
+    # none (button-layout 'appmenu:'), so GTK apps drawing their own title bar
+    # (Firefox, libadwaita apps) showed no close, minimize or maximize; this
+    # writes to the desktop's own database, only while it holds the phone's.
+    if [ "$(gsettings get org.gnome.desktop.wm.preferences button-layout 2>/dev/null)" = "'appmenu:'" ]; then
+      gsettings set org.gnome.desktop.wm.preferences button-layout 'appmenu:minimize,maximize,close'
+    fi
+    # GTK 4 and Qt read that setting (and the style) through the settings
+    # portal, which serves the phone's database to the whole D-Bus session.
+    # GTK 4 without portals reads this desktop's own database instead (its
+    # buttons and its dark or light style; GTK's own file dialog).
+    export GDK_DEBUG="${GDK_DEBUG:+$GDK_DEBUG,}no-portals"
+    # Qt title bars: GNOME's compositor draws none for Wayland apps, and
+    # Droidian tells Qt not to draw its own (QT_WAYLAND_DISABLE_WINDOWDECORATION),
+    # so Qt apps had none. qtwayland's Adwaita decoration (Qt 6) takes its
+    # buttons from the settings portal only; the portal on this desktop's own
+    # bus serves its own database, so they show (Qt 5 has no adwaita plugin
+    # and falls back to one of its own, which has buttons too).
+    unset QT_WAYLAND_DISABLE_WINDOWDECORATION
+    export QT_WAYLAND_DECORATION=adwaita
+    # The input method: GNOME passes Wayland input-method traffic only to
+    # IBus, which isn't there; with fcitx5, apps use its toolkit modules
+    # (fcitx5-frontend-gtk3/gtk4/qt6) and XIM, and stone-desktop-im.service
+    # runs fcitx5 on this desktop
+    [ "$im" = auto ] && { command -v fcitx5 > /dev/null && im=fcitx5 || im=none; }
+    if [ "$im" = fcitx5 ]; then
+      export GTK_IM_MODULE=fcitx QT_IM_MODULE=fcitx XMODIFIERS=@im=fcitx SDL_IM_MODULE=fcitx
+    fi
+    # GStreamer apps (Clapper and others): gst-droid's hardware decoder fails
+    # to start when the stream leaves the video hardware too little (Smooth and
+    # Sharp leave nothing; Video half), and playbin then gives up ("Could not
+    # initialize supporting library") instead of decoding in software. Below
+    # 720p30's worth (108,000 macroblocks a second), it's hidden from them.
+    if [ "$vfree" -lt 108000 ]; then
+      export GST_PLUGIN_FEATURE_RANK="${GST_PLUGIN_FEATURE_RANK:+$GST_PLUGIN_FEATURE_RANK,}droidvdec:NONE"
+    fi
+    # Its own D-Bus session. On the phone's, whatever D-Bus started (apps
+    # that are DBusActivatable, like Files or Clapper; search providers;
+    # everything such an app opens) ran with the phone's environment: on the
+    # phone's screen, with the phone's sound. FuriLabs' gnome-shell patches
+    # (0002, 0007) only cover launches from the shell. This bus's daemon has
+    # the desktop's environment (its Wayland socket, sound, settings
+    # database, toolkit settings); stone-desktop-env.service adds the X
+    # display once the shell is up. The shell owns its D-Bus names on it
+    # (GNOME_SHELL_SKIP_DBUS=0: notifications, screenshots, extensions,
+    # org.gnome.Shell), and its apps have their own settings portal, fcitx5
+    # and so on. The daemon is in this service and goes with it.
+    mkdir -p "${BUS%/*}"
+    rm -f "$BUS"
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"
+    WAYLAND_DISPLAY=wayland-1 PATH="$S/bin:$PATH" \
+      XDG_DATA_DIRS="$S/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}" \
+      dbus-daemon --session --address="$DBUS_SESSION_BUS_ADDRESS" --fork --nopidfile
+    export GNOME_SHELL_SKIP_DBUS=0
     NESTED_RES="${w}x${h}@${rate}" exec "$L/nested-run.sh" ;;
   audio)
     [ "$audio" = pc ] || exit 0
@@ -109,7 +212,8 @@ case "$1" in
     while [ -z "$(sink_module)" ] && [ $i -lt 30 ]; do i=$((i + 1)); sleep 1; done
     exec "$L/stone-audio" -l "$listen" -d "$SINK.monitor" ;;
   cast)
-    # the nested shell's screencast service, once it's up
+    # the nested shell's screencast service, on its D-Bus session, once it's up
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"
     gdbus wait --session --timeout 60 io.furios.Mutter.ScreenCast || exit 1
     exec "$L/stone-cast" -n -l "$listen" -w "$w" -h "$h" -r "$rate" -b "$bitrate" ;;
   input)
@@ -119,7 +223,7 @@ case "$1" in
     done
     exec "$L/stone-input" -l "$listen" ;;
   show)
-    echo "mode=$mode ${w}x${h}@${rate} scale=$scale listen=$listen bitrate=$bitrate audio=$audio" ;;
+    echo "mode=$mode ${w}x${h}@${rate} scale=$scale listen=$listen bitrate=$bitrate audio=$audio im=$im" ;;
   *)
-    echo "usage: $0 shell|cast|input|audio|sink-up|sink-down|stop-apps|show" >&2; exit 2 ;;
+    echo "usage: $0 shell|cast|input|audio|env|im|sink-up|sink-down|stop-apps|power-hold|power-release|show" >&2; exit 2 ;;
 esac

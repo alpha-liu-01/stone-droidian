@@ -1,0 +1,24 @@
+Source: stone-desktop-apps
+Section: metapackages
+Priority: optional
+Maintainer: stone-droidian <stone@localhost>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+
+Package: stone-desktop-apps
+Architecture: all
+Depends: ${misc:Depends}, stone-desktop, nautilus, gnome-system-monitor, baobab,
+ gnome-disk-utility, gnome-tweaks, gnome-font-viewer, gnome-characters
+Description: desktop apps for stone's external desktop
+ The apps a desktop expects that Droidian's phone set lacks (it has
+ Console, Text Editor, Calculator, Loupe, Papers, Archive Manager and
+ Portfolio):
+  - Files (Nautilus);
+  - System Monitor;
+  - Disk Usage Analyzer (Baobab);
+  - Disks;
+  - Tweaks (fonts, title bar buttons, extensions);
+  - Fonts and Characters.
+ Depends rather than Recommends: Droidian's apt installs no recommended
+ packages. Files brings GNOME's file indexer (localsearch), which indexes
+ the home folder in the background.

@@ -25,7 +25,9 @@ On the phone
 
   Settings: the "External Desktop" app (stone-desktop-settings), on the
   phone or on the external desktop itself:
-    - Resolution and rate: Smooth (1360x768 at 120 Hz, the default), Sharp
+    - Resolution and rate: Smooth (1360x768 at 120 Hz, the default), Video
+      (1360x768 at 60 Hz: half of the video hardware, the other half left for
+      chromium-stone's hardware decoder, up to 1080p30 or 720p60), Sharp
       (1920x1080 at 60 Hz), sizes that fit the PC's screen (stone-view
       reports it), or any size; the rate is capped at what the phone's
       encoder takes at that size (489,600 macroblocks a second).
@@ -41,6 +43,28 @@ On the phone
   phone's), so its text size, theme, wallpaper or extensions don't change
   the phone's. GNOME Settings opened on the external desktop changes it;
   its Displays panel shows the phone's screen, not the external one.
+
+  The external desktop has a D-Bus session of its own, which its shell and
+  apps use ($XDG_RUNTIME_DIR/stone-desktop/bus): apps that D-Bus starts
+  (Files, Clapper, search providers, "open with") open on it, with its
+  sound; its notifications show there; it has its own settings portal and
+  fcitx5. The phone's session services aren't shared: its keyring, drives
+  mounted on the phone, calls.
+
+  Apps on the external desktop get a desktop's settings where the phone's
+  differ: window buttons (button-layout, in the desktop's own database),
+  GTK 4 without the settings portal (it serves the phone's settings), and
+  Qt title bars (Adwaita, with the desktop's buttons from its own settings
+  portal; Droidian turns them off for the phone).
+
+  Input method (im= in the settings file; auto, the default, is fcitx5 when
+  it's installed): GNOME passes Wayland input methods only to IBus, which
+  Droidian doesn't run, so the desktop's apps use fcitx5's toolkit modules
+  (install fcitx5-frontend-gtk3, fcitx5-frontend-gtk4, fcitx5-frontend-qt6)
+  and stone-desktop-im.service runs fcitx5 on the desktop. One fcitx5 serves
+  the D-Bus session the phone shares; it moves to the desktop while it
+  runs. The Input Method Panel extension (kimpanel) shows its candidates in
+  the desktop's shell.
 
   The settings file: ~/.config/stone/desktop, KEY=VALUE lines (the app
   writes them; the quick setting writes mode=):

@@ -1,0 +1,52 @@
+From b04d22a476ed39506627e2cf1269aec1fa009dbd Mon Sep 17 00:00:00 2001
+From: alpha-liu-01 <116528196+alpha-liu-01@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 13:50:22 -0500
+Subject: [PATCH] user: Stop dozing when screen-off-power-saving is turned off
+
+A doze that had begun (the screen off) went on freezing apps and
+services every few minutes after screen-off-power-saving was turned
+off, until the screen came on. With the setting off the system side
+doesn't pass the screen state on, so it never came. stone's external
+desktop turns the setting off while it runs (stone-desktop 7), and its
+shell, stream and input services were frozen.
+
+When the setting goes off while dozing, stop dozing at once (apps and
+services thawed, the modem's power saving undone) and put the little
+cluster and Bluetooth power saving back.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ user/manager.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/user/manager.c b/user/manager.c
+index 5bf3a61..139384d 100644
+--- a/user/manager.c
++++ b/user/manager.c
+@@ -41,6 +41,23 @@ on_setting_changed (Settings   *settings,
+ 
+     if (g_strcmp0 (key, "screen-off-power-saving") == 0) {
+         self->priv->screen_off_power_saving = g_variant_get_boolean (value);
++
++        /* Turned off while dozing (the screen off): stop now. A doze that had
++         * begun went on freezing apps and services every few minutes until the
++         * screen came on, and with the setting off the system side doesn't pass
++         * the screen state on, so it never ended. */
++        if (!self->priv->screen_off_power_saving) {
++            Dozing *dozing = dozing_get_default ();
++
++            if (dozing_is_active (dozing)) {
++                bus_set_value (bus,
++                               "little-cluster-powersave",
++                               g_variant_new ("b", FALSE));
++                dozing_stop (dozing);
++            }
++            if (self->priv->bluetooth_power_saving)
++                bluetooth_set_powersave (self->priv->bluetooth, FALSE);
++        }
+     } else if (g_strcmp0 (key, "bluetooth-power-saving") == 0) {
+         self->priv->bluetooth_power_saving = g_variant_get_boolean (
+             value
+-- 
+2.53.0
+

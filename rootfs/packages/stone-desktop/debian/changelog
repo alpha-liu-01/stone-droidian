@@ -1,3 +1,67 @@
+stone-desktop (12) unstable; urgency=medium
+
+  * Qt apps on the external desktop get GNOME's title bar (qtwayland's
+    Adwaita decoration) instead of bradient: it takes its buttons from the
+    settings portal, and the portal on the desktop's own D-Bus session
+    serves the desktop's database, so they show.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 17:25:00 -0500
+
+stone-desktop (11) unstable; urgency=medium
+
+  * The external desktop has a D-Bus session of its own (a dbus-daemon in
+    stone-desktop.service, with the desktop's environment). On the phone's,
+    whatever D-Bus started (DBusActivatable apps such as Files and Clapper,
+    search providers, everything such an app opened) ran with the phone's
+    environment: on the phone's screen, with the phone's sound. Its shell
+    owns its names there (GNOME_SHELL_SKIP_DBUS=0): notifications,
+    screenshots, extensions, its own settings portal and fcitx5.
+    stone-desktop-env.service adds its X display to the session once the
+    shell is up. Needs gnome-shell 48.4-1+stone5 (patch 0011).
+  * GStreamer apps decode in software when the stream leaves the video
+    hardware too little (gst-droid's decoder hidden: it failed to start, and
+    playbin gave up instead of falling back).
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 16:50:00 -0500
+
+stone-desktop (10) unstable; urgency=medium
+
+  * Window buttons on the external desktop: its database gets
+    button-layout 'appmenu:minimize,maximize,close' while it holds the
+    phone's 'appmenu:' (Firefox and other GTK apps drawing their own title
+    bars had none); GTK 4 apps skip the settings portal, which serves the
+    phone's settings to the whole D-Bus session (GDK_DEBUG=no-portals: the
+    desktop's own buttons and style); Qt apps draw their title bars
+    (QT_WAYLAND_DISABLE_WINDOWDECORATION unset, the bradient decoration,
+    whose buttons don't come from the portal).
+  * The input method (im=auto|fcitx5|none): with fcitx5 installed, the
+    desktop's apps get its toolkit modules (GTK_IM_MODULE, QT_IM_MODULE,
+    XMODIFIERS) and stone-desktop-im.service runs fcitx5 on the desktop's
+    Wayland and X displays; GNOME passes Wayland input methods only to
+    IBus. Suggests fcitx5's GTK and Qt frontends.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 15:50:00 -0500
+
+stone-desktop (9) unstable; urgency=medium
+
+  * stone-cast stamps each frame with its real time instead of 1/FPS steps.
+    Frames come only when the desktop changes; stamped 1/120 s apart, the
+    encoder's rate control swung between QP 1 and QP 51 for seconds while a
+    video played (big blocks of colour that cleared up a few seconds later).
+    With real times the worst frame on the same video was QP 20. -F keeps
+    the fixed steps; -o FILE also writes the stream to a file.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 15:30:00 -0500
+
+stone-desktop (8) unstable; urgency=medium
+
+  * A Video preset (mode=video, 1360x768 at 60 Hz) in the settings window:
+    the stream takes half of the video hardware, and chromium-stone's
+    hardware decoder gets the other half (up to 1080p30 or 720p60); Smooth
+    and Sharp give all of it to the stream.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 14:30:00 -0500
+
 stone-desktop (7) unstable; urgency=medium
 
   * No screen-off power saving while the external desktop runs: with the

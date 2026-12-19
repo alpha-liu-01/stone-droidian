@@ -52,7 +52,9 @@ install: all
 	install -m 644 30_stone-desktop.gschema.override $(DESTDIR)$(SCHEMADIR)/
 	install -m 644 systemd/stone-desktop.service systemd/stone-cast.service \
 	  systemd/stone-input.service systemd/stone-audio.service \
-	  systemd/stone-desktop-power-restore.service $(DESTDIR)$(UNITDIR)/
+	  systemd/stone-desktop-power-restore.service systemd/stone-desktop-im.service \
+	  systemd/stone-desktop-env.service \
+	  $(DESTDIR)$(UNITDIR)/
 	install -d $(DESTDIR)$(UNITDIR)/default.target.wants
 	ln -sf ../stone-desktop-power-restore.service $(DESTDIR)$(UNITDIR)/default.target.wants/
 

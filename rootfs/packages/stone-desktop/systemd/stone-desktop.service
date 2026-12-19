@@ -2,7 +2,7 @@
 Description=stone external desktop (GNOME Shell beside Phosh)
 Documentation=file:///usr/share/doc/stone-desktop/README
 # the screen stream, the keyboard and mouse from the PC, the sound to it
-Wants=stone-cast.service stone-input.service stone-audio.service
+Wants=stone-cast.service stone-input.service stone-audio.service stone-desktop-env.service stone-desktop-im.service
 
 [Service]
 Type=simple
