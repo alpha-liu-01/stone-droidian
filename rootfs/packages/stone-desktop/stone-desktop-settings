@@ -132,10 +132,12 @@ class Window(Adw.ApplicationWindow):
         screen = Adw.PreferencesGroup(
             title='Screen',
             description='Applies when the external desktop starts: changing it '
-                        'restarts the desktop, and its windows close. Video leaves '
-                        'half of the phone\'s video hardware to play videos '
-                        '(Chromium, up to 1080p30 or 720p60); Smooth and Sharp '
-                        'give all of it to the stream.')
+                        'restarts the desktop, and its windows close. This phone\'s '
+                        'video hardware does about one 1080p60 stream in all, shared '
+                        'by the external desktop\'s stream and any video played: '
+                        'Smooth and Sharp give all of it to the stream; Video leaves '
+                        'half to play videos (Chromium up to 1080p30 or 720p60, '
+                        'Android apps on the phone).')
         page.add(screen)
 
         self.modes = []

@@ -11,11 +11,17 @@
 //   desktop's own sink (PULSE_SINK, the sound going to the PC), with GNOME's
 //   on-screen level; media keys go to its media players (MPRIS); the mic mute
 //   key mutes its microphone (PULSE_SOURCE, the PC's microphone).
+// - Android apps (Andromeda) hidden from the app grid, search and the dock:
+//   their launcher (andromeda app launch) finds Android through the phone's
+//   own D-Bus session, and Android draws on the phone's screen; from this
+//   desktop, which has a D-Bus session of its own, it waited 5 minutes for
+//   Android and gave up ("Android did not start"). The phone keeps them.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as ParentalControlsManager from 'resource:///org/gnome/shell/misc/parentalControlsManager.js';
 import * as Volume from 'resource:///org/gnome/shell/ui/status/volume.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
@@ -49,6 +55,16 @@ const MEDIA_KEYS = {
 };
 const VOLUME_STEP = 0.05;
 
+// An Android app or one of Andromeda's own entries (its full UI, its store,
+// its APK installer): the id android.*, or a command that is andromeda's
+function isAndroid(appInfo) {
+    const id = appInfo.get_id?.() ?? '';
+    if (id.startsWith('android.'))
+        return true;
+    const cmd = appInfo.get_commandline?.() ?? '';
+    return /^(\S*\/)?andromeda(\s|$)/.test(cmd);
+}
+
 export default class StoneDesktopExtension extends Extension {
     enable() {
         this._selection = global.display.get_selection();
@@ -71,9 +87,23 @@ export default class StoneDesktopExtension extends Extension {
         }
         global.display.connectObject('accelerator-activated',
             (_d, action) => this._key(action), this);
+
+        // The shell asks this before it shows an app (the app grid, search,
+        // the dock's favourites, app menus); app-filter-changed redraws them
+        this._appFilter = ParentalControlsManager.getDefault();
+        const shouldShowApp = this._appFilter.shouldShowApp;
+        this._appFilter.shouldShowApp = function (appInfo) {
+            if (appInfo && isAndroid(appInfo))
+                return false;
+            return shouldShowApp.call(this, appInfo);
+        };
+        this._appFilter.emit('app-filter-changed');
     }
 
     disable() {
+        delete this._appFilter.shouldShowApp;   // the class's own again
+        this._appFilter.emit('app-filter-changed');
+        this._appFilter = null;
         global.display.disconnectObject(this);
         for (const action of this._actions.keys())
             global.display.ungrab_accelerator(action);

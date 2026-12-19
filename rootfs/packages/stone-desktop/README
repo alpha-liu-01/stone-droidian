@@ -68,6 +68,13 @@ On the phone
       (1920x1080 at 60 Hz), sizes that fit the PC's screen (pocketdesk-view
       reports it), or any size; the rate is capped at what the phone's
       encoder takes at that size (489,600 macroblocks a second).
+      This phone's video hardware (a Snapdragon 4 Gen 1) encodes and decodes
+      about one 1080p60 stream in all, shared by the stream and any video
+      played on the phone: in Smooth or Sharp, a video in Chromium or in an
+      Android app may not get the hardware decoder (most players then decode
+      in software), and a video holding it can keep the stream from starting
+      until it lets go. Video mode leaves half for them. Devices with bigger
+      video hardware may not run into this.
     - Scale: the values mutter takes at that size (125 %, 150 %...).
     - Text size and style: live, on the external desktop only.
     - Sound on the PC or on the phone; the stream's bitrate.
@@ -90,6 +97,11 @@ On the phone
   sound; its notifications show there; it has its own settings portal and
   fcitx5. The phone's session services aren't shared: its keyring, drives
   mounted on the phone, calls.
+
+  Android apps (Andromeda) aren't on the external desktop's app grid or in
+  its search: they open on the phone's screen, through the phone's own D-Bus
+  session, and from the desktop their launcher waited 5 minutes for Android
+  and gave up. The phone keeps them.
 
   Apps on the external desktop get a desktop's settings where the phone's
   differ: window buttons (button-layout, in the desktop's own database),

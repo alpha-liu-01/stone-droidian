@@ -1144,6 +1144,25 @@ The receivers aren't specific to stone: the protocol, the viewer and the dock wo
 - **Other phones' USB:** Droidian's own gadget (`mtp-configfs`, RNDIS) takes its USB IDs and strings from the device's Android properties, so nothing about it is common across phones. PocketDesk keeps a rule for known ports (`10-pocketdesk-stone.link`) and adds `pocketdesk-pair`: with the phone plugged in, it writes `/etc/systemd/network/10-pocketdesk-SERIAL.link` naming that phone's interface `pocketdesk0` by its USB serial number and IDs (`--list`, `--forget`). On the maintainer's PC it lists two USB network devices with the same driver, the phone and the DisplayLink dock's Ethernet, which is why pairing without naming one refuses when there are several.
 - Removed from stone-droidian once PocketDesk was installed on the PC (the maintainer's decision): `receiver/`, the receiver sources in `tools/convergence/` (`stone-view.c`, `stone-dock.c`, `stone-link*`, `Makefile.receiver`) and `tools/host-usbnet/` (now `pocketdesk-usb-host`). `stone-input.h` and `stone-audio.h` stay: they are the phone side's. The phone side's texts (the stone-desktop README and package description, the settings window, the quick setting's hint, the services' comments) name `pocketdesk-view`; `tools/phone` brings up `pocketdesk-usb` if it is there, else `stone-usb`. Earlier sections of this document keep the old names (stone-view, stone-dock, `stoneusb0`) as they were at the time.
 
+## Android apps and the external desktop (2026-12-19, `stone-desktop` 16)
+
+The maintainer asked whether Andromeda (the Android subsystem) and the external desktop harm each other. Seen: Android apps opened on the phone stay on the phone; opened from the external desktop, nothing happens.
+
+**Why nothing happens:** the Android apps' entries (`~/.local/share/applications/android.*.desktop`, written by Andromeda) run `andromeda app launch PACKAGE`. Its `maybeLaunchLater()` looks for the Android session's service on the D-Bus session bus; on the external desktop's own bus (since `stone-desktop` 11) it isn't there, so it starts `andromeda-session.service` (already running: nothing changes) and waits for Android to be unlocked, a signal that comes only on the phone's bus, for up to 5 minutes (`SESSION_START_TIMEOUT_SEC`), then notifies "Android did not start". Seen: the launch from the desktop (01:54:39, `WAYLAND_DISPLAY=wayland-1`, the desktop's bus and sink) still waiting minutes later; `andromeda status` from the desktop's environment works (it asks the container) and shows Android drawing on `wayland-0`.
+
+**What doesn't harm either side:**
+- The Android session runs as a systemd user service (`andromeda-session.service`) with the phone session's environment: nothing launched from the desktop moves it to the desktop's display, and `stop-apps` (processes on `wayland-1`) never ends it.
+- The phone's screen going off when a receiver connects is an ordinary screen-off for Android ("Screen state: Off"); screen-off power saving being off while the desktop runs means Android isn't dozed either (some battery).
+- Memory, with both running: 4.0 GB of 7.4 GB available, no memory pressure (`/proc/pressure/memory`); the desktop about 440 MB, Android about 1–1.5 GB (`system_server`, its system UI, settings, zygote).
+- Sound, microphone and clipboard are separate: Android uses the phone's.
+
+**The shared resource:** the video hardware. On this phone (Venus, Snapdragon 4 Gen 1) encoding and decoding share about one 1080p60 stream (489,600 macroblocks a second). Andromeda can use the host's Qualcomm Codec2 store (`c2.qti.avc.encoder` was created in testing; playback in Android untested). In Smooth or Sharp the stream takes all of it: a video in Chromium or an Android app may then not get the hardware decoder (most players decode in software instead), and a video holding the hardware can keep the stream's encoder from starting until it lets go (stone-cast retries). Video mode leaves half. Phones with bigger video hardware may not run into this.
+
+**`stone-desktop` 16:**
+- The stone desktop extension hides Android apps and Andromeda's own entries (its full UI, its store, its APK installer: the id `android.*`, or a command that is `andromeda`) from the external desktop's app grid, search, dock and app menus: it wraps the shell's `ParentalControlsManager.shouldShowApp()`, which they all ask, and emits `app-filter-changed` so they redraw; disabling puts the class's own back. The phone (Phosh doesn't load the extension) keeps them. An APK opened in the desktop's Files would still go to Andromeda's installer and wait the same way.
+- The settings window's Screen description and the README explain the video hardware's sharing, as this phone's limit.
+- Checked by the maintainer (installed, the desktop restarted): the Android apps are gone from the external desktop's app grid; the phone keeps them.
+
 ## Found: phoc crashed once when the desktop stopped (2026-12-18, open)
 
 **Seen:** stopping the external desktop from the tile took the whole phone session down; it came back at the lock screen.

@@ -10,7 +10,8 @@
 #   mode=smooth      1360x768 at 120 Hz (the most the hardware encoder takes
 #                    at 120 frames a second; the default)
 #   mode=video       1360x768 at 60 Hz: half of the video hardware, leaving
-#                    the other half for Chromium's hardware decoder
+#                    the other half for playing video (Chromium's hardware
+#                    decoder, Android apps)
 #   mode=sharp       1920x1080 at 60 Hz
 #   mode=WxH@RATE    another size; the rate is capped at what the encoder
 #                    takes at that size (489,600 macroblocks a second)

@@ -1,3 +1,17 @@
+stone-desktop (16) unstable; urgency=medium
+
+  * Android apps (Andromeda) are off the external desktop's app grid, search
+    and dock (the stone desktop extension): they open on the phone's screen
+    through the phone's own D-Bus session, and from the desktop's session
+    their launcher waited 5 minutes for Android and gave up ("Android did
+    not start"). The phone keeps them.
+  * The settings window and the README say that this phone's video hardware
+    is shared by the stream and any video played (Chromium, Android apps):
+    Video mode leaves half for playing.
+  * The PC's receiver is PocketDesk now (pocketdesk-view); texts updated.
+
+ -- stone-droidian <stone@localhost>  Sat, 19 Dec 2026 02:10:00 -0500
+
 stone-desktop (15) unstable; urgency=medium
 
   * stone-cast encodes at most as many frames a second as the receiver's
