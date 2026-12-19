@@ -1,10 +1,11 @@
 [Unit]
-Description=stone external desktop: screen-off power saving back on after a stop it missed
+Description=stone external desktop: screen-off power saving and the phone's idle timeout back after a stop it missed
 Documentation=file:///usr/share/doc/stone-desktop/README
 # stone-desktop.service turns mobile-power-saver's screen-off power saving off
 # while it runs and back on when it stops; if the phone went down meanwhile,
 # this puts it back at the next login. Nothing to do otherwise.
-ConditionPathExists=%h/.local/state/stone/screen-off-power-saving
+ConditionPathExists=|%h/.local/state/stone/screen-off-power-saving
+ConditionPathExists=|%h/.local/state/stone/idle-delay
 
 [Service]
 Type=oneshot

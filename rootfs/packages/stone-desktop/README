@@ -29,6 +29,20 @@ On the phone
   give the door the same one (systemctl --user edit
   stone-desktop-door.socket).
 
+  With the PC's stone-view (protocol version 1, a hello on each connection):
+    - the clipboard both ways, text and images: copied on the PC, it reaches
+      the desktop when stone-view's window gets the focus; copied on the
+      desktop, it reaches the PC at once. The stone desktop extension
+      (stone-desktop@stone-droidian, kept on in the desktop's own database)
+      gives stone-input the desktop's clipboard over its own D-Bus session.
+    - the keyboard's volume, mute, media and mic mute keys act on the
+      external desktop (the extension: its sound, with GNOME's on-screen
+      level; its media players; its microphone). Whether they reach
+      stone-view depends on the PC's desktop, which may keep them.
+    - the PC's microphone, as the desktop's "PC microphone" source
+      (stone-desktop-mic, the default for its apps): stone-view records only
+      while an app on the desktop records. stone-view -M: never.
+
   While it runs, the phone's screen can go off: mobile-power-saver's
   screen-off power saving (which froze the desktop and its apps, and capped
   the CPUs) is turned off when it starts and back on when it stops
@@ -36,6 +50,10 @@ On the phone
   down meanwhile, stone-desktop-power-restore.service turns it back on at the
   next login. Start the desktop with the screen on: a doze that has already
   begun goes on until the screen is on again.
+
+  With phone_screen=off (the default), the phone's idle timeout is also 60 s
+  while the desktop runs, unless it is shorter: a phone woken meanwhile goes
+  off again by itself. Its own timeout comes back when the desktop stops.
 
   Settings: the "External Desktop" app (stone-desktop-settings), on the
   phone or on the external desktop itself:

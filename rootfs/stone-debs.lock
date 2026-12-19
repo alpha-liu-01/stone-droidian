@@ -67,7 +67,7 @@ libmutter-16-0 48.4-2+stone6 5f55599daac6f8148756493153c4ee2ba1f3fb5920408886f9d
 mutter-common 48.4-2+stone6 fdd6a9849f0a623062f36bb5078319a0f4059305fa24f01c585abb2fa4ce292c mutter-common_48.4-2+stone6_all.deb
 mutter-common-bin 48.4-2+stone6 d084fda1630be49fd5e7c7fd1e80fa0d273f45c853ac6a858bacb2ca5d33a6ef mutter-common-bin_48.4-2+stone6_arm64.deb
 gir1.2-mutter-16 48.4-2+stone6 702f398ba279cebd5ec0ceb7c8074a97134056c87c84557cec6989931f2f0f69 gir1.2-mutter-16_48.4-2+stone6_arm64.deb
-stone-desktop 13 de45098cdd6f2ffac77e1174abc9082a52754bf585d8c6aca6fceeef2e1f5ced stone-desktop_13_arm64.deb
+stone-desktop 14 c633559b135e84fd9f3cda2637709b6099507232c818347a017ac07244374168 stone-desktop_14_arm64.deb
 stone-desktop-apps 2 851f637c31830eec3efe1099b781666e0f6b62fde9ec4a8d214dfd8113af1190 stone-desktop-apps_2_all.deb
 chromium-stone 156.0.8078.47+stone3 e82ba6430799b4ddaf3e8eea55d3fb2d64ecb43d0c692f1794f3b0f29772e1cd chromium-stone_156.0.8078.47+stone3_arm64.deb
 phosh-stone-desktop-quick-setting 2 6d2f5e69a81d6205d6f1a45dfbddd78d0636ef066cc4623eceac5d6c79427b64 phosh-stone-desktop-quick-setting_2_arm64.deb

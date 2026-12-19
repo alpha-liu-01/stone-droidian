@@ -1,3 +1,25 @@
+stone-desktop (14) unstable; urgency=medium
+
+  * The phone's screen goes off by itself while the desktop runs
+    (phone_screen=off): the phone's idle timeout is 60 s meanwhile, unless
+    it is shorter, and comes back afterwards (also after a crash, through
+    stone-desktop-power-restore.service).
+  * Protocol version 1 with stone-view: a hello on the input and sound
+    connections, so each side uses only what both support.
+  * The clipboard both ways (text and PNG images), through the new stone
+    desktop extension on the nested shell (org.stone.Desktop on the
+    desktop's own D-Bus session) and stone-input.
+  * The keyboard's volume, mute, media and mic mute keys on the external
+    desktop (the extension: its own sink with GNOME's on-screen level, its
+    media players, its microphone).
+  * The PC's microphone: stone-view records it only while an app on the
+    desktop records, and stone-audio plays it into a virtual source,
+    PC-microphone (stone-desktop-mic, PULSE_SOURCE for the desktop's apps).
+  * stone-input and stone-audio listen at once and wait for the desktop: a
+    receiver connecting while it starts waits instead of being refused.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 22:00:00 -0500
+
 stone-desktop (13) unstable; urgency=medium
 
   * Start on connect: stone-desktop-door.socket (TCP 5601 on the USB

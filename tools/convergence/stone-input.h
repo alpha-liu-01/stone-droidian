@@ -1,6 +1,16 @@
-/* stone-input's wire format: what stone-view sends to stone-input over TCP
- * (docs/desktop-convergence.md, route C). Fixed 24-byte messages, little
- * endian, one per event; stone-input replies only to pings.
+/* stone-input's wire format: the control connection between stone-view (the
+ * receiver) and stone-input on the phone, over TCP (docs/desktop-convergence.md,
+ * route C). 24-byte messages, little endian.
+ *
+ * Protocol version 1 (STONE_PROTOCOL_VERSION) adds, on this connection:
+ * - SI_HELLO: the receiver's first message; the phone answers with its own.
+ *   Each side uses only what both support (the capability bits). A phone
+ *   without version 1 doesn't answer: the receiver then sends only version 0
+ *   messages (input, pings, SI_SCREEN).
+ * - SI_CLIPBOARD, both ways: the message is followed by `a` bytes, the
+ *   clipboard's contents. Only after both hellos named STONE_CAP_CLIPBOARD.
+ * and on the audio connection (stone-audio.h): the receiver's microphone.
+ * The stream (TCP 5600) and the door (5601) are unchanged.
  */
 #ifndef STONE_INPUT_H
 #define STONE_INPUT_H
@@ -26,7 +36,29 @@ enum {
   SI_SCREEN = 7,       /* the receiver's screen: a, b its size in pixels,
                           state its refresh rate in Hz (0: unknown); sent on
                           connecting and when the window changes screens */
+  SI_HELLO = 8,        /* version 1: a the sender's protocol version, b its
+                          STONE_CAP_* bits; the receiver's first message, and
+                          the phone's answer */
+  SI_CLIPBOARD = 9,    /* version 1, both ways: state the kind
+                          (SI_CLIP_TEXT, SI_CLIP_PNG), a the length of the
+                          contents that follow (at most STONE_CLIP_MAX) */
 };
+
+#define STONE_PROTOCOL_VERSION 1
+
+enum {
+  STONE_CAP_CLIPBOARD = 1 << 0,   /* SI_CLIPBOARD */
+  STONE_CAP_MIC = 1 << 1,         /* the microphone (on the audio connection) */
+  STONE_CAP_MEDIA_KEYS = 1 << 2,  /* the phone acts on volume and media keys
+                                     (sent as SI_KEY like any other key) */
+};
+
+enum {
+  SI_CLIP_TEXT = 1,    /* UTF-8 text */
+  SI_CLIP_PNG = 2,     /* an image, as PNG */
+};
+
+#define STONE_CLIP_MAX (16 * 1024 * 1024)
 
 enum {
   SI_SCROLL_WHEEL = 0,       /* the values of wl_pointer.axis_source */

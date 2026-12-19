@@ -783,12 +783,12 @@ The maintainer's list, with what was found for each and what's planned. They are
    - Available from the archive: Nautilus (Files), System Monitor, Disk Usage Analyzer, Disks.
    - **Plan:** a `stone-desktop-apps` metapackage that recommends them, checked with `apt-get -s` first so nothing of Droidian's is removed.
 5. **More, found along the way:**
-   1. The PC keyboard's volume and media keys on the external desktop.
-   2. Copy and paste between the PC and the external desktop.
+   1. The PC keyboard's volume and media keys on the external desktop. *`stone-desktop` 14 (below).*
+   2. Copy and paste between the PC and the external desktop. *`stone-desktop` 14 (below).*
    3. Notifications from the external desktop's apps show on the phone (since gnome-shell 0008); while the desktop runs, they may belong on it.
    4. With the phone's screen off: check that the external desktop keeps full speed (mobile-power-saver's power profile, CPU limits), and turn the phone's screen off by itself while the desktop runs. *Partly done (Polishing 3, "Found while testing"): it froze the whole desktop; `stone-desktop` 7 turns screen-off power saving off while it runs. Done in `stone-desktop` 13 (below): the screen goes off when a receiver connects.*
    5. Start on connect: start the external desktop when a receiver connects (socket activation), and stop it some time after the receiver goes away. *Done: `stone-desktop` 13 (below).*
-   6. The PC's microphone, for calls and meetings on the external desktop.
+   6. The PC's microphone, for calls and meetings on the external desktop. *`stone-desktop` 14 (below).*
    7. The receiver as a package: `stone-view` for PCs (a .deb or Flatpak), and later a single-board computer's image. *The maintainer (2026-12-18): the board has to be very cheap next to a $75–100 phone, an RK3566 or even an RK3528: little CPU, but hardware decoders. So that receiver decodes in hardware (V4L2 or Rockchip's MPP), shows the decoded NV12 buffers on a KMS plane with no copy and no desktop, and reads its keyboard and mouse with evdev; it shares only the protocol and the connection logic with the GTK one.*
    8. The remaining delay on the PC: about 12 ms from a decoded picture to the screen.
    9. Wi-Fi as the transport (route D), with Opus for the sound.
@@ -1039,6 +1039,37 @@ The maintainer's choices: Chromium and the desktop apps go into the image; then 
 - Not checked yet: a click in stone-view's window after stopping the desktop from the phone, and a real cable pull.
 
 **Found by the maintainer: plugged in again, stone-view kept waiting for the phone.** The computer's end of the USB network never came up by itself: the phone's MAC is random on every boot, so the `stone-usb` profile matched no device and didn't autoconnect, and `tools/phone` brought it up by hand. Without 10.15.19.100 the connections went out through the default route and timed out. `tools/host-usbnet` fixes it on the computer: `10-stone-usbnet.link` (systemd) names the interface `stoneusb0` by its USB strings (`ID_VENDOR=stone-droidian`, `ID_MODEL=usbnet`), and `install.sh` ties `stone-usb` to `stoneusb0` with autoconnect. (The dock's Ethernet uses the same `cdc_ncm` driver, so the driver alone couldn't tell them apart.) A receiver package or a single-board computer's image needs the same.
+
+## Protocol version 1: clipboard, keys, microphone, reconnects (2026-12-18, `stone-desktop` 14)
+
+The maintainer's list: the phone's screen off by itself while the desktop runs, the clipboard both ways, media and volume keys, the receiver's microphone, a version handshake (so the single-board computer's receiver is written once against a settled protocol), and smoother reconnects.
+
+**The phone's screen.** Its idle timeout is 0 (never), so a phone woken during a session stayed on. While the desktop runs (`phone_screen=off`), `power-hold` sets `org.gnome.desktop.session idle-delay` to 60 s unless it is shorter, keeping the phone's own value in `~/.local/state/stone/idle-delay`; `power-release` puts it back (unless it was changed meanwhile), and so does `stone-desktop-power-restore.service` after a crash. Checked first: with the delay changed live to 10 s, phosh's screen saver went active 10 s later.
+
+**The protocol** (written down in `stone-input.h` and `stone-audio.h`):
+- Version 1, capability bits (clipboard, microphone, media keys). The receiver says hello first on the input connection (`SI_HELLO`) and on the sound connection (an `SAHI` chunk); the phone answers each. An older phone doesn't answer, and the receiver then sends nothing new; an older receiver never says hello, and the phone sends it nothing new. The stream and the door are unchanged.
+- **Clipboard**, on the input connection, both ways: `SI_CLIPBOARD` with the kind (UTF-8 text or PNG) and the length, then the contents (at most 16 MiB). Each side remembers what it sent and what it got, so nothing echoes back.
+- **Microphone**, on the sound connection: the phone tells the receiver when an app on the desktop starts and stops recording from its microphone (`SMON`), and the receiver sends 48 kHz mono PCM (`SMIC`) only in between, so the PC's microphone is open only while it's used.
+- **Keys** stay ordinary keys (`SI_KEY`); the phone acts on them.
+
+**On the phone:**
+- *The stone desktop extension* (`stone-desktop@stone-droidian`, in the package; the helper keeps it in the desktop's own `enabled-extensions`). GNOME's media keys belong to gnome-settings-daemon, which doesn't run for this desktop, and mutter offers no clipboard protocol to other programs. The extension owns `org.stone.Desktop` on the desktop's own D-Bus session: `ClipboardChanged(mime, data)` when an app copies (from `Meta.Selection`, Wayland and X11 apps alike), `SetClipboard(mime, data)`. It grabs the volume, mute, play, pause, stop, next, previous and mic mute keys: volume changes the desktop's own sink (`PULSE_SINK`) in 5 % steps with GNOME's on-screen level, media keys go to a playing MPRIS player (else the first), mic mute mutes `PULSE_SOURCE`.
+- *stone-input* now runs on a GLib main loop: it answers the hello and relays the clipboard between the receiver and the extension.
+- *stone-audio* answers its hello, watches the desktop microphone's recording streams (libpulse subscription) and plays the receiver's microphone into `stone-desktop-mic-sink`, a null sink whose monitor is remapped as `stone-desktop-mic` ("PC-microphone"), the desktop's default source (`PULSE_SOURCE`). The helper matches PulseAudio modules by exact argument now (`sink_name=stone-desktop` also matched `stone-desktop-mic-sink`).
+- *Reconnects:* stone-input and stone-audio listen first and then wait for the nested desktop's display or sink; a receiver connecting while the desktop starts waits in the backlog instead of being refused.
+
+**stone-view:** says hello on both connections; sends the PC's clipboard when it changes (Wayland gives a window the clipboard when it has the focus) and right after the phone's hello; puts the desktop's into the PC's; records the default input only between the phone's microphone messages (`-M`: never); and after the stream comes back, connects input and sound at once and then every quarter second for five seconds (before, every 2 s, with "Connection refused; view only for now").
+
+**Checked on the phone** (a test copy on spare ports, so the maintainer's viewer stayed connected; Python clients on the PC):
+- Hello: the phone answered protocol 1, capabilities 0x7.
+- Clipboard from the PC: an X11 app on the desktop read "copied on the PC …". Copied on the desktop: it reached the client as `SI_CLIPBOARD` at once. (First try: GJS rejects `@` in a variant signature; the signal is built from child variants now.)
+- Volume keys as `SI_KEY` 115/114: the desktop's sink went 66 % → 76 % → 71 %.
+- Microphone: hello answered, "no app records"; `parecord` on `stone-desktop-mic` → "an app records"; a 1 kHz tone sent as `SMIC` was recorded (RMS 8485 for a 12000-peak sine); recorder gone → "no app records".
+- A control connection made while the desktop restarted was accepted as soon as the new stone-input started (before the desktop was up) and answered 0.8 s later.
+
+**Checked by the maintainer** (installed, with the new stone-view): the clipboard both ways, text and images; the PC keyboard's volume, mute and media keys on the desktop (GNOME's volume level shown there, play and pause reaching the player); the phone going dark and locking a minute after being woken during a session; input and sound coming back with the picture after desktop restarts, without "view only". The microphone wasn't checked by hand: the PC has no microphone.
+
+**stone-view's microphone, checked with a tone:** PipeWire's PulseAudio layer has no `module-sine-source`, so a 440 Hz tone (amplitude 6000) played into a temporary null sink on the PC was the input (`PULSE_SOURCE=….monitor`). A test build of stone-view used only the sound connection, on a spare port with a second stone-audio, so the maintainer's viewer kept its connections. `parecord` on the desktop's PC-microphone: stone-view was told to record and to stop, and the recording held the tone (amplitude 5018 at 440 Hz, 2 at 300 and 1000 Hz). It also held a constant offset: the maintainer's own viewer recorded too, from the PC's default input, the dock's S/PDIF input, which gives a constant value with nothing connected (23552 when the tone source was missing and stone-view fell back to it). On a PC without a microphone, `stone-view -M` keeps it out.
 
 ## Found: phoc crashed once when the desktop stopped (2026-12-18, open)
 

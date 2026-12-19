@@ -1,7 +1,7 @@
 /* stone-view: a low-latency viewer for stone-cast's H.264 stream
  * (docs/desktop-convergence.md, route C).
  *
- *   stone-view [-H HOST] [-f] [-T THREADS] [-m [-K]] [-n] [-c] [-A] [-a MS]
+ *   stone-view [-H HOST] [-f] [-T THREADS] [-m [-K]] [-n] [-c] [-A] [-a MS] [-M]
  *
  * - The stream is cut into frames at stone-cast's access unit delimiters and
  *   each frame is decoded (libavcodec, low delay) as soon as its last byte is
@@ -36,7 +36,19 @@
  *   says what it's waiting for.
  * - When the stream closes (the external desktop restarted, or the phone
  *   went away), the last picture stays and the stream is connected again
- *   every second; input and sound reconnect by themselves too.
+ *   every second; input and sound reconnect by themselves too, at once and
+ *   then every quarter second for five seconds after the stream is back
+ *   (the phone's services listen before the desktop is up), then every 2 s.
+ * - Protocol version 1 (stone-input.h, stone-audio.h): a hello on the input
+ *   and sound connections; with a phone that answers:
+ *   - the clipboard both ways, text and images (PNG): what is copied on the
+ *     PC goes to the phone when the window gets the focus (Wayland gives a
+ *     window the clipboard only then), and what is copied on the external
+ *     desktop comes here;
+ *   - the microphone: recorded from the PC's default input only while an
+ *     app on the external desktop records (the phone says when), 48 kHz
+ *     mono, on the sound connection. -M: never.
+ *   - the volume and media keys go as keys; the phone acts on them.
  * - -n  no input (view only)
  * - -f  fullscreen
  * - -m  measure: with stone-cast -m, udp-time-echo.py and latency-clock.py on
@@ -110,6 +122,7 @@ static gboolean on_socket(gint fd, GIOCondition cond, gpointer data);
 static void connect_input(int quiet);
 static void connect_audio(int quiet);
 static void report_current_screen(void);
+static void links_now(void);
 static uint8_t *buf;
 static size_t cap = 1 << 22, len;
 
@@ -128,7 +141,12 @@ static int evdelay_us[MAXS], rtt_us[MAXS], n_evdelay, n_rtt;
 static int key_probe, probes_sent, probe_base = -1, cur_keys = -1, last_dec_keys = -1, last_pres_keys = -1;
 static gint64 probe_sent_us[PROBES];
 
-static int audio = 1, audio_target_ms = 30;
+static int audio = 1, audio_target_ms = 30, no_mic;
+static uint32_t phone_version, phone_caps;   /* the phone's SI_HELLO */
+static uint64_t clip_sent, clip_got;         /* hashes: what went, what came */
+static pthread_mutex_t audio_send_lock = PTHREAD_MUTEX_INITIALIZER;
+static int audio_fd = -1;                    /* the sound connection */
+static volatile int mic_run;                 /* the microphone thread records */
 static pthread_mutex_t audio_lock = PTHREAD_MUTEX_INITIALIZER;
 static int heard_ms[MAXS], n_heard, audio_dropped, audio_chunks;
 static int in_dec_ms[MAXS], in_pres_ms[MAXS], n_in_dec, n_in_pres;
@@ -329,8 +347,7 @@ static gboolean try_reconnect(gpointer data) {
   set_status(NULL);
   printf("stream: connected\n");
   fflush(stdout);
-  if (want_input) connect_input(1);
-  report_current_screen();
+  links_now();
   return G_SOURCE_REMOVE;
 }
 
@@ -342,8 +359,28 @@ static gboolean stream_lost(void) {
   return G_SOURCE_REMOVE;
 }
 
-/* Input and sound come back after the stream (stone-input waits for the
- * nested desktop): try again every 2 s while they're missing */
+/* Right after the stream is back: input and sound every quarter second for
+ * five seconds (the phone's services listen early, so this rarely takes
+ * more than one try) */
+static int quick_tries;
+static gboolean quick_links(gpointer data) {
+  (void) data;
+  if (sock_fd < 0) return G_SOURCE_REMOVE;
+  if (want_input && in_fd < 0) { connect_input(1); if (in_fd >= 0) report_current_screen(); }
+  if (want_audio && !audio_on) connect_audio(1);
+  if (((want_input && in_fd < 0) || (want_audio && !audio_on)) && ++quick_tries < 20)
+    return G_SOURCE_CONTINUE;
+  if (want_input && in_fd < 0)
+    fprintf(stderr, "stone-input on %s:%d: not there yet; view only for now, trying every 2 s\n", host, STONE_INPUT_PORT);
+  return G_SOURCE_REMOVE;
+}
+
+static void links_now(void) {
+  quick_tries = 0;
+  if (quick_links(NULL) == G_SOURCE_CONTINUE) g_timeout_add(250, quick_links, NULL);
+}
+
+/* Input and sound, if they dropped later: try again every 2 s */
 static gboolean keep_links(gpointer data) {
   (void) data;
   if (sock_fd < 0) return G_SOURCE_CONTINUE;
@@ -474,6 +511,89 @@ static void send_input(int type, int state, int32_t a, int32_t b) {
     perror("stone-input: send");
     close(in_fd); in_fd = -1;
   }
+}
+
+static int send_all(int fd, const void *p, size_t n) {
+  const char *c = p;
+  while (n > 0) {
+    ssize_t w = send(fd, c, n, MSG_NOSIGNAL);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) return -1;
+    c += w; n -= (size_t) w;
+  }
+  return 0;
+}
+
+/* ---- the clipboard (protocol version 1) ---- */
+static uint64_t clip_hash(int kind, const void *p, size_t n) {
+  uint64_t h = 1469598103934665603ULL ^ (uint64_t) kind;
+  for (size_t i = 0; i < n; i++) { h ^= ((const uint8_t *) p)[i]; h *= 1099511628211ULL; }
+  return h;
+}
+
+static void send_clipboard(int kind, const void *p, size_t n) {
+  if (in_fd < 0 || !(phone_caps & STONE_CAP_CLIPBOARD) || n == 0 || n > STONE_CLIP_MAX) return;
+  uint64_t h = clip_hash(kind, p, n);
+  if (h == clip_sent || h == clip_got) return;     /* sent already, or it came from there */
+  struct stone_input_msg m = { .type = SI_CLIPBOARD, .state = (uint8_t) kind, .a = (int32_t) n,
+                               .seq = ++in_seq, .sent_us = (uint64_t) (realtime_ns() / 1000) };
+  if (send_all(in_fd, &m, sizeof(m)) || send_all(in_fd, p, n)) {
+    perror("stone-input: clipboard");
+    close(in_fd); in_fd = -1;
+    return;
+  }
+  clip_sent = h;
+  printf("clipboard to the phone: %s, %zu bytes\n", kind == SI_CLIP_PNG ? "image" : "text", n);
+}
+
+static void got_text(GObject *src, GAsyncResult *res, gpointer data) {
+  (void) data;
+  char *t = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(src), res, NULL);
+  if (t) send_clipboard(SI_CLIP_TEXT, t, strlen(t));
+  g_free(t);
+}
+
+static void got_texture(GObject *src, GAsyncResult *res, gpointer data) {
+  (void) data;
+  GdkTexture *t = gdk_clipboard_read_texture_finish(GDK_CLIPBOARD(src), res, NULL);
+  if (!t) return;
+  GBytes *png = gdk_texture_save_to_png_bytes(t);
+  gsize n; const void *p = g_bytes_get_data(png, &n);
+  send_clipboard(SI_CLIP_PNG, p, n);
+  g_bytes_unref(png);
+  g_object_unref(t);
+}
+
+/* The PC's clipboard (Wayland gives it to the window when it has the
+ * focus): to the phone, unless it's what came from there */
+static void on_clipboard_changed(GdkClipboard *cb, gpointer data) {
+  (void) data;
+  if (in_fd < 0 || !(phone_caps & STONE_CAP_CLIPBOARD) || gdk_clipboard_is_local(cb)) return;
+  GdkContentFormats *f = gdk_clipboard_get_formats(cb);
+  if (gdk_content_formats_contain_gtype(f, G_TYPE_STRING) ||
+      gdk_content_formats_contain_mime_type(f, "text/plain;charset=utf-8") ||
+      gdk_content_formats_contain_mime_type(f, "text/plain"))
+    gdk_clipboard_read_text_async(cb, NULL, got_text, NULL);
+  else if (gdk_content_formats_contain_gtype(f, GDK_TYPE_TEXTURE) ||
+           gdk_content_formats_contain_mime_type(f, "image/png"))
+    gdk_clipboard_read_texture_async(cb, NULL, got_texture, NULL);
+}
+
+/* The external desktop's clipboard: into the PC's */
+static void clipboard_from_phone(int kind, uint8_t *p, size_t n) {
+  GdkClipboard *cb = gdk_display_get_clipboard(gdk_display_get_default());
+  clip_got = clip_hash(kind, p, n);
+  if (kind == SI_CLIP_PNG) {
+    GBytes *b = g_bytes_new(p, n);
+    GdkTexture *t = gdk_texture_new_from_bytes(b, NULL);
+    if (t) { gdk_clipboard_set_texture(cb, t); g_object_unref(t); }
+    g_bytes_unref(b);
+  } else {
+    char *t = g_strndup((const char *) p, n);
+    gdk_clipboard_set_text(cb, t);
+    g_free(t);
+  }
+  printf("clipboard from the phone: %s, %zu bytes\n", kind == SI_CLIP_PNG ? "image" : "text", n);
 }
 
 static void release_all(void) {
@@ -611,11 +731,34 @@ static gboolean on_input_reply(gint fd, GIOCondition cond, gpointer data) {
   struct stone_input_msg m;
   if (cond & (G_IO_HUP | G_IO_ERR) || recv(fd, &m, sizeof(m), MSG_WAITALL) != (ssize_t) sizeof(m)) {
     fprintf(stderr, "stone-input: connection closed\n");
-    if (in_fd == fd) { close(in_fd); in_fd = -1; }
+    if (in_fd == fd) { close(in_fd); in_fd = -1; phone_version = phone_caps = 0; }
     return G_SOURCE_REMOVE;
   }
   if (m.type == SI_PING && n_rtt < MAXS)
     rtt_us[n_rtt++] = (int) (realtime_ns() / 1000 - (int64_t) m.sent_us);
+  if (m.type == SI_HELLO) {
+    phone_version = (uint32_t) m.a;
+    phone_caps = (uint32_t) m.b;
+    printf("phone: protocol %u, capabilities %#x\n", phone_version, phone_caps);
+    /* what was copied on the PC before the connection */
+    on_clipboard_changed(gdk_display_get_clipboard(gdk_display_get_default()), NULL);
+  }
+  if (m.type == SI_CLIPBOARD) {
+    if (m.a < 0 || m.a > STONE_CLIP_MAX) {
+      fprintf(stderr, "stone-input: bad clipboard size %d\n", m.a);
+      if (in_fd == fd) { close(in_fd); in_fd = -1; phone_version = phone_caps = 0; }
+      return G_SOURCE_REMOVE;
+    }
+    uint8_t *p = g_malloc((size_t) m.a + 1);
+    if (m.a > 0 && recv(fd, p, (size_t) m.a, MSG_WAITALL) != (ssize_t) m.a) {
+      g_free(p);
+      fprintf(stderr, "stone-input: connection closed\n");
+      if (in_fd == fd) { close(in_fd); in_fd = -1; phone_version = phone_caps = 0; }
+      return G_SOURCE_REMOVE;
+    }
+    clipboard_from_phone(m.state, p, (size_t) m.a);
+    g_free(p);
+  }
   return G_SOURCE_CONTINUE;
 }
 
@@ -644,8 +787,12 @@ static void connect_input(int quiet) {
   }
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
   in_fd = fd;
+  phone_version = phone_caps = 0;
   g_unix_fd_add(in_fd, G_IO_IN | G_IO_HUP | G_IO_ERR, on_input_reply, NULL);
   printf("input: stone-input on %s:%d\n", host, STONE_INPUT_PORT);
+  /* version 1: say hello; an older phone doesn't answer */
+  send_input(SI_HELLO, 0, STONE_PROTOCOL_VERSION,
+             (int32_t) (STONE_CAP_CLIPBOARD | STONE_CAP_MEDIA_KEYS | (no_mic ? 0 : STONE_CAP_MIC)));
 }
 
 /* ---- sound ---- */
@@ -660,6 +807,49 @@ static int recv_all(int fd, void *p, size_t n) {
   return 0;
 }
 
+/* The PC's microphone, while the phone says an app records (SMON) */
+static void *mic_thread(void *arg) {
+  int fd = (int) (intptr_t) arg, err;
+  pa_sample_spec ss = { .format = PA_SAMPLE_S16LE, .rate = STONE_AUDIO_RATE, .channels = STONE_MIC_CHANNELS };
+  size_t chunk = STONE_AUDIO_RATE / 100 * STONE_MIC_CHANNELS * 2;   /* 10 ms */
+  pa_buffer_attr ba = { .maxlength = (uint32_t) -1, .fragsize = (uint32_t) chunk,
+                        .tlength = (uint32_t) -1, .prebuf = (uint32_t) -1, .minreq = (uint32_t) -1 };
+  pa_simple *pa = pa_simple_new(NULL, "stone-view", PA_STREAM_RECORD, NULL,
+                                "microphone for the external desktop", &ss, NULL, &ba, &err);
+  if (!pa) { fprintf(stderr, "microphone: %s\n", pa_strerror(err)); mic_run = 0; return NULL; }
+  printf("microphone: recording for the phone\n");
+  fflush(stdout);
+  uint8_t *buf = g_malloc(sizeof(struct stone_audio_chunk) + chunk);
+  struct stone_audio_chunk *h = (struct stone_audio_chunk *) buf;
+  while (mic_run && audio_fd == fd) {
+    if (pa_simple_read(pa, buf + sizeof(*h), chunk, &err) < 0) { fprintf(stderr, "microphone: %s\n", pa_strerror(err)); break; }
+    h->magic = STONE_AUDIO_MIC;
+    h->bytes = (uint32_t) chunk;
+    h->captured_us = (uint64_t) (realtime_ns() / 1000);
+    pthread_mutex_lock(&audio_send_lock);
+    int bad = audio_fd != fd || send_all(fd, buf, sizeof(*h) + chunk);
+    pthread_mutex_unlock(&audio_send_lock);
+    if (bad) break;
+  }
+  printf("microphone: stopped\n");
+  fflush(stdout);
+  g_free(buf);
+  pa_simple_free(pa);
+  mic_run = 0;
+  return NULL;
+}
+
+static void set_mic(int fd, int on) {
+  if (on && !mic_run && !no_mic) {
+    mic_run = 1;
+    pthread_t th;
+    pthread_create(&th, NULL, mic_thread, (void *) (intptr_t) fd);
+    pthread_detach(th);
+  } else if (!on) {
+    mic_run = 0;
+  }
+}
+
 static void *audio_thread(void *arg) {
   int fd = (int) (intptr_t) arg, err;
   pa_sample_spec ss = { .format = PA_SAMPLE_S16LE, .rate = STONE_AUDIO_RATE, .channels = STONE_AUDIO_CHANNELS };
@@ -672,7 +862,17 @@ static void *audio_thread(void *arg) {
   uint8_t *buf = NULL; size_t cap = 0;
   for (;;) {
     struct stone_audio_chunk h;
-    if (recv_all(fd, &h, sizeof(h)) || h.magic != STONE_AUDIO_MAGIC || h.bytes > (1 << 20)) break;
+    if (recv_all(fd, &h, sizeof(h))) break;
+    if (h.magic == STONE_AUDIO_HELLO) {
+      printf("sound: phone protocol %llu\n", (unsigned long long) h.captured_us);
+      fflush(stdout);
+      continue;
+    }
+    if (h.magic == STONE_AUDIO_MIC_STATE) {
+      set_mic(fd, h.captured_us != 0);
+      continue;
+    }
+    if (h.magic != STONE_AUDIO_MAGIC || h.bytes > (1 << 20)) break;
     if (h.bytes > cap) { cap = h.bytes; buf = g_realloc(buf, cap); }
     if (recv_all(fd, buf, h.bytes)) break;
     pa_usec_t lat = pa_simple_get_latency(pa, &err);
@@ -698,6 +898,10 @@ static void *audio_thread(void *arg) {
   }
   fprintf(stderr, "sound: stream closed\n");
   pa_simple_free(pa);
+  pthread_mutex_lock(&audio_send_lock);
+  if (audio_fd == fd) audio_fd = -1;
+  pthread_mutex_unlock(&audio_send_lock);
+  mic_run = 0;
   close(fd);
   audio_on = 0;
   return NULL;
@@ -711,6 +915,12 @@ static void connect_audio(int quiet) {
     return;
   }
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  /* version 1: say hello; an older phone doesn't answer */
+  struct stone_audio_chunk hello = { .magic = STONE_AUDIO_HELLO, .captured_us = STONE_PROTOCOL_VERSION };
+  pthread_mutex_lock(&audio_send_lock);
+  audio_fd = fd;
+  send_all(fd, &hello, sizeof(hello));
+  pthread_mutex_unlock(&audio_send_lock);
   audio_on = 1;
   pthread_t th;
   pthread_create(&th, NULL, audio_thread, (void *) (intptr_t) fd);
@@ -786,7 +996,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "-K")) key_probe = 1;
     else if (!strcmp(argv[i], "-A")) audio = 0;
     else if (!strcmp(argv[i], "-a") && i + 1 < argc) audio_target_ms = atoi(argv[++i]);
-    else { fprintf(stderr, "usage: %s [-H HOST] [-f] [-T THREADS] [-m [-K]] [-n] [-c] [-A] [-a MS]\n", argv[0]); return 2; }
+    else if (!strcmp(argv[i], "-M")) no_mic = 1;
+    else { fprintf(stderr, "usage: %s [-H HOST] [-f] [-T THREADS] [-m [-K]] [-n] [-c] [-A] [-a MS] [-M]\n", argv[0]); return 2; }
   }
   if (key_probe && !measure) { fprintf(stderr, "-K needs -m\n"); return 2; }
   if (measure) clock_offset();
@@ -841,8 +1052,7 @@ int main(int argc, char **argv) {
   knock_and_report();
   sock_fd = connect_stream();
   if (sock_fd >= 0) {
-    if (input) connect_input(0);
-    if (audio) connect_audio(0);
+    links_now();
   } else {
     fprintf(stderr, "stone-cast on %s:5600: %s; waiting\n", host, strerror(errno));
     stream_refused(errno);
@@ -858,6 +1068,8 @@ int main(int argc, char **argv) {
     if (measure) g_timeout_add(250, send_ping, NULL);
     if (key_probe) g_timeout_add(500, send_probe, NULL);
   }
+  g_signal_connect(gdk_display_get_clipboard(gdk_display_get_default()), "changed",
+                   G_CALLBACK(on_clipboard_changed), NULL);
   if (fullscreen) gtk_window_fullscreen(GTK_WINDOW(win));
   gtk_window_present(GTK_WINDOW(win));
 

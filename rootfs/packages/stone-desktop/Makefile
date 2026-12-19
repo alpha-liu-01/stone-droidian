@@ -19,9 +19,9 @@ stone-cast: stone-cast.c
 	  -o $@ $< $(LDFLAGS) -ldroidmedia /usr/lib/$(MULTIARCH)/libhybris-common.so.1 \
 	  -lyuv $$(pkg-config --libs gio-unix-2.0) -ldl -lpthread
 
-stone-audio: stone-audio.c stone-audio.h
+stone-audio: stone-audio.c stone-audio.h stone-input.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ stone-audio.c $(LDFLAGS) \
-	  $$(pkg-config --cflags --libs libpulse-simple) -lpthread
+	  $$(pkg-config --cflags --libs libpulse-simple libpulse) -lpthread
 
 vk.h: protocols/virtual-keyboard-unstable-v1.xml
 	wayland-scanner client-header $< $@
@@ -34,7 +34,7 @@ vp.c: protocols/wlr-virtual-pointer-unstable-v1.xml
 
 stone-input: stone-input.c stone-input.h vk.h vk.c vp.h vp.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -o $@ stone-input.c vk.c vp.c $(LDFLAGS) \
-	  $$(pkg-config --cflags --libs wayland-client xkbcommon)
+	  $$(pkg-config --cflags --libs wayland-client xkbcommon gio-unix-2.0)
 
 install: all
 	install -d $(DESTDIR)$(LIBDIR) $(DESTDIR)$(UNITDIR) \
@@ -48,6 +48,10 @@ install: all
 	install -m 755 desktop/bin/stone-desktop-firefox desktop/bin/stone-desktop-chromium $(DESTDIR)$(SHAREDIR)/bin/
 	install -m 644 desktop/share/applications/firefox.desktop desktop/share/applications/chromium.desktop \
 	  $(DESTDIR)$(SHAREDIR)/share/applications/
+	install -d $(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/stone-desktop@stone-droidian
+	install -m 644 desktop/extension/stone-desktop@stone-droidian/metadata.json \
+	  desktop/extension/stone-desktop@stone-droidian/extension.js \
+	  $(DESTDIR)$(PREFIX)/share/gnome-shell/extensions/stone-desktop@stone-droidian/
 	install -d $(DESTDIR)$(SCHEMADIR)
 	install -m 644 30_stone-desktop.gschema.override $(DESTDIR)$(SCHEMADIR)/
 	install -m 644 systemd/stone-desktop.service systemd/stone-cast.service \

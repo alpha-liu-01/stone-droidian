@@ -1,0 +1,7 @@
+{
+  "uuid": "stone-desktop@stone-droidian",
+  "name": "stone external desktop",
+  "description": "The external desktop's link to the PC: its clipboard for stone-input (org.stone.Desktop on its own D-Bus session), and the keyboard's volume and media keys.",
+  "shell-version": ["48"],
+  "url": "https://github.com/alpha-liu-01/stone-droidian"
+}

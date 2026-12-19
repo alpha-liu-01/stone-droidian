@@ -244,7 +244,7 @@ class Window(Adw.ApplicationWindow):
         conn.add(self.autostop_row)
         self.screen_row = Adw.SwitchRow(
             title="Turn the phone's screen off",
-            subtitle='When the PC connects; the phone locks as it is set to')
+            subtitle='When the PC connects, and after a minute unused while the desktop runs; it locks as the phone is set to')
         self.screen_row.set_active(self.saved['phone_screen'] == 'off')
         self.screen_row.connect('notify::active', self.on_changed)
         conn.add(self.screen_row)

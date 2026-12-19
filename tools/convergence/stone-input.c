@@ -17,6 +17,13 @@
  * - The receiver's screen size and rate (SI_SCREEN) go to
  *   ${XDG_CACHE_HOME:-~/.cache}/stone/receiver as WIDTHxHEIGHT@RATE, for the
  *   external desktop's settings window to offer a mode that fits it.
+ * - Protocol version 1 (stone-input.h): answers the receiver's SI_HELLO, and
+ *   carries the clipboard both ways (SI_CLIPBOARD) to and from the stone
+ *   desktop extension on the nested shell (org.stone.Desktop on the session
+ *   bus: the external desktop's own, which the stone-desktop helper gives it).
+ * - It listens before the nested desktop is up and waits for its Wayland
+ *   display (up to a minute): a receiver connecting early waits instead of
+ *   being refused.
  * - -l  the address to listen on (default all). Whoever can reach it can
  *   type into the desktop: the stone-desktop package listens on the USB
  *   link's address.
@@ -31,7 +38,7 @@
  *        wayland-scanner client-header protocols/wlr-virtual-pointer-unstable-v1.xml vp.h
  *        wayland-scanner private-code protocols/wlr-virtual-pointer-unstable-v1.xml vp.c
  *        gcc -O2 -o stone-input stone-input.c vk.c vp.c \
- *            $(pkg-config --cflags --libs wayland-client xkbcommon)
+ *            $(pkg-config --cflags --libs wayland-client xkbcommon gio-unix-2.0)
  */
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -47,6 +54,8 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include <gio/gio.h>
+#include <glib-unix.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -151,7 +160,67 @@ static void save_screen(int32_t w, int32_t h, int hz) {
   fflush(stdout);
 }
 
-static void handle(int fd, const struct stone_input_msg *m) {
+/* ---- the client, and the clipboard ---- */
+static int cfd = -1;
+static GByteArray *rbuf;
+static guint client_watch;
+static uint32_t client_version, client_caps;
+static GDBusConnection *bus;
+
+#define PHONE_CAPS (STONE_CAP_CLIPBOARD | STONE_CAP_MIC | STONE_CAP_MEDIA_KEYS)
+
+static int send_all(int fd, const void *p, size_t n) {
+  const char *c = p;
+  while (n > 0) {
+    ssize_t w = send(fd, c, n, MSG_NOSIGNAL);
+    if (w < 0 && errno == EINTR) continue;
+    if (w <= 0) return -1;
+    c += w; n -= (size_t) w;
+  }
+  return 0;
+}
+
+static void drop_client(const char *why) {
+  if (cfd < 0) return;
+  release_all();
+  if (client_watch) g_source_remove(client_watch);
+  client_watch = 0;
+  close(cfd); cfd = -1;
+  g_byte_array_set_size(rbuf, 0);
+  client_version = client_caps = 0;
+  printf("client gone (%s)\n", why);
+}
+
+/* The desktop's clipboard changed (the extension's signal): to the receiver */
+static void on_clipboard_changed(GDBusConnection *c, const char *sender, const char *path,
+                                 const char *iface, const char *signal, GVariant *params, gpointer data) {
+  (void) c; (void) sender; (void) path; (void) iface; (void) signal; (void) data;
+  if (cfd < 0 || !(client_caps & STONE_CAP_CLIPBOARD)) return;
+  const char *mime; GVariant *v;
+  g_variant_get(params, "(&s@ay)", &mime, &v);
+  gsize n; const void *p = g_variant_get_fixed_array(v, &n, 1);
+  if (n > 0 && n <= STONE_CLIP_MAX) {
+    struct stone_input_msg m = { .type = SI_CLIPBOARD,
+                                 .state = strcmp(mime, "image/png") ? SI_CLIP_TEXT : SI_CLIP_PNG,
+                                 .a = (int32_t) n, .sent_us = realtime_us() };
+    if (send_all(cfd, &m, sizeof(m)) || send_all(cfd, p, n)) drop_client("send failed");
+    else printf("clipboard to the receiver: %s, %zu bytes\n", mime, (size_t) n);
+  }
+  g_variant_unref(v);
+}
+
+/* The receiver's clipboard: into the desktop's */
+static void set_clipboard(int kind, const void *p, size_t n) {
+  if (!bus) return;
+  const char *mime = kind == SI_CLIP_PNG ? "image/png" : "text/plain;charset=utf-8";
+  GVariant *data = g_variant_new_fixed_array(G_VARIANT_TYPE_BYTE, p, n, 1);
+  g_dbus_connection_call(bus, "org.stone.Desktop", "/org/stone/Desktop", "org.stone.Desktop",
+                         "SetClipboard", g_variant_new("(s@ay)", mime, data), NULL,
+                         G_DBUS_CALL_FLAGS_NONE, 5000, NULL, NULL, NULL);
+  printf("clipboard from the receiver: %s, %zu bytes\n", mime, n);
+}
+
+static void handle(int fd, const struct stone_input_msg *m, const uint8_t *payload) {
   uint32_t t = now_ms();
   switch (m->type) {
   case SI_KEY:
@@ -183,11 +252,105 @@ static void handle(int fd, const struct stone_input_msg *m) {
   case SI_SCREEN:
     save_screen(m->a, m->b, m->state);
     break;
+  case SI_HELLO: {
+    client_version = (uint32_t) m->a;
+    client_caps = (uint32_t) m->b & PHONE_CAPS;
+    struct stone_input_msg r = { .type = SI_HELLO, .a = STONE_PROTOCOL_VERSION,
+                                 .b = PHONE_CAPS, .sent_us = realtime_us() };
+    if (send_all(fd, &r, sizeof(r))) perror("hello");
+    printf("receiver: protocol %u, capabilities %#x (both: %#x)\n", client_version,
+           (unsigned) m->b, client_caps);
+    return;
+  }
+  case SI_CLIPBOARD:
+    if (client_caps & STONE_CAP_CLIPBOARD) set_clipboard(m->state, payload, (size_t) m->a);
+    return;
   default:
     return;
   }
   if (verbose && m->type != SI_PING)
     printf("type %u state %u a %d b %d seq %u\n", m->type, m->state, m->a, m->b, m->seq);
+}
+
+static gboolean on_client(gint fd, GIOCondition cond, gpointer data) {
+  (void) data;
+  uint8_t tmp[65536];
+  ssize_t r = recv(fd, tmp, sizeof(tmp), 0);
+  if (r <= 0) {
+    if (r < 0 && (errno == EAGAIN || errno == EINTR)) return G_SOURCE_CONTINUE;
+    client_watch = 0;
+    drop_client(r == 0 ? "closed" : strerror(errno));
+    return G_SOURCE_REMOVE;
+  }
+  (void) cond;
+  g_byte_array_append(rbuf, tmp, (guint) r);
+  size_t off = 0;
+  while (rbuf->len - off >= sizeof(struct stone_input_msg)) {
+    struct stone_input_msg m;
+    memcpy(&m, rbuf->data + off, sizeof(m));
+    size_t extra = 0;
+    if (m.type == SI_CLIPBOARD) {
+      if (m.a < 0 || m.a > STONE_CLIP_MAX) { client_watch = 0; drop_client("bad clipboard size"); return G_SOURCE_REMOVE; }
+      extra = (size_t) m.a;
+      if (rbuf->len - off - sizeof(m) < extra) break;   /* the rest is still coming */
+    }
+    handle(fd, &m, rbuf->data + off + sizeof(m));
+    off += sizeof(m) + extra;
+  }
+  g_byte_array_remove_range(rbuf, 0, (guint) off);
+  if (wl_display_flush(display) < 0 && errno != EAGAIN) { fprintf(stderr, "Wayland display gone\n"); exit(1); }
+  return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_listen(gint ls, GIOCondition cond, gpointer data) {
+  (void) cond; (void) data;
+  int n = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
+  if (n < 0) return G_SOURCE_CONTINUE;
+  if (cfd >= 0) drop_client("replaced");
+  int one = 1;
+  setsockopt(n, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  /* a receiver that vanishes (its cable pulled) is noticed */
+  int idle = 5, intvl = 2, cnt = 3; unsigned utimeout = 10000;
+  setsockopt(n, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+  setsockopt(n, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+  setsockopt(n, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+  setsockopt(n, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+  setsockopt(n, IPPROTO_TCP, TCP_USER_TIMEOUT, &utimeout, sizeof(utimeout));
+  cfd = n;
+  client_watch = g_unix_fd_add(cfd, G_IO_IN | G_IO_HUP | G_IO_ERR, on_client, NULL);
+  printf("client connected\n");
+  return G_SOURCE_CONTINUE;
+}
+
+static gboolean on_wayland(gint fd, GIOCondition cond, gpointer data) {
+  (void) fd; (void) data;
+  if (cond & (G_IO_ERR | G_IO_HUP) || wl_display_dispatch(display) < 0) {
+    fprintf(stderr, "Wayland display gone\n");
+    exit(1);
+  }
+  wl_display_flush(display);
+  return G_SOURCE_CONTINUE;
+}
+
+/* The nested desktop's display, its seat and the virtual input managers;
+ * NULL until they're all there */
+static int connect_wayland(const char *wl) {
+  display = wl_display_connect(wl);
+  if (!display) return -1;
+  struct wl_registry *reg = wl_display_get_registry(display);
+  wl_registry_add_listener(reg, &registry_listener, NULL);
+  wl_display_roundtrip(display);
+  if (!seat || !vk_manager || !vp_manager) {
+    fprintf(stderr, "%s lacks %s%s%s\n", wl, seat ? "" : "wl_seat ",
+            vk_manager ? "" : "zwp_virtual_keyboard_manager_v1 ",
+            vp_manager ? "" : "zwlr_virtual_pointer_manager_v1");
+    exit(1);
+  }
+  keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(vk_manager, seat);
+  pointer = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(vp_manager, seat);
+  if (send_keymap()) exit(1);
+  if (wl_display_roundtrip(display) < 0) { fprintf(stderr, "%s refused the virtual devices\n", wl); exit(1); }
+  return 0;
 }
 
 int main(int argc, char **argv) {
@@ -202,65 +365,35 @@ int main(int argc, char **argv) {
   }
   setvbuf(stdout, NULL, _IOLBF, 0);
 
-  display = wl_display_connect(wl);
-  if (!display) { fprintf(stderr, "can't connect to Wayland display %s\n", wl); return 1; }
-  struct wl_registry *reg = wl_display_get_registry(display);
-  wl_registry_add_listener(reg, &registry_listener, NULL);
-  wl_display_roundtrip(display);
-  if (!seat || !vk_manager || !vp_manager) {
-    fprintf(stderr, "%s lacks %s%s%s\n", wl, seat ? "" : "wl_seat ",
-            vk_manager ? "" : "zwp_virtual_keyboard_manager_v1 ",
-            vp_manager ? "" : "zwlr_virtual_pointer_manager_v1");
-    return 1;
-  }
-  keyboard = zwp_virtual_keyboard_manager_v1_create_virtual_keyboard(vk_manager, seat);
-  pointer = zwlr_virtual_pointer_manager_v1_create_virtual_pointer(vp_manager, seat);
-  if (send_keymap()) return 1;
-  if (wl_display_roundtrip(display) < 0) { fprintf(stderr, "%s refused the virtual devices\n", wl); return 1; }
-
+  /* listening first: a receiver that connects while the desktop starts
+   * waits in the backlog instead of being refused */
   int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0), one = 1;
   setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
   struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons((uint16_t) port), .sin_addr.s_addr = htonl(INADDR_ANY) };
   if (listen_addr && inet_pton(AF_INET, listen_addr, &a.sin_addr) != 1) { fprintf(stderr, "bad address %s\n", listen_addr); return 2; }
   if (bind(ls, (struct sockaddr *) &a, sizeof(a)) || listen(ls, 2)) { perror("listen"); return 1; }
-  printf("stone-input: %s, listening on %s port %d\n", wl, listen_addr ? listen_addr : "all addresses", port);
+  printf("stone-input: listening on %s port %d\n", listen_addr ? listen_addr : "all addresses", port);
 
-  int cfd = -1;
-  unsigned char rbuf[sizeof(struct stone_input_msg) * 64];
-  size_t rlen = 0;
-  for (;;) {
-    if (wl_display_flush(display) < 0 && errno != EAGAIN) { fprintf(stderr, "Wayland display gone\n"); return 1; }
-    struct pollfd p[3] = {
-      { wl_display_get_fd(display), POLLIN, 0 }, { ls, POLLIN, 0 }, { cfd, POLLIN, 0 } };
-    if (poll(p, cfd >= 0 ? 3 : 2, -1) < 0) { if (errno == EINTR) continue; perror("poll"); return 1; }
-    if (p[0].revents & (POLLERR | POLLHUP)) { fprintf(stderr, "Wayland display gone\n"); return 1; }
-    if (p[0].revents & POLLIN && wl_display_dispatch(display) < 0) { fprintf(stderr, "Wayland display gone\n"); return 1; }
-    if (p[1].revents & POLLIN) {
-      int n = accept4(ls, NULL, NULL, SOCK_CLOEXEC);
-      if (n >= 0) {
-        if (cfd >= 0) { release_all(); close(cfd); printf("client replaced\n"); }
-        setsockopt(n, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-        cfd = n; rlen = 0;
-        printf("client connected\n");
-      }
-    }
-    if (cfd >= 0 && p[2].revents & (POLLIN | POLLHUP | POLLERR)) {
-      ssize_t r = recv(cfd, rbuf + rlen, sizeof(rbuf) - rlen, 0);
-      if (r <= 0) {
-        release_all(); close(cfd); cfd = -1;
-        printf("client gone\n");
-        continue;
-      }
-      rlen += (size_t) r;
-      size_t off = 0;
-      while (rlen - off >= sizeof(struct stone_input_msg)) {
-        struct stone_input_msg m;
-        memcpy(&m, rbuf + off, sizeof(m));
-        handle(cfd, &m);
-        off += sizeof(m);
-      }
-      memmove(rbuf, rbuf + off, rlen - off);
-      rlen -= off;
-    }
+  int tries = 0;
+  while (connect_wayland(wl)) {
+    if (++tries > 240) { fprintf(stderr, "can't connect to Wayland display %s\n", wl); return 1; }
+    usleep(250000);
   }
+  printf("stone-input: %s ready\n", wl);
+
+  GError *err = NULL;
+  bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
+  if (bus)
+    g_dbus_connection_signal_subscribe(bus, NULL, "org.stone.Desktop", "ClipboardChanged",
+                                       "/org/stone/Desktop", NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+                                       on_clipboard_changed, NULL, NULL);
+  else
+    fprintf(stderr, "no session bus (%s): no clipboard\n", err->message);
+
+  rbuf = g_byte_array_new();
+  g_unix_fd_add(wl_display_get_fd(display), G_IO_IN | G_IO_HUP | G_IO_ERR, on_wayland, NULL);
+  g_unix_fd_add(ls, G_IO_IN, on_listen, NULL);
+  wl_display_flush(display);
+  g_main_loop_run(g_main_loop_new(NULL, FALSE));
+  return 0;
 }

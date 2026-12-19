@@ -36,7 +36,8 @@
 #                    before connecting; autostart=no: only the quick setting
 #   autostop=MINUTES stop the desktop after this long without a receiver
 #                    (default 15; 0: never). Its apps close.
-#   phone_screen=off the phone's screen goes off when a receiver arrives
+#   phone_screen=off the phone's screen goes off when a receiver arrives, and
+#                    after PHONE_IDLE seconds unused while the desktop runs
 #                    (the default; it locks as the phone is set to);
 #                    phone_screen=on leaves it alone
 #
@@ -46,6 +47,12 @@
 L=/usr/lib/stone-desktop
 S=/usr/share/stone-desktop
 SINK=stone-desktop
+# the PC's microphone: stone-audio plays it into MIC_SINK (a null sink), whose
+# monitor is remapped as MIC, the desktop's apps' microphone (PULSE_SOURCE)
+MIC_SINK=stone-desktop-mic-sink
+MIC=stone-desktop-mic
+# the stone desktop extension (clipboard for stone-input, volume and media keys)
+EXTENSION=stone-desktop@stone-droidian
 
 w=1360 h=768 rate=120 scale=1 mode=smooth listen=10.15.19.82 bitrate=40000000 audio=pc im=auto vfree=0
 autostart=yes autostop=15 phone_screen=off
@@ -58,19 +65,35 @@ BUS=$XDG_RUNTIME_DIR/stone-desktop/bus
 # mobile-power-saver's screen-off power saving, turned off while the external
 # desktop runs (power-hold); this file says it was on before
 POWER_MARK=${XDG_STATE_HOME:-$HOME/.local/state}/stone/screen-off-power-saving
+# the phone's idle timeout (org.gnome.desktop.session idle-delay), shortened to
+# PHONE_IDLE seconds while the desktop runs (phone_screen=off); this file keeps
+# the phone's own value
+IDLE_MARK=${XDG_STATE_HOME:-$HOME/.local/state}/stone/idle-delay
+PHONE_IDLE=60
 
-sink_module() {
-  pactl list short modules | awk -v s="sink_name=$SINK" '$2 == "module-null-sink" && index($0, s) {print $1}'
+# the modules loaded with exactly this argument (sink_name=stone-desktop
+# mustn't match sink_name=stone-desktop-mic-sink)
+module_with() {
+  pactl list short modules | awk -F '\t' -v a="$1" '{ n = split($3, w, " "); for (i = 1; i <= n; i++) if (w[i] == a) { print $1; break } }'
 }
+sink_module() { module_with "sink_name=$SINK"; }
 
 case "$1" in
   sink-up)
     # before the nested shell: the sink its apps play to (PULSE_SINK)
     [ "$audio" = pc ] || exit 0
+    [ -n "$(module_with "sink_name=$MIC_SINK")" ] || pactl load-module module-null-sink \
+      sink_name=$MIC_SINK rate=48000 channels=1 \
+      sink_properties=device.description=PC-microphone-in > /dev/null
+    [ -n "$(module_with "source_name=$MIC")" ] || pactl load-module module-remap-source \
+      master=$MIC_SINK.monitor source_name=$MIC \
+      source_properties=device.description=PC-microphone > /dev/null
     [ -n "$(sink_module)" ] || pactl load-module module-null-sink sink_name=$SINK \
       rate=48000 channels=2 sink_properties=device.description=External-desktop > /dev/null ;;
   sink-down)
-    for m in $(sink_module); do pactl unload-module "$m"; done ;;
+    for m in $(module_with "source_name=$MIC") $(module_with "sink_name=$MIC_SINK") $(sink_module); do
+      pactl unload-module "$m"
+    done ;;
   power-hold)
     # Before the nested shell. With the phone's screen off, mobile-power-saver
     # dozes: it froze this service, stone-cast, stone-input, stone-audio and
@@ -81,12 +104,32 @@ case "$1" in
     # power-release, or by stone-desktop-power-restore.service at the next
     # login if the phone went down meanwhile. A doze already running (the
     # desktop started with the screen off) goes on until the screen is on.
-    [ "$(gsettings get org.adishatz.Mps screen-off-power-saving 2>/dev/null)" = true ] || exit 0
-    mkdir -p "${POWER_MARK%/*}" && : > "$POWER_MARK" &&
-      gsettings set org.adishatz.Mps screen-off-power-saving false ;;
+    mkdir -p "${POWER_MARK%/*}"
+    if [ "$(gsettings get org.adishatz.Mps screen-off-power-saving 2>/dev/null)" = true ]; then
+      : > "$POWER_MARK" && gsettings set org.adishatz.Mps screen-off-power-saving false
+    fi
+    # The phone's screen goes off by itself while the desktop runs
+    # (phone_screen=off): its idle timeout is PHONE_IDLE seconds meanwhile
+    # (phosh blanks it, and locks as the phone is set to), unless it's
+    # shorter already. With the phone's own (often never, 0), a phone woken
+    # during a session stayed on. Put back by power-release.
+    if [ "$phone_screen" = off ]; then
+      cur=$(gsettings get org.gnome.desktop.session idle-delay 2>/dev/null | awk '{print $NF}')
+      if [ -n "$cur" ] && { [ "$cur" = 0 ] || [ "$cur" -gt $PHONE_IDLE ]; }; then
+        [ -e "$IDLE_MARK" ] || echo "$cur" > "$IDLE_MARK"
+        gsettings set org.gnome.desktop.session idle-delay $PHONE_IDLE
+      fi
+    fi ;;
   power-release)
-    [ -e "$POWER_MARK" ] || exit 0
-    gsettings set org.adishatz.Mps screen-off-power-saving true && rm -f "$POWER_MARK" ;;
+    if [ -e "$POWER_MARK" ]; then
+      gsettings set org.adishatz.Mps screen-off-power-saving true && rm -f "$POWER_MARK"
+    fi
+    # the phone's idle timeout back, unless it was changed meanwhile
+    if [ -e "$IDLE_MARK" ]; then
+      cur=$(gsettings get org.gnome.desktop.session idle-delay 2>/dev/null | awk '{print $NF}')
+      [ "$cur" = $PHONE_IDLE ] && gsettings set org.gnome.desktop.session idle-delay "$(cat "$IDLE_MARK")"
+      rm -f "$IDLE_MARK"
+    fi ;;
   env)
     # stone-desktop-env.service: once the nested shell is up, its X display
     # (the lowest whose lock file holds its pid) and Xwayland's authority file
@@ -147,12 +190,23 @@ case "$1" in
     kill -9 $left 2>/dev/null ;;
   shell)
     if [ "$audio" = pc ] && [ -n "$(sink_module)" ]; then export PULSE_SINK=$SINK; fi
+    # the PC's microphone, for the desktop's apps (stone-audio, when the
+    # receiver has one)
+    if [ "$audio" = pc ] && [ -n "$(module_with "source_name=$MIC")" ]; then export PULSE_SOURCE=$MIC; fi
     # its own settings database, for the shell and its apps
     db=${XDG_CONFIG_HOME:-$HOME/.config}/dconf
     if [ ! -e "$db/stone_desktop" ] && [ -e "$db/user" ]; then
       cp "$db/user" "$db/stone_desktop.new" && mv "$db/stone_desktop.new" "$db/stone_desktop"
     fi
     export DCONF_PROFILE=$S/dconf-profile
+    # the stone desktop extension, on in the desktop's own database (a list
+    # set by the user there would otherwise leave it out)
+    exts=$(gsettings get org.gnome.shell enabled-extensions 2>/dev/null)
+    case "$exts" in
+      *"'$EXTENSION'"*) ;;
+      "@as []"|"[]"|"") gsettings set org.gnome.shell enabled-extensions "['$EXTENSION']" ;;
+      *) gsettings set org.gnome.shell enabled-extensions "${exts%]}, '$EXTENSION']" ;;
+    esac
     # its scale: mutter also reads monitors.xml from the XDG config dirs
     x=$XDG_RUNTIME_DIR/stone-desktop/xdg
     mkdir -p "$x"
@@ -219,9 +273,8 @@ case "$1" in
     NESTED_RES="${w}x${h}@${rate}" exec "$L/nested-run.sh" ;;
   audio)
     [ "$audio" = pc ] || exit 0
-    i=0
-    while [ -z "$(sink_module)" ] && [ $i -lt 30 ]; do i=$((i + 1)); sleep 1; done
-    exec "$L/stone-audio" -l "$listen" -d "$SINK.monitor" ;;
+    # stone-audio listens at once and waits for the sink itself
+    exec "$L/stone-audio" -l "$listen" -d "$SINK.monitor" -m "$MIC_SINK" -M "$MIC" ;;
   cast)
     # the nested shell's screencast service, on its D-Bus session, once it's up
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"
@@ -263,10 +316,9 @@ case "$1" in
           --method org.gnome.ScreenSaver.SetActive true > /dev/null ;;
     esac ;;
   input)
-    i=0
-    while [ ! -S "$XDG_RUNTIME_DIR/wayland-1" ] && [ $i -lt 60 ]; do
-      i=$((i + 1)); sleep 1
-    done
+    # stone-input listens at once and waits for the nested desktop itself;
+    # the clipboard goes through the desktop's own D-Bus session
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"
     exec "$L/stone-input" -l "$listen" ;;
   show)
     echo "mode=$mode ${w}x${h}@${rate} scale=$scale listen=$listen bitrate=$bitrate audio=$audio im=$im autostart=$autostart autostop=$autostop phone_screen=$phone_screen" ;;
