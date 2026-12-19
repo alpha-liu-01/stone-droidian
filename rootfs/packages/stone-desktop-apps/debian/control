@@ -8,7 +8,9 @@ Standards-Version: 4.6.2
 Package: stone-desktop-apps
 Architecture: all
 Depends: ${misc:Depends}, stone-desktop, nautilus, gnome-system-monitor, baobab,
- gnome-disk-utility, gnome-tweaks, gnome-font-viewer, gnome-characters
+ gnome-disk-utility, gnome-tweaks, gnome-font-viewer, gnome-characters,
+ gnome-shell-extension-appindicator, gnome-shell-extension-dashtodock,
+ gir1.2-dbusmenu-glib-0.4
 Description: desktop apps for stone's external desktop
  The apps a desktop expects that Droidian's phone set lacks (it has
  Console, Text Editor, Calculator, Loupe, Papers, Archive Manager and
@@ -18,7 +20,9 @@ Description: desktop apps for stone's external desktop
   - Disk Usage Analyzer (Baobab);
   - Disks;
   - Tweaks (fonts, title bar buttons, extensions);
-  - Fonts and Characters.
+  - Fonts and Characters;
+  - the system tray (AppIndicator) and Dash to Dock, which stone-desktop
+    recommends and turns on.
  Depends rather than Recommends: Droidian's apt installs no recommended
  packages. Files brings GNOME's file indexer (localsearch), which indexes
  the home folder in the background.

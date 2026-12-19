@@ -60,12 +60,14 @@ gnome-control-center-data 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 
 phosh-android-quick-setting 1 c2cde1774a90f2ab7850bfee58faf492bb85cc2a47739d6d223115116b1324e3 phosh-android-quick-setting_1_arm64.deb
 store-provider 0~git20261206.3fba506+stone2 5bb4616291c02ee33632010075f14a1a7bcfbc83f4b791c049879de781e91ec0 store-provider_0~git20261206.3fba506+stone2_all.deb
 gnome-software-plugin-android 1.0.0~git20261206.492f593+stone1 612888b4f0694db5ea158f28655973c638f56d72d7df4d049001eb49cd82be52 gnome-software-plugin-android_1.0.0~git20261206.492f593+stone1_arm64.deb
-# external desktop: GNOME Shell beside Phosh streamed to a PC, FuriLabs' mutter and gnome-shell ported to 48 with stone's patches, stone-cast/stone-input as user services and their quick setting (rootfs/patches/mutter, gnome-shell; rootfs/packages/stone-desktop, phosh-stone-desktop-quick-setting; docs/desktop-convergence.md)
+# external desktop: GNOME Shell beside Phosh streamed to a PC, FuriLabs' mutter and gnome-shell ported to 48 with stone's patches, stone-cast/stone-input as user services and their quick setting, its desktop apps, and Chromium with the hardware video decoder (rootfs/patches/mutter, gnome-shell; rootfs/packages/stone-desktop, phosh-stone-desktop-quick-setting, stone-desktop-apps, chromium-stone; docs/desktop-convergence.md)
 gnome-shell 48.4-1+stone6 12fedcd5bf0dd0abc76125fdf6d36dc6448ab8e31c27fb2ee47a687cf5f3a3b5 gnome-shell_48.4-1+stone6_arm64.deb
 gnome-shell-common 48.4-1+stone6 d29cf3e02a1887f818381f165dfaf6b58bacbf17a04c1ad4e45edf1e0ccb42da gnome-shell-common_48.4-1+stone6_all.deb
 libmutter-16-0 48.4-2+stone6 5f55599daac6f8148756493153c4ee2ba1f3fb5920408886f9d7332c7bad8e9c libmutter-16-0_48.4-2+stone6_arm64.deb
 mutter-common 48.4-2+stone6 fdd6a9849f0a623062f36bb5078319a0f4059305fa24f01c585abb2fa4ce292c mutter-common_48.4-2+stone6_all.deb
 mutter-common-bin 48.4-2+stone6 d084fda1630be49fd5e7c7fd1e80fa0d273f45c853ac6a858bacb2ca5d33a6ef mutter-common-bin_48.4-2+stone6_arm64.deb
 gir1.2-mutter-16 48.4-2+stone6 702f398ba279cebd5ec0ceb7c8074a97134056c87c84557cec6989931f2f0f69 gir1.2-mutter-16_48.4-2+stone6_arm64.deb
-stone-desktop 12 155c157d5e235ff6c8a0e0ba8d58af62f8de0e7898d4991796adc518052cc451 stone-desktop_12_arm64.deb
+stone-desktop 13 de45098cdd6f2ffac77e1174abc9082a52754bf585d8c6aca6fceeef2e1f5ced stone-desktop_13_arm64.deb
+stone-desktop-apps 2 851f637c31830eec3efe1099b781666e0f6b62fde9ec4a8d214dfd8113af1190 stone-desktop-apps_2_all.deb
+chromium-stone 156.0.8078.47+stone3 e82ba6430799b4ddaf3e8eea55d3fb2d64ecb43d0c692f1794f3b0f29772e1cd chromium-stone_156.0.8078.47+stone3_arm64.deb
 phosh-stone-desktop-quick-setting 2 6d2f5e69a81d6205d6f1a45dfbddd78d0636ef066cc4623eceac5d6c79427b64 phosh-stone-desktop-quick-setting_2_arm64.deb

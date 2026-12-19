@@ -8,7 +8,9 @@
 # The gadget's MAC is random on every boot (kernel #21 refuses host_addr), so
 # the computer's interface is found by the gadget's USB strings
 # (stone-droidian / usbnet), and NetworkManager profile stone-usb
-# (10.15.19.100/24, no MAC, no autoconnect) is brought up on it.
+# (10.15.19.100/24, no MAC) is brought up on it. With tools/host-usbnet
+# installed, the interface is named stoneusb0 by its USB strings and stone-usb
+# connects by itself when the phone is plugged in.
 W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
 
 IF=

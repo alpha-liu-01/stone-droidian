@@ -3,9 +3,24 @@
  *
  *   stone-cast [-l ADDR] [-p PORT] [-w WIDTH -h HEIGHT] [-r FPS] [-b BITRATE]
  *              [-g SECONDS] [-n] [-k] [-m] [-H] [-F] [-o FILE]
+ *              [-I SECONDS] [-x COMMAND]
  *
  * -F  presentation times in fixed 1/FPS steps instead of real time (see
  *     real_ts below); -o FILE  the stream as sent also written to FILE
+ *
+ * The receiver (the client):
+ *   -I SECONDS  exit with status 75 after SECONDS without one (counted from
+ *               the start, and from each time it leaves); the stone-desktop
+ *               package then stops the external desktop
+ *   -x COMMAND  run "COMMAND arrived" when one connects after none for a
+ *               minute or more (a reconnect, such as after the stream
+ *               restarts, doesn't count; $XDG_RUNTIME_DIR/stone-cast-receiver
+ *               is touched each second while one is connected, so it holds
+ *               across restarts), and "COMMAND left" when it goes
+ *   A receiver that vanishes without closing (its cable pulled, the
+ *   computer asleep) is noticed by TCP keepalives within about 15 s. While
+ *   there is none, frames aren't encoded; one that connects gets the last
+ *   frame again.
  *
  * Capture, from FuriLabs' screencast (io.furios.Mutter.ScreenCast) on the
  * session bus:
@@ -67,6 +82,8 @@
  */
 #include <arpa/inet.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <droidmedia.h>
 #include <gio/gio.h>
 #include <gio/gunixfdlist.h>
@@ -142,6 +159,40 @@ static pthread_mutex_t client_lock = PTHREAD_MUTEX_INITIALIZER;
 static int client_fd = -1;
 static int client_synced;
 static volatile int want_resend;   /* a client connected: a sync frame, now */
+
+/* ---- the receiver's comings and goings (-I, -x) ---- */
+#define EXIT_IDLE 75
+#define ABSENT_S 60
+static int idle_exit_s;
+static const char *hook;
+static char presence[512];
+static int64_t gone_since;         /* main thread: no client since (0: one now) */
+
+static void run_hook(const char *what) {
+  if (!hook) return;
+  char cmd[1024];
+  snprintf(cmd, sizeof(cmd), "%s %s", hook, what);
+  pid_t p = fork();
+  if (p == 0) {
+    execl("/bin/sh", "sh", "-c", cmd, (char *) NULL);
+    _exit(127);
+  }
+}
+
+static void touch_presence(void) {
+  if (!presence[0]) return;
+  int fd = open(presence, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+  if (fd >= 0) { futimens(fd, NULL); close(fd); }
+}
+
+/* a receiver connected: "arrived" unless one was here within the minute */
+static void receiver_connected(void) {
+  struct stat st;
+  struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+  int absent = !presence[0] || stat(presence, &st) || ts.tv_sec - st.st_mtime >= ABSENT_S;
+  touch_presence();
+  if (absent) run_hook("arrived");
+}
 
 /* ---- stats, per second ---- */
 #define MAXQ 1024
@@ -351,8 +402,37 @@ static void note_capture(int64_t drawn) {
   if (d < 5000) { cap_sum += d; cap_n++; if (d > cap_max) cap_max = d; }
 }
 
+/* Each second: has the receiver gone? It never sends on this connection, so
+ * anything to read is its end (or keepalives giving up); then -x and -I. */
+static void check_receiver(void) {
+  pthread_mutex_lock(&client_lock);
+  if (client_fd >= 0) {
+    char buf[256];
+    ssize_t n = recv(client_fd, buf, sizeof(buf), MSG_DONTWAIT);
+    if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+      fprintf(stderr, "client gone (%s)\n", n == 0 ? "closed" : strerror(errno));
+      close(client_fd); client_fd = -1;
+    }
+  }
+  int have = client_fd >= 0;
+  pthread_mutex_unlock(&client_lock);
+  int64_t t = now_us();
+  if (have) {
+    touch_presence();
+    gone_since = 0;
+    return;
+  }
+  if (!gone_since) { gone_since = t; run_hook("left"); }
+  if (idle_exit_s > 0 && t - gone_since >= (int64_t) idle_exit_s * 1000000) {
+    fprintf(stderr, "no receiver for %d s: exiting\n", idle_exit_s);
+    fflush(stderr);
+    _exit(EXIT_IDLE);
+  }
+}
+
 static gboolean print_stats(gpointer data) {
   (void) data;
+  check_receiver();
   pthread_mutex_lock(&stat_lock);
   fprintf(stderr, "new frames %d, encoded %d, dropped %d: encode avg %.1f max %.1f ms; convert avg %.1f ms; %.1f Mbit/s; sync frames %d; client %s\n",
           new_frames, enc_n, dropped, enc_n ? enc_sum / 1000.0 / enc_n : 0, enc_max / 1000.0,
@@ -377,12 +457,21 @@ static void *accept_thread(void *arg) {
     if (fd < 0) continue;
     int one = 1;
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+    /* a receiver that vanishes without closing: keepalives after 5 s of
+     * quiet, 3 unanswered 2 s apart; unacknowledged data for 10 s */
+    int idle = 5, intvl = 2, cnt = 3; unsigned utimeout = 10000;
+    setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+    setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+    setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &utimeout, sizeof(utimeout));
     pthread_mutex_lock(&client_lock);
     if (client_fd >= 0) close(client_fd);
     client_fd = fd; client_synced = 0;
     want_resend = 1;
     pthread_mutex_unlock(&client_lock);
     fprintf(stderr, "client connected\n");
+    receiver_connected();
   }
   return NULL;
 }
@@ -492,6 +581,8 @@ static void on_frame_ready(GDBusConnection *c, const char *sender, const char *p
   if (slot >= NSLOTS || !slot_map[slot]) return;
   if (want_resend) { want_resend = 0; request_sync(); }
   last_slot = (int) slot;
+  /* no receiver: nothing to encode for (one that connects gets this frame) */
+  if (client_fd < 0) { new_frames++; return; }
   encode_slot((int) slot, 1);
 }
 
@@ -531,6 +622,7 @@ static gboolean memfd_tick(gpointer data) {
   const uint8_t *src = memfd_map + hdr->header_bytes + (size_t) hdr->last_slot * hdr->slot_bytes;
   int64_t drawn = (measure && fresh) ? read_barcode(src, (int) hdr->stride) : -1;
   if (fresh) { note_capture(drawn); new_frames++; }
+  if (client_fd < 0) return G_SOURCE_CONTINUE;
   encode_frame(src, (int) hdr->stride, 0, drawn);
   return G_SOURCE_CONTINUE;
 }
@@ -552,9 +644,15 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[i], "-m")) measure = 1;
     else if (!strcmp(argv[i], "-n")) native = 1;
     else if (!strcmp(argv[i], "-H")) high = 1;
-    else { fprintf(stderr, "usage: %s [-l ADDR] [-p PORT] [-w W -h H] [-r FPS] [-b BITRATE] [-g SECONDS] [-n] [-k] [-m] [-H] [-F] [-o FILE]\n", argv[0]); return 2; }
+    else if (!strcmp(argv[i], "-I") && i + 1 < argc) idle_exit_s = atoi(argv[++i]);
+    else if (!strcmp(argv[i], "-x") && i + 1 < argc) hook = argv[++i];
+    else { fprintf(stderr, "usage: %s [-l ADDR] [-p PORT] [-w W -h H] [-r FPS] [-b BITRATE] [-g SECONDS] [-n] [-k] [-m] [-H] [-F] [-o FILE] [-I SECONDS] [-x COMMAND]\n", argv[0]); return 2; }
   }
   signal(SIGPIPE, SIG_IGN);
+  signal(SIGCHLD, SIG_IGN);   /* -x's commands: not waited for */
+  const char *rt = getenv("XDG_RUNTIME_DIR");
+  if (rt) snprintf(presence, sizeof(presence), "%s/stone-cast-receiver", rt);
+  gone_since = now_us();
 
   GError *err = NULL;
   GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);

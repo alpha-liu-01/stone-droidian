@@ -54,9 +54,11 @@ install: all
 	  systemd/stone-input.service systemd/stone-audio.service \
 	  systemd/stone-desktop-power-restore.service systemd/stone-desktop-im.service \
 	  systemd/stone-desktop-env.service \
+	  systemd/stone-desktop-door.socket systemd/stone-desktop-door@.service \
 	  $(DESTDIR)$(UNITDIR)/
-	install -d $(DESTDIR)$(UNITDIR)/default.target.wants
+	install -d $(DESTDIR)$(UNITDIR)/default.target.wants $(DESTDIR)$(UNITDIR)/sockets.target.wants
 	ln -sf ../stone-desktop-power-restore.service $(DESTDIR)$(UNITDIR)/default.target.wants/
+	ln -sf ../stone-desktop-door.socket $(DESTDIR)$(UNITDIR)/sockets.target.wants/
 
 clean:
 	rm -f stone-cast stone-input stone-audio vk.h vk.c vp.h vp.c

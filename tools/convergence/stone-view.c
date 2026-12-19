@@ -27,6 +27,13 @@
  *   phone's and the PC's sample clocks drift apart; when the socket holds
  *   more than two chunks or the output buffer more than MS + 15 ms, chunks
  *   are dropped, so the sound stays as close as the picture. -A: no sound.
+ * - Starting the desktop: before the stream, stone-view knocks on the
+ *   phone's door (TCP 5601, stone-input.h), which starts the external
+ *   desktop unless it runs (or autostart is off there), and then waits for
+ *   the stream. It knocks again when the phone comes back after being
+ *   unreachable (plugged in again), not when the desktop was stopped on the
+ *   phone; then a click in the window starts it. A line over the picture
+ *   says what it's waiting for.
  * - When the stream closes (the external desktop restarted, or the phone
  *   went away), the last picture stays and the stream is connected again
  *   every second; input and sound reconnect by themselves too.
@@ -58,6 +65,7 @@
 #include <libavcodec/avcodec.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -92,6 +100,10 @@ static GtkWidget *picture;
 static GdkColorState *bt709;
 static int sock_fd = -1;
 static GtkWidget *main_win;
+static GtkWidget *status_label;
+static int phone_away;               /* the last try didn't reach the phone */
+static int phone_stopped;            /* it reached it, but no desktop runs */
+static gint64 starting_until;        /* the door said starting: wait till then */
 static int want_input = 1, want_audio = 1;
 static volatile int audio_on;        /* the sound thread is running */
 static gboolean on_socket(gint fd, GIOCondition cond, gpointer data);
@@ -203,14 +215,105 @@ static void show_picture(const AVFrame *f) {
   g_bytes_unref(bytes);
 }
 
-static int connect_stream(void) {
-  int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
-  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(5600) };
+/* A TCP connection to the phone, giving up after timeout_ms (a phone that
+ * isn't there would otherwise hold the window for a minute or two). The
+ * socket is non-blocking; -1 with errno: ECONNREFUSED means the phone is
+ * there but nothing listens. */
+static int connect_tcp(int port, int timeout_ms) {
+  int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), e = 0;
+  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(port) };
   inet_pton(AF_INET, host, &a.sin_addr);
-  if (connect(fd, (struct sockaddr *) &a, sizeof(a))) { close(fd); return -1; }
-  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
-  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+  if (connect(fd, (struct sockaddr *) &a, sizeof(a)) == 0) return fd;
+  if (errno != EINPROGRESS) { e = errno; close(fd); errno = e; return -1; }
+  struct pollfd p = { .fd = fd, .events = POLLOUT };
+  int r = poll(&p, 1, timeout_ms);
+  socklen_t l = sizeof(e);
+  if (r <= 0) e = r == 0 ? ETIMEDOUT : errno;
+  else getsockopt(fd, SOL_SOCKET, SO_ERROR, &e, &l);
+  if (e) { close(fd); errno = e; return -1; }
   return fd;
+}
+
+static int connect_blocking(int port) {
+  int fd = connect_tcp(port, 1000);
+  if (fd >= 0) fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+  return fd;
+}
+
+static int connect_stream(void) {
+  int fd = connect_tcp(5600, 700), one = 1;
+  if (fd < 0) return -1;
+  setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+  /* a phone that vanishes (its cable pulled) sends nothing more, and a
+   * still desktop sends nothing either: keepalives after 3 s of quiet, 3
+   * unanswered a second apart, end the stream, and the window says so */
+  int idle = 3, intvl = 1, cnt = 3; unsigned utimeout = 6000;
+  setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &one, sizeof(one));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &intvl, sizeof(intvl));
+  setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &cnt, sizeof(cnt));
+  setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &utimeout, sizeof(utimeout));
+  return fd;
+}
+
+/* What stone-view waits for, over the picture and in the title; NULL: nothing */
+static void set_status(const char *text) {
+  if (!main_win) return;
+  gtk_window_set_title(GTK_WINDOW(main_win), text ? text : "stone-view");
+  gtk_label_set_text(GTK_LABEL(status_label), text ? text : "");
+  gtk_widget_set_visible(status_label, text != NULL);
+}
+
+/* The door (STONE_DOOR_PORT): its one-line answer, or NULL */
+static const char *knock(void) {
+  static char line[32];
+  int fd = connect_tcp(STONE_DOOR_PORT, 700);
+  if (fd < 0) return NULL;
+  size_t n = 0;
+  gint64 end = g_get_monotonic_time() + 3000000;
+  struct pollfd p = { .fd = fd, .events = POLLIN };
+  while (n < sizeof(line) - 1) {
+    int left = (int) ((end - g_get_monotonic_time()) / 1000);
+    if (left <= 0 || poll(&p, 1, left) <= 0) break;
+    ssize_t r = recv(fd, line + n, sizeof(line) - 1 - n, 0);
+    if (r <= 0) break;
+    n += (size_t) r;
+    if (memchr(line, '\n', n)) break;
+  }
+  close(fd);
+  line[n] = 0;
+  line[strcspn(line, "\r\n")] = 0;
+  return n ? line : NULL;
+}
+
+static void knock_and_report(void) {
+  const char *r = knock();
+  if (!r) { printf("door: no answer\n"); fflush(stdout); return; }
+  printf("phone: the external desktop is %s\n", r);
+  fflush(stdout);
+  if (!strcmp(r, "starting") || !strcmp(r, "running")) {
+    starting_until = g_get_monotonic_time() + 60 * G_USEC_PER_SEC;
+    phone_stopped = 0;
+    set_status("Starting the external desktop…");
+  } else if (!strcmp(r, "off")) {
+    set_status("The external desktop is off: start it on the phone (autostart is off there)");
+  } else {
+    set_status("The phone couldn't start the external desktop");
+  }
+}
+
+/* No stream: why, from how the connection failed */
+static void stream_refused(int e) {
+  if (e == ECONNREFUSED) {
+    /* back after being unreachable (plugged in again): ask for the desktop */
+    if (phone_away) { phone_away = 0; knock_and_report(); }
+    if (g_get_monotonic_time() < starting_until) return;
+    phone_stopped = 1;
+    set_status("The external desktop isn't running. Click to start it.");
+  } else {
+    phone_away = 1; phone_stopped = 0;
+    set_status("Waiting for the phone…");
+  }
 }
 
 /* The stream is back: a new decoder state (stone-cast starts each client
@@ -218,12 +321,13 @@ static int connect_stream(void) {
 static gboolean try_reconnect(gpointer data) {
   (void) data;
   int fd = connect_stream();
-  if (fd < 0) return G_SOURCE_CONTINUE;
+  if (fd < 0) { stream_refused(errno); return G_SOURCE_CONTINUE; }
   sock_fd = fd; len = 0;
+  phone_away = phone_stopped = 0; starting_until = 0;
   avcodec_flush_buffers(ctx);
   g_unix_fd_add(sock_fd, G_IO_IN | G_IO_HUP | G_IO_ERR, on_socket, NULL);
-  gtk_window_set_title(GTK_WINDOW(main_win), "stone-view");
-  printf("stream: connected again\n");
+  set_status(NULL);
+  printf("stream: connected\n");
   fflush(stdout);
   if (want_input) connect_input(1);
   report_current_screen();
@@ -233,7 +337,7 @@ static gboolean try_reconnect(gpointer data) {
 static gboolean stream_lost(void) {
   fprintf(stderr, "stream closed; connecting again every second\n");
   close(sock_fd); sock_fd = -1; len = 0;
-  gtk_window_set_title(GTK_WINDOW(main_win), "stone-view (connecting…)");
+  set_status("Connecting…");
   g_timeout_add_seconds(1, try_reconnect, NULL);
   return G_SOURCE_REMOVE;
 }
@@ -419,8 +523,13 @@ static void note_delay(GdkEvent *ev) {
 static gboolean on_input_event(GtkEventControllerLegacy *c, GdkEvent *ev, gpointer data) {
   GtkWindow *win = data;
   (void) c;
-  if (in_fd < 0) return FALSE;
   GdkEventType type = gdk_event_get_event_type(ev);
+  /* stopped on the phone: a click starts it */
+  if (sock_fd < 0 && phone_stopped && type == GDK_BUTTON_PRESS) {
+    knock_and_report();
+    return TRUE;
+  }
+  if (in_fd < 0) return FALSE;
   double x, y;
   int32_t fx, fy;
   switch (type) {
@@ -527,13 +636,10 @@ static gboolean send_probe(gpointer data) {
 }
 
 static void connect_input(int quiet) {
-  int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
-  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(STONE_INPUT_PORT) };
-  inet_pton(AF_INET, host, &a.sin_addr);
-  if (connect(fd, (struct sockaddr *) &a, sizeof(a))) {
+  int fd = connect_blocking(STONE_INPUT_PORT), one = 1;
+  if (fd < 0) {
     if (!quiet)
       fprintf(stderr, "stone-input on %s:%d: %s; view only for now\n", host, STONE_INPUT_PORT, strerror(errno));
-    close(fd);
     return;
   }
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -598,13 +704,10 @@ static void *audio_thread(void *arg) {
 }
 
 static void connect_audio(int quiet) {
-  int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
-  struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(STONE_AUDIO_PORT) };
-  inet_pton(AF_INET, host, &a.sin_addr);
-  if (connect(fd, (struct sockaddr *) &a, sizeof(a))) {
+  int fd = connect_blocking(STONE_AUDIO_PORT), one = 1;
+  if (fd < 0) {
     if (!quiet)
       fprintf(stderr, "stone-audio on %s:%d: %s; no sound for now\n", host, STONE_AUDIO_PORT, strerror(errno));
-    close(fd);
     return;
   }
   setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
@@ -697,9 +800,6 @@ int main(int argc, char **argv) {
   frame = av_frame_alloc();
   buf = g_malloc(cap);
 
-  sock_fd = connect_stream();
-  if (sock_fd < 0) { fprintf(stderr, "stone-cast on %s:5600: %s\n", host, strerror(errno)); return 1; }
-
   gtk_init();
   GdkCicpParams *cicp = gdk_cicp_params_new();
   gdk_cicp_params_set_color_primaries(cicp, 1);       /* BT.709 */
@@ -715,11 +815,39 @@ int main(int argc, char **argv) {
   gtk_window_set_default_size(GTK_WINDOW(win), 1280, 720);
   picture = gtk_picture_new();
   gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_CONTAIN);
-  gtk_window_set_child(GTK_WINDOW(win), picture);
+  GtkWidget *overlay = gtk_overlay_new();
+  gtk_overlay_set_child(GTK_OVERLAY(overlay), picture);
+  status_label = gtk_label_new("");
+  gtk_widget_add_css_class(status_label, "osd");
+  gtk_widget_set_halign(status_label, GTK_ALIGN_CENTER);
+  gtk_widget_set_valign(status_label, GTK_ALIGN_END);
+  gtk_widget_set_margin_bottom(status_label, 32);
+  gtk_label_set_wrap(GTK_LABEL(status_label), TRUE);
+  gtk_widget_set_can_target(status_label, FALSE);
+  gtk_widget_set_visible(status_label, FALSE);
+  {
+    GtkCssProvider *css = gtk_css_provider_new();
+    gtk_css_provider_load_from_string(css, "label.osd { padding: 10px 18px; border-radius: 12px; "
+                                      "background: rgba(0,0,0,0.7); color: white; font-size: 120%; }");
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  }
+  gtk_overlay_add_overlay(GTK_OVERLAY(overlay), status_label);
+  gtk_window_set_child(GTK_WINDOW(win), overlay);
   g_signal_connect(win, "realize", G_CALLBACK(on_realize), NULL);
   want_input = input; want_audio = audio;
-  if (input) connect_input(0);
-  if (audio) connect_audio(0);
+
+  /* ask the phone for the desktop, then connect (or wait for it) */
+  knock_and_report();
+  sock_fd = connect_stream();
+  if (sock_fd >= 0) {
+    if (input) connect_input(0);
+    if (audio) connect_audio(0);
+  } else {
+    fprintf(stderr, "stone-cast on %s:5600: %s; waiting\n", host, strerror(errno));
+    stream_refused(errno);
+    g_timeout_add_seconds(1, try_reconnect, NULL);
+  }
   if (input) {
     GtkEventController *legacy = gtk_event_controller_legacy_new();
     gtk_event_controller_set_propagation_phase(legacy, GTK_PHASE_CAPTURE);
@@ -733,7 +861,7 @@ int main(int argc, char **argv) {
   if (fullscreen) gtk_window_fullscreen(GTK_WINDOW(win));
   gtk_window_present(GTK_WINDOW(win));
 
-  g_unix_fd_add(sock_fd, G_IO_IN | G_IO_HUP | G_IO_ERR, on_socket, NULL);
+  if (sock_fd >= 0) g_unix_fd_add(sock_fd, G_IO_IN | G_IO_HUP | G_IO_ERR, on_socket, NULL);
   if (input || audio) g_timeout_add_seconds(2, keep_links, NULL);
   if (measure) g_timeout_add_seconds(5, print_stats, NULL);
 

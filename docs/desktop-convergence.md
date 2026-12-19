@@ -786,10 +786,10 @@ The maintainer's list, with what was found for each and what's planned. They are
    1. The PC keyboard's volume and media keys on the external desktop.
    2. Copy and paste between the PC and the external desktop.
    3. Notifications from the external desktop's apps show on the phone (since gnome-shell 0008); while the desktop runs, they may belong on it.
-   4. With the phone's screen off: check that the external desktop keeps full speed (mobile-power-saver's power profile, CPU limits), and turn the phone's screen off by itself while the desktop runs. *Partly done (Polishing 3, "Found while testing"): it froze the whole desktop; `stone-desktop` 7 turns screen-off power saving off while it runs. Turning the screen off by itself is still to do.*
-   5. Start on connect: start the external desktop when a receiver connects (socket activation), and stop it some time after the receiver goes away.
+   4. With the phone's screen off: check that the external desktop keeps full speed (mobile-power-saver's power profile, CPU limits), and turn the phone's screen off by itself while the desktop runs. *Partly done (Polishing 3, "Found while testing"): it froze the whole desktop; `stone-desktop` 7 turns screen-off power saving off while it runs. Done in `stone-desktop` 13 (below): the screen goes off when a receiver connects.*
+   5. Start on connect: start the external desktop when a receiver connects (socket activation), and stop it some time after the receiver goes away. *Done: `stone-desktop` 13 (below).*
    6. The PC's microphone, for calls and meetings on the external desktop.
-   7. The receiver as a package: `stone-view` for PCs (a .deb or Flatpak), and later a single-board computer's image.
+   7. The receiver as a package: `stone-view` for PCs (a .deb or Flatpak), and later a single-board computer's image. *The maintainer (2026-12-18): the board has to be very cheap next to a $75–100 phone, an RK3566 or even an RK3528: little CPU, but hardware decoders. So that receiver decodes in hardware (V4L2 or Rockchip's MPP), shows the decoded NV12 buffers on a KMS plane with no copy and no desktop, and reads its keyboard and mouse with evdev; it shares only the protocol and the connection logic with the GTK one.*
    8. The remaining delay on the PC: about 12 ms from a decoded picture to the screen.
    9. Wi-Fi as the transport (route D), with Opus for the sound.
 
@@ -1012,6 +1012,47 @@ The maintainer's list, with what was found for each and what's planned. They are
 - Mobile data failing to activate while roaming is a phone-side issue, still open (it needs the radio log, as root).
 
 **Also found: Clapper on the external desktop** said "Could not initialize supporting library". gst-droid's hardware decoder (`droidvdec`) failed to start, since Smooth gives the stream the whole video budget, and GStreamer's `playbin` doesn't fall back to software. `stone-desktop` 11 hides `droidvdec` from the desktop's apps when the stream leaves less than 720p30's worth (`GST_PLUGIN_FEATURE_RANK=droidvdec:NONE`; Smooth and Sharp leave nothing, Video half); Clapper then played in software.
+
+## Start on connect, stop without a receiver, the phone's screen (2026-12-18, `stone-desktop` 13)
+
+The maintainer's choices: Chromium and the desktop apps go into the image; then start on connect and the phone's screen going off.
+
+**Into the image.** `rootfs/stone-debs.lock` now has `chromium-stone` (+stone3) and `stone-desktop-apps` 2. The image installs no Recommends, so the tray (AppIndicator) and Dash to Dock that `stone-desktop` recommends were missing from it; `stone-desktop-apps` 2 depends on them.
+
+**Start on connect: a door, not the stream port.** stone-view reconnects every second when its stream closes. If a connection to the stream port started the desktop, stopping it from the phone's tile would start it again a second later. So a receiver asks on a separate port:
+- `stone-desktop-door.socket` (TCP 5601 on the USB address, `FreeBind` since the link comes up after login, `Accept=yes`, enabled by default) runs `stone-desktop door` for each connection. It answers one line: `running`, `starting` (and starts `stone-desktop.service`), `off` (`autostart=no`) or `failed`.
+- stone-view knocks when it opens, and again when the phone comes back after being unreachable (connections failing with a timeout or no route, then refused: plugged in again). A refused stream right after the stream closed means the desktop was stopped on the phone (or is restarting); then it waits, and a click in the window knocks. A line over the picture says which (starting, waiting for the phone, not running).
+- Connections from stone-view now give up after 0.7–1 s; a phone that isn't there held the window for a minute or more before.
+
+**Stop without a receiver.** `stone-cast -I SECONDS` exits with status 75 when there has been no client for that long (from its start, or from when the client left). `stone-cast.service` doesn't restart on 75 (`RestartPreventExitStatus`) and its `ExecStopPost` (`stone-desktop cast-exited`) stops the desktop; its apps close. `autostop=` minutes, default 15, 0 never. A receiver that vanishes without closing (cable pulled, PC asleep) sends nothing, and a still desktop sends nothing either, so both ends now use TCP keepalives: stone-cast after 5 s of quiet (3 probes 2 s apart, 10 s for unacknowledged data), stone-view after 3 s (3 probes 1 s apart). stone-cast also checks each second whether the client closed. With no client it encodes nothing; a client that connects gets the last frame, as before.
+
+**The phone's screen.** `stone-cast -x COMMAND` runs `COMMAND arrived` when a client connects after none for a minute (`$XDG_RUNTIME_DIR/stone-cast-receiver` is touched each second while one is connected, so a stream restart or a settings change doesn't count) and `COMMAND left` when it goes. `stone-desktop receiver arrived` calls phosh's `org.gnome.ScreenSaver.SetActive(true)` on the phone's session bus (`phone_screen=off`, the default): the screen goes off as when the phone blanks by itself, and it locks after the phone's lock delay. The phone doesn't suspend (`sleep-inactive-*-type` is `nothing`), and screen-off power saving is already held off while the desktop runs (`stone-desktop` 7), so the desktop keeps its speed.
+
+**The settings window** has a Connection group: start when the PC connects, stop without the PC after 5, 15, 30 or 60 minutes or never (restarts only the stream), and the phone's screen going off (both saved without restarting anything).
+
+**Checked on the phone** (the helper, the new stone-cast and the units from a test copy, then the package built):
+- Desktop stopped, a knock: `starting`; a client got the stream 4 s later; the phone's screen saver went active (`GetActive` true). A second knock: `running`.
+- With `autostop=1`: the client left at 20:38:33; stone-cast logged "no receiver for 60 s: exiting" and the desktop stopped at 20:39:33. Screen-off power saving was back on afterwards.
+- The cable pulled, simulated by taking the PC's end of the USB network down for 75 s with the new stone-view connected: stone-cast saw the client gone after 14 s ("Connection timed out") and stopped the desktop 60 s later. When the link came back, stone-view knocked (`starting`), the desktop started at once and the stream was back 6 s later.
+- `autostart=no` with the desktop stopped: the knock answered `off` and nothing started.
+- The settings window on the external desktop: the Connection group; switching the phone's screen off and on and applying wrote `phone_screen=` without restarting the stream.
+- Not checked yet: a click in stone-view's window after stopping the desktop from the phone, and a real cable pull.
+
+**Found by the maintainer: plugged in again, stone-view kept waiting for the phone.** The computer's end of the USB network never came up by itself: the phone's MAC is random on every boot, so the `stone-usb` profile matched no device and didn't autoconnect, and `tools/phone` brought it up by hand. Without 10.15.19.100 the connections went out through the default route and timed out. `tools/host-usbnet` fixes it on the computer: `10-stone-usbnet.link` (systemd) names the interface `stoneusb0` by its USB strings (`ID_VENDOR=stone-droidian`, `ID_MODEL=usbnet`), and `install.sh` ties `stone-usb` to `stoneusb0` with autoconnect. (The dock's Ethernet uses the same `cdc_ncm` driver, so the driver alone couldn't tell them apart.) A receiver package or a single-board computer's image needs the same.
+
+## Found: phoc crashed once when the desktop stopped (2026-12-18, open)
+
+**Seen:** stopping the external desktop from the tile took the whole phone session down; it came back at the lock screen.
+
+**What the logs show:**
+- `phosh.service: Main process exited, code=killed, status=11/SEGV`: phoc segfaulted at 21:10:03.53, 0.7 s after the external desktop's GNOME Shell began shutting down, and within 10 ms of a touch ending on the phone's screen (probably closing the quick-settings panel). phosh and every phone app then lost their display, and systemd restarted the session 7 s later. The phone didn't reboot.
+- phoc logged nothing first. There was no core dump: `systemd-coredump` wasn't installed (it is now, with `libwlroots12a-dbgsym` +stone5).
+- phosh.service's restart counter was at 3, so phoc had failed twice before since that morning's boot; those entries had already rotated out of the journal.
+- The desktop had stopped about ten times that evening without this.
+
+**Not reproduced:** 12 deliberate stops, 6 by `systemctl` with taps on the screen around each and 6 by the maintainer with the tile followed at once by a tap to close the panel. phoc kept running, and there was no core dump.
+
+**Suspects, unconfirmed:** the external desktop's shell allocates its buffers through phoc's `android_wlegl` (libhybris), and stone's wlroots patches 0004 and 0006 change those buffers' lifetimes; but they cover buffers shown on a surface, and the nested shell shows none on phoc. A backtrace is needed: after the next crash, `sudo coredumpctl info phoc`. phoc has no debug-symbol package (its +stone2 build's wasn't kept); a rebuild with `-dbgsym` would give its own frames.
 
 ## Found: blocky seconds while a video plays (2026-12-18)
 

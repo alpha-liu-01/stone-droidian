@@ -10,6 +10,9 @@ desktop itself.
   (dconf stone_desktop), live, without touching the phone's.
 - Sound: on the PC or on the phone (restarts the desktop).
 - Stream: the bitrate (restarts only the stream).
+- Connection: start when the PC's viewer asks, stop after a while without
+  it (restarts only the stream), and the phone's screen going off when it
+  connects.
 """
 import os
 import shutil
@@ -107,6 +110,9 @@ class Window(Adw.ApplicationWindow):
             'scale': sd.snap_scale(cur[0], cur[1], self.settings['scale']),
             'audio': self.settings['audio'],
             'bitrate': self.settings['bitrate'],
+            'autostart': self.settings['autostart'] == 'yes',
+            'autostop': self.settings['autostop'],
+            'phone_screen': self.settings['phone_screen'],
         }
 
         self.toasts = Adw.ToastOverlay()
@@ -210,6 +216,39 @@ class Window(Adw.ApplicationWindow):
         self.bitrate_row.connect('notify::value', self.on_changed)
         stream.add(self.bitrate_row)
 
+        # ---- connection ----
+        conn = Adw.PreferencesGroup(title='Connection')
+        page.add(conn)
+        self.autostart_row = Adw.SwitchRow(
+            title='Start when the PC connects',
+            subtitle="The PC's viewer starts the external desktop when it opens, "
+                     'or when the phone is plugged in again')
+        self.autostart_row.set_active(self.saved['autostart'])
+        self.autostart_row.connect('notify::active', self.on_changed)
+        conn.add(self.autostart_row)
+        try:
+            cur_stop = int(self.saved['autostop'])
+        except ValueError:
+            cur_stop = int(sd.DEFAULTS['autostop'])
+        self.autostops = list(sd.AUTOSTOP_CHOICES)
+        if cur_stop not in self.autostops:
+            self.autostops.insert(-1, cur_stop)
+        self.autostop_row = Adw.ComboRow(
+            title='Stop without the PC after',
+            subtitle='Its windows close. Restarts only the stream.',
+            model=Gtk.StringList.new([('%d minutes' % m if m < 60 or m % 60 else
+                                       '%d hour%s' % (m // 60, 's' if m > 60 else ''))
+                                      if m else 'Never' for m in self.autostops]))
+        self.autostop_row.set_selected(self.autostops.index(cur_stop))
+        self.autostop_row.connect('notify::selected', self.on_changed)
+        conn.add(self.autostop_row)
+        self.screen_row = Adw.SwitchRow(
+            title="Turn the phone's screen off",
+            subtitle='When the PC connects; the phone locks as it is set to')
+        self.screen_row.set_active(self.saved['phone_screen'] == 'off')
+        self.screen_row.connect('notify::active', self.on_changed)
+        conn.add(self.screen_row)
+
         self.fill_modes(cur)
         self.mode_row.connect('notify::selected', self.on_mode_selected)
         self.on_mode_selected()
@@ -292,8 +331,18 @@ class Window(Adw.ApplicationWindow):
         bitrate = str(int(self.bitrate_row.get_value()) * 1000000)
         restart = (mode != self.saved['mode'] or abs(scale - self.saved['scale']) > 1e-6
                    or audio != self.saved['audio'])
-        cast = bitrate != self.saved['bitrate']
-        return mode, scale, audio, bitrate, restart, cast
+        conn = self.connection()
+        cast = (bitrate != self.saved['bitrate']
+                or conn['autostop'] != self.saved['autostop'])
+        # read when they're used: saved, nothing restarts
+        other = (conn['autostart'] != ('yes' if self.saved['autostart'] else 'no')
+                 or conn['phone_screen'] != self.saved['phone_screen'])
+        return mode, scale, audio, bitrate, restart, cast, other
+
+    def connection(self):
+        return {'autostart': 'yes' if self.autostart_row.get_active() else 'no',
+                'autostop': str(self.autostops[self.autostop_row.get_selected()]),
+                'phone_screen': 'off' if self.screen_row.get_active() else 'on'}
 
     def on_changed(self, *_):
         if self.updating:
@@ -307,11 +356,11 @@ class Window(Adw.ApplicationWindow):
     def update_apply(self):
         if not hasattr(self, 'bitrate_row') or not hasattr(self, 'scales'):
             return
-        *_, restart, cast = self.pending()
-        self.apply_button.set_sensitive(restart or cast)
+        *_, restart, cast, other = self.pending()
+        self.apply_button.set_sensitive(restart or cast or other)
 
     def on_apply(self, *_):
-        mode, scale, audio, bitrate, restart, cast = self.pending()
+        mode, scale, audio, bitrate, restart, cast, other = self.pending()
         running = unit_active(UNIT)
         if restart and running:
             d = Adw.AlertDialog(heading='Restart the External Desktop?',
@@ -328,16 +377,24 @@ class Window(Adw.ApplicationWindow):
                   CAST_UNIT if cast and running and unit_active(CAST_UNIT) else None)
 
     def save(self, mode, scale, audio, bitrate, restart_unit):
-        sd.write({'mode': sd.mode_name(*mode), 'scale': sd.scale_text(scale),
-                  'audio': audio, 'bitrate': bitrate})
-        self.saved.update(mode=mode, scale=scale, audio=audio, bitrate=bitrate)
+        conn = self.connection()
+        startup = (mode != self.saved['mode'] or abs(scale - self.saved['scale']) > 1e-6
+                   or audio != self.saved['audio'] or bitrate != self.saved['bitrate']
+                   or conn['autostop'] != self.saved['autostop'])
+        sd.write(dict({'mode': sd.mode_name(*mode), 'scale': sd.scale_text(scale),
+                       'audio': audio, 'bitrate': bitrate}, **conn))
+        self.saved.update(mode=mode, scale=scale, audio=audio, bitrate=bitrate,
+                          autostart=conn['autostart'] == 'yes', autostop=conn['autostop'],
+                          phone_screen=conn['phone_screen'])
         self.update_apply()
         if restart_unit:
             # --no-block: on the external desktop, this window closes with it
             subprocess.run(['systemctl', '--user', 'restart', '--no-block', restart_unit])
             self.toasts.add_toast(Adw.Toast(title='Restarting…'))
-        else:
+        elif startup and unit_active(UNIT):
             self.toasts.add_toast(Adw.Toast(title='Saved: applies when the desktop starts'))
+        else:
+            self.toasts.add_toast(Adw.Toast(title='Saved'))
 
     # ---- live settings ----
     def on_text_size(self, *_):

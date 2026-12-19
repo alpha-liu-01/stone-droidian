@@ -1,3 +1,11 @@
+stone-desktop-apps (2) unstable; urgency=medium
+
+  * Also the system tray (AppIndicator) and Dash to Dock: stone-desktop
+    only recommends them, and the image installs no recommended packages.
+    stone-desktop-apps goes into the image.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 20:55:00 -0500
+
 stone-desktop-apps (1) unstable; urgency=medium
 
   * Initial release: Files, System Monitor, Disk Usage Analyzer, Disks,

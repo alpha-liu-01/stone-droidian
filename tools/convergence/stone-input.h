@@ -9,6 +9,12 @@
 
 #define STONE_INPUT_PORT 5602
 
+/* The door: a receiver connects here before the stream, and the phone
+ * answers one line, "running", "starting" (it starts the external desktop),
+ * "off" (it starts only from the phone; autostart=no) or "failed", then
+ * closes. Knocking again while it runs changes nothing. */
+#define STONE_DOOR_PORT 5601
+
 enum {
   SI_KEY = 1,          /* a: evdev key code; state: 1 pressed, 0 released */
   SI_BUTTON = 2,       /* a: evdev button code (BTN_LEFT...); state as keys */

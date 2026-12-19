@@ -29,7 +29,16 @@ DEFAULTS = {
     'audio': 'pc',
     'scale': '1',
     'im': 'auto',
+    # start when a receiver asks (stone-view knocks on TCP 5601)
+    'autostart': 'yes',
+    # stop after this many minutes without a receiver (0: never)
+    'autostop': '15',
+    # the phone's screen goes off (and locks, as the phone is set to) when a
+    # receiver arrives; 'on' leaves it alone
+    'phone_screen': 'off',
 }
+
+AUTOSTOP_CHOICES = (5, 15, 30, 60, 0)
 
 # The phone's video core (Venus; Snapdragon 4 Gen 1) encodes at most 489,600 macroblocks
 # a second, shared with any decoding: 1360x768 at 120 Hz and 1920x1080 at
@@ -269,9 +278,15 @@ def main(argv):
         s, w, h, rate, scale = current()
         # vfree: what the stream leaves of the video hardware, for decoding
         vfree = max(0, MACROBLOCKS_PER_SECOND - macroblocks(w, h) * rate)
-        print('w=%d h=%d rate=%d scale=%s mode=%s listen=%s bitrate=%s audio=%s im=%s vfree=%d' % (
-            w, h, rate, scale_text(scale), _quote(mode_name(w, h, rate)), _quote(s['listen']),
-            _quote(s['bitrate']), _quote(s['audio']), _quote(s['im']), vfree))
+        try:
+            autostop = max(0, int(s['autostop']))
+        except ValueError:
+            autostop = int(DEFAULTS['autostop'])
+        print('w=%d h=%d rate=%d scale=%s mode=%s listen=%s bitrate=%s audio=%s im=%s vfree=%d '
+              'autostart=%s autostop=%d phone_screen=%s' % (
+                  w, h, rate, scale_text(scale), _quote(mode_name(w, h, rate)), _quote(s['listen']),
+                  _quote(s['bitrate']), _quote(s['audio']), _quote(s['im']), vfree,
+                  _quote(s['autostart']), autostop, _quote(s['phone_screen'])))
         return 0
     if len(argv) >= 2 and argv[1] == 'monitors-xml':
         s, w, h, rate, scale = current()

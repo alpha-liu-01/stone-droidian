@@ -15,6 +15,20 @@ On the phone
   TCP 5602) and stone-audio.service (the sound, TCP 5604); stopping it stops
   them.
 
+  Started by the PC: stone-view knocks on TCP 5601 when it opens, and again
+  when the phone comes back after being unreachable (plugged in again);
+  stone-desktop-door.socket (on the USB address) then starts the desktop
+  unless it runs. A desktop stopped on the phone isn't started again by
+  itself: a click in stone-view's window starts it. With no receiver for
+  15 minutes (a receiver whose cable was pulled is noticed within about
+  15 s), the desktop stops, and its windows close. When a receiver connects
+  after none for a minute, the phone's screen goes off and locks as the
+  phone is set to (phosh's screen saver). Settings: autostart=, autostop=
+  (minutes, 0: never) and phone_screen= in the settings file, or the
+  Connection group of the settings window. With another listen= address,
+  give the door the same one (systemctl --user edit
+  stone-desktop-door.socket).
+
   While it runs, the phone's screen can go off: mobile-power-saver's
   screen-off power saving (which froze the desktop and its apps, and capped
   the CPUs) is turned off when it starts and back on when it stops
@@ -34,6 +48,9 @@ On the phone
     - Scale: the values mutter takes at that size (125 %, 150 %...).
     - Text size and style: live, on the external desktop only.
     - Sound on the PC or on the phone; the stream's bitrate.
+    - Connection: start when the PC connects, stop without it after 5, 15
+      (the default), 30 or 60 minutes or never, and the phone's screen
+      going off when it connects.
   Changing the screen or the sound restarts the external desktop (its
   windows close); the bitrate restarts only the stream. stone-view on the PC
   reconnects by itself.

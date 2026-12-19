@@ -1,3 +1,21 @@
+stone-desktop (13) unstable; urgency=medium
+
+  * Start on connect: stone-desktop-door.socket (TCP 5601 on the USB
+    address, enabled by default) starts the desktop when stone-view knocks:
+    when it opens, and when the phone comes back after being unreachable.
+    It answers running, starting or off (autostart=no).
+  * Stop without a receiver: stone-cast exits with 75 after autostop
+    minutes without one (default 15; 0: never), and stone-cast.service then
+    stops the desktop. A receiver that vanishes without closing is noticed
+    by TCP keepalives within about 15 s. No frames are encoded while there
+    is none.
+  * The phone's screen goes off (phosh's screen saver, so it locks as the
+    phone is set to) when a receiver connects after none for a minute
+    (phone_screen=off, the default); not on reconnects.
+  * The settings window's Connection group sets all three.
+
+ -- stone-droidian <stone@localhost>  Fri, 18 Dec 2026 20:55:00 -0500
+
 stone-desktop (12) unstable; urgency=medium
 
   * Qt apps on the external desktop get GNOME's title bar (qtwayland's

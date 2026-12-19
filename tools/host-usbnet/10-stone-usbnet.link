@@ -1,0 +1,10 @@
+# The phone's USB network (stone-usbnet: an NCM gadget, "stone-droidian" /
+# "usbnet") gets a fixed name on the computer, stoneusb0. Its MAC is random on
+# every boot of the phone (kernel #21 won't take a fixed one), so it is found by
+# its USB strings, as tools/phone does. Installed by install.sh into
+# /etc/systemd/network.
+[Match]
+Property=ID_VENDOR=stone-droidian ID_MODEL=usbnet ID_USB_DRIVER=cdc_ncm
+
+[Link]
+Name=stoneusb0

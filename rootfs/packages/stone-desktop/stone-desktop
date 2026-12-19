@@ -2,7 +2,7 @@
 # stone-desktop: run a part of the external desktop (docs/desktop-convergence.md).
 # The systemd user units call it; the quick setting writes its settings file.
 #
-#   stone-desktop shell|cast|input|audio|env|im|sink-up|sink-down|stop-apps|power-hold|power-release|show
+#   stone-desktop shell|cast|input|audio|env|im|sink-up|sink-down|stop-apps|power-hold|power-release|door|receiver|cast-exited|show
 #
 # Settings: ${XDG_CONFIG_HOME:-~/.config}/stone/desktop, KEY=VALUE lines
 # (stonedesktop.py reads them; the settings window and the quick setting
@@ -29,6 +29,16 @@
 #                    fcitx5 itself started on the desktop (stone-desktop-im)
 #   im=none          none (GNOME passes Wayland input methods to IBus only,
 #                    which Droidian doesn't run)
+#   autostart=yes    start the desktop when a receiver asks: stone-view
+#                    knocks on TCP 5601 (stone-desktop-door.socket, on the
+#                    USB address; with another listen=, give it the same
+#                    address: systemctl --user edit stone-desktop-door.socket)
+#                    before connecting; autostart=no: only the quick setting
+#   autostop=MINUTES stop the desktop after this long without a receiver
+#                    (default 15; 0: never). Its apps close.
+#   phone_screen=off the phone's screen goes off when a receiver arrives
+#                    (the default; it locks as the phone is set to);
+#                    phone_screen=on leaves it alone
 #
 # The external desktop has a settings database of its own (dconf
 # stone_desktop, first copied from the phone's), so its text size, theme or
@@ -38,6 +48,7 @@ S=/usr/share/stone-desktop
 SINK=stone-desktop
 
 w=1360 h=768 rate=120 scale=1 mode=smooth listen=10.15.19.82 bitrate=40000000 audio=pc im=auto vfree=0
+autostart=yes autostop=15 phone_screen=off
 vars=$(python3 -I "$L/stonedesktop.py" shell-vars) && eval "$vars"
 
 # The external desktop's own D-Bus session (shell, below): the phone's is shared
@@ -215,7 +226,42 @@ case "$1" in
     # the nested shell's screencast service, on its D-Bus session, once it's up
     export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS"
     gdbus wait --session --timeout 60 io.furios.Mutter.ScreenCast || exit 1
-    exec "$L/stone-cast" -n -l "$listen" -w "$w" -h "$h" -r "$rate" -b "$bitrate" ;;
+    # -I: with no receiver for autostop minutes it exits with 75, and
+    # cast-exited stops the desktop; -x: the receiver's arrivals (receiver)
+    idle=""
+    [ "$autostop" -gt 0 ] && idle="-I $((autostop * 60))"
+    exec "$L/stone-cast" -n -l "$listen" -w "$w" -h "$h" -r "$rate" -b "$bitrate" \
+      $idle -x "$L/stone-desktop receiver" ;;
+  cast-exited)
+    # stone-cast.service's ExecStopPost: 75 is stone-cast's "no receiver for
+    # autostop minutes"; the desktop goes, its apps with it
+    [ "$EXIT_CODE" = exited ] && [ "$EXIT_STATUS" = 75 ] || exit 0
+    systemctl --user stop --no-block stone-desktop.service ;;
+  door)
+    # stone-desktop-door@.service: a receiver knocked on TCP 5601 (its
+    # connection is this command's stdin and stdout). Answers one line:
+    # running, starting, or off (autostart=no), and starts the desktop.
+    if systemctl --user -q is-active stone-desktop.service; then
+      echo running
+    elif [ "$autostart" != yes ]; then
+      echo off
+    else
+      systemctl --user start --no-block stone-desktop.service && echo starting || echo failed
+    fi ;;
+  receiver)
+    # stone-cast -x: "arrived" when a receiver connects after none for a
+    # minute (not on a reconnect), "left" when it goes. On arrival the
+    # phone's screen goes off (phone_screen=off): phosh's screen saver, as
+    # when the phone blanks by itself, so it locks as the phone is set to.
+    # Screen-off power saving is held off while the desktop runs
+    # (power-hold), so the desktop keeps its speed.
+    case "$2" in
+      arrived)
+        [ "$phone_screen" = off ] || exit 0
+        DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus" \
+          gdbus call --session --dest org.gnome.ScreenSaver --object-path /org/gnome/ScreenSaver \
+          --method org.gnome.ScreenSaver.SetActive true > /dev/null ;;
+    esac ;;
   input)
     i=0
     while [ ! -S "$XDG_RUNTIME_DIR/wayland-1" ] && [ $i -lt 60 ]; do
@@ -223,7 +269,7 @@ case "$1" in
     done
     exec "$L/stone-input" -l "$listen" ;;
   show)
-    echo "mode=$mode ${w}x${h}@${rate} scale=$scale listen=$listen bitrate=$bitrate audio=$audio im=$im" ;;
+    echo "mode=$mode ${w}x${h}@${rate} scale=$scale listen=$listen bitrate=$bitrate audio=$audio im=$im autostart=$autostart autostop=$autostop phone_screen=$phone_screen" ;;
   *)
-    echo "usage: $0 shell|cast|input|audio|env|im|sink-up|sink-down|stop-apps|power-hold|power-release|show" >&2; exit 2 ;;
+    echo "usage: $0 shell|cast|input|audio|env|im|sink-up|sink-down|stop-apps|power-hold|power-release|door|receiver|cast-exited|show" >&2; exit 2 ;;
 esac

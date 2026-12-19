@@ -1,0 +1,13 @@
+[Unit]
+Description=stone external desktop: a receiver asking for it
+Documentation=file:///usr/share/doc/stone-desktop/README
+
+[Service]
+Type=oneshot
+# answers one line (running, starting or off) and starts the desktop
+# unless autostart=no
+ExecStart=/usr/lib/stone-desktop/stone-desktop door
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+TimeoutStartSec=20

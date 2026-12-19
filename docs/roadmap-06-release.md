@@ -30,7 +30,7 @@ Nothing else per-install was found in the built image: no random seed, no Networ
 **Built (2026-12-17, 10:40–11:08):** `out/stone-droidian-rootfs-release.img`, 6585057280 bytes, SHA256 `a27f7b2f1aa96b73d0c9c2d2430d0a44e1db980e4c96235e92138524658ea651`.
 - `build-info.txt`: "built 2026-12-17T16:08Z, release build", Droidian 101.
 - No `ssh_host_*` files, no `authorized_keys`, an empty `/etc/machine-id`, `/var/lib/dbus/machine-id` a link to it, and `stone-ssh-hostkeys.service` in `ssh.service.wants`.
-- All 48 packages of `rootfs/stone-debs.lock` are installed at their locked versions, with no `__pycache__` in the overlay paths.
+- All 58 packages of `rootfs/stone-debs.lock` are installed at their locked versions, with no `__pycache__` in the overlay paths.
 - (`build.sh` reported a syntax error after it had finished: the script was edited while it ran, and `sh` reads a script as it goes. The image and its checks were complete by then.)
 
 ## 2. The boot image for new installs
