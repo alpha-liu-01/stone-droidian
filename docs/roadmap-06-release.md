@@ -195,7 +195,7 @@ The phone has run images built before Andromeda, updated in place. The release i
   - xz took 69 s. The image compresses to 2032703144 bytes, 1.89 GiB, so it still ships as one file, 115 MB under GitHub's limit. The next release will probably be split.
   - `SHA256SUMS` checked, and the `.xz` unpacks to `c4cdf4bd…`.
   - `notes.md` includes `docs/releases/2026.12.19.md`.
-  - The files stay in `$W/release/stone-droidian-2026.12.19`: the real run makes them again in the same place.
+  - The script refuses a release folder that exists already, so the dry run's folder was deleted before the real run.
 
 ## Events
 
