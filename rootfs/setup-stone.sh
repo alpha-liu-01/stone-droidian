@@ -17,19 +17,16 @@ for p in /etc/gbinder.d/90-stone-aidl3.conf /etc/systemd/journald.conf.d \
          /etc/systemd/system/stone-bt-autoconnect.service \
          /etc/systemd/system/stone-gnss-netstate.service /etc/systemd/system/stone-gnss-cacert.service \
          /etc/systemd/system/stone-mms-route.service /etc/systemd/system/stone-nfc-panel.service \
-         /etc/systemd/system/stone-gpu-governor.service \
          /etc/systemd/system/stone-recorder-observer.service /etc/systemd/system/android-mount.service.d \
-         /etc/systemd/system/stone-camera-provider-refresh.service /etc/systemd/system/android-service@hwcomposer.service.d \
          /etc/sysctl.d/60-stone-pid-max.conf /etc/NetworkManager/conf.d/zz-stone-wifi-powersave.conf \
          /etc/NetworkManager/conf.d/stone-wlan1-unmanaged.conf \
          /etc/udisks2/mount_options.conf /etc/geoclue/conf.d/90-stone.conf /etc/systemd/system/geoclue.service.d \
          /etc/systemd/system/timekeeper.service.d \
-         /usr/lib/stone /usr/bin/stone-ir /usr/bin/zink-run /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
+         /usr/lib/stone /usr/bin/stone-ir /etc/ofono/binder.d/20-stone.conf /etc/pulse /etc/alsa/conf.d/50-stone.conf \
          /usr/share/stone /etc/systemd/user/pulseaudio.service.d /etc/udev/rules.d/71-stone-pulseaudio.rules \
          /etc/udev/rules.d/71-stone-bluetooth.rules /etc/udev/rules.d/71-stone-uhid.rules \
          /usr/share/glib-2.0/schemas/20_stone_mobile_power_saver.gschema.override \
-         /usr/share/glib-2.0/schemas/20_stone_phosh.gschema.override \
-         /etc/systemd/system/ModemManager.service.d /etc/systemd/system/phosh.service.d \
+         /etc/systemd/system/ModemManager.service.d \
          /etc/systemd/system/nfcd.service.d \
          /etc/systemd/user/stone-call-audio.service /etc/systemd/user/stone-bt-volume.service \
          /usr/lib/droid-vendor-overlay /usr/lib/droidian/device/phosh-notch \
@@ -89,7 +86,6 @@ systemctl enable stone-gnss-netstate.service stone-gnss-cacert.service
 systemctl enable stone-mms-route.service
 systemctl enable stone-recorder-observer.service
 systemctl enable stone-nfc-panel.service
-systemctl enable stone-gpu-governor.service
 # Camera video recording: the app writes the microphone into the container's
 # /dev/socket/micshm FIFO (media:media, 0660; docs/roadmap-05-hardware.md
 # item 15). android-base's adduser.conf leaves android_media out.
@@ -177,7 +173,7 @@ mkdir -p /usr/share/stone
         ofono-binder-plugin ofono-binder-plugin-ext-qti python3-gbinder \
         bluebinder phosh phoc libwlroots12a sensorfw-qt6 openssh-server e2fsprogs \
         2>/dev/null
-    echo "stone's own builds (rootfs/stone-debs.lock):"
-    dpkg-query -W -f '${Package} ${Version}\n' | grep -E '(stone|^mesa-vulkan-turnip-kgsl )'
+    echo "stone's own builds (rootfs/stone-debs.lock) and the addons' (rootfs/*-addon-debs.lock, pocketdesk-debs.lock):"
+    dpkg-query -W -f '${Package} ${Version}\n' | grep -E 'stone|(gfx|andr|pd)[0-9]|^(droidian-(graphics|android|pocketdesk)|phosh-[a-z-]*quick-setting|pocketdesk-|andromeda|mesa-vulkan-turnip-kgsl)'
 } > /usr/share/stone/build-info.txt
 cat /usr/share/stone/build-info.txt

@@ -1,6 +1,9 @@
 # stone-droidian's own builds (+stone), installed as local .debs after Droidian's packages
 # and pinned at 1003 (rootfs/build.sh). The files are on the build drive in debs-stone/;
 # rootfs/patches/README.md says how each was built. Format: name version sha256 filename.
+# The graphics stack, Android apps and the external desktop come from the three addons
+# instead (rootfs/graphics-addon-debs.lock, android-addon-debs.lock, pocketdesk-debs.lock;
+# docs/roadmap-07-addons.md).
 # modem (rootfs/patches/ofono-binder-plugin, ofono-binder-plugin-ext-qti, ofono2mm; roadmap-05 items 3, 9, 10)
 ofono-binder-plugin 1.1.25-1~git20260513163533.9b9e8bd.next.upgrade.gbinder+stone1 fa5d6b1ce53d83fa25f2b91bd89b0f83c9cd60df6f81df02b21cae2365dac41c ofono-binder-plugin_1.1.25-1~git20260513163533.9b9e8bd.next.upgrade.gbinder+stone1_arm64.deb
 libofonobinderpluginext 1.1.25-1~git20260513163533.9b9e8bd.next.upgrade.gbinder+stone1 0c43be01ead4da3044fada009d0dc7a6e83ba147d954b8dcc0f63049bff8a73b libofonobinderpluginext_1.1.25-1~git20260513163533.9b9e8bd.next.upgrade.gbinder+stone1_arm64.deb
@@ -38,36 +41,3 @@ gstreamer1.0-droid 0.20221003.0-1+z1+git20240518154021.946765b.next.production+s
 fpd-unlock 0.1+git20240729155427.0f12c8f.next.production+stone1 0d9fa0b6d26e362de22e961266e8fe0056236f4fa1288f01a1fcb0e4710ef678 fpd-unlock_0.1+git20240729155427.0f12c8f.next.production+stone1_arm64.deb
 mtp-server 8+git20240802124857.2b0f798.next.production+stone1 e688304aa1233e757647eb165baf8a5a1d92e82b7a71141c92e489779a5e9169 mtp-server_8+git20240802124857.2b0f798.next.production+stone1_arm64.deb
 libmtpserver1 8+git20240802124857.2b0f798.next.production+stone1 9b66da4a05bb4d183cbcdf6fae6b63c78f79fc6f0d5eb53df760cbc6e7996b09 libmtpserver1_8+git20240802124857.2b0f798.next.production+stone1_arm64.deb
-# display and graphics (rootfs/patches/wlroots, phoc, phosh, xwayland; rootfs/packages; roadmap-05 items 24, 26-28, 31, 32)
-libwlroots12a 0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone5 1317f4c8b77bc31465ec623dad31f239a61bd035e9e5aeed22df923a9af2eeab libwlroots12a_0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+stone5_arm64.deb
-phoc 0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone2 9df6aa5bc061466359abd7067ab276b59c962de125d94121a47ac831e3fb1b27 phoc_0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+stone2_arm64.deb
-phosh 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 b1c52f95a4d6e236427223231dacba54e361d00c5d27f37bd2d8c420cf1ffa58 phosh_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_arm64.deb
-phosh-common 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 b6e3db1e00b804704c77b17ea444dc5c5700f7dcbb7900ced7e631cc6a948385 phosh-common_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_all.deb
-phosh-plugins 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 4035c4b849f295744a2d0d8b86a270a4411b41b1780b26102cb70609b412f218 phosh-plugins_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_arm64.deb
-phosh-mobile-tweaks 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1 e1c796e0eb5da38af4180119b43a1b5a129ce57c66fa5e0cbdacd5bbebde483b phosh-mobile-tweaks_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+stone1_all.deb
-xwayland 2:24.1.6-1+stone2 085887742f1b844a643f95e0cf17a53b033d3baf7e741133834d5e2099e65f50 xwayland_24.1.6-1+stone2_arm64.deb
-phosh-stone-refresh-rate-quick-setting 2 05684b52bdfd26ebb93790e5f456d79da64c32f9a92aa10873f38723e6a5d7b6 phosh-stone-refresh-rate-quick-setting_2_arm64.deb
-mesa-vulkan-turnip-kgsl 26.3.1-1~stone3 82809edff33edb7bb95054f095743f54878f70cdb87b4a525e82de9fea30c4ec mesa-vulkan-turnip-kgsl_26.3.1-1~stone3_arm64.deb
-# Android apps: Andromeda, Waydroid's Android 16 images built here, and stone's device files for them (rootfs/patches/andromeda, andromedafs; rootfs/packages/andromeda-images-stone, which builds the generic andromeda-images, and andromeda-config-stone; tools/waydroid; docs/android-apps.md, roadmap-05 item 30)
-andromeda 0~git20261212.a475293+stone15 0e6a7ef773de6cfa12f1498843678e7117c062756122d5a73f45afc5f2e56336 andromeda_0~git20261212.a475293+stone15_all.deb
-andromedafs 0~git20261206.c3312ad+stone3 e1c116306e6088f3a66e753f2d707448c5fb350c444cc900fb3315024a81b872 andromedafs_0~git20261206.c3312ad+stone3_arm64.deb
-andromeda-images 16.0+lineage23.2.20261217+stone16 31783f9f5c50ba9239b6d5202c727e47b4b0b751744288bbe475ca5a65c195b0 andromeda-images_16.0+lineage23.2.20261217+stone16_arm64.deb
-andromeda-config-stone 3 10f6e27f5fa39e145bf24b88e88c8a0a5271c5a8a03ab50b7419ee0f8abc2db4 andromeda-config-stone_3_arm64.deb
-python3-gbinder 1.3.1+stone2 e00f48342159374ea8bb56608a31c84fbc188d622b3ad7d7144e14866f5fdfe5 python3-gbinder_1.3.1+stone2_arm64.deb
-# Android apps, FuriLabs' tools around Andromeda: Settings' Android panel (Droidian's gnome-control-center with it), the quick setting, Android apps in GNOME Software (rootfs/patches/gnome-control-center, store-provider, gnome-software-plugin-android; rootfs/packages/phosh-android-quick-setting)
-gnome-control-center 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 fc90b5e24b11295a28a5ff83f14c63a21bc9ebe52727386dab5c807d92796672 gnome-control-center_48.2-1~git20250927161056.64a9027.101.updates+stone2_arm64.deb
-gnome-control-center-data 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 f00879d0e6982e2cdbf0f8245d0a49e176ac0f429c32c5eeb73f281b3b1b0c48 gnome-control-center-data_48.2-1~git20250927161056.64a9027.101.updates+stone2_all.deb
-phosh-android-quick-setting 1 c2cde1774a90f2ab7850bfee58faf492bb85cc2a47739d6d223115116b1324e3 phosh-android-quick-setting_1_arm64.deb
-store-provider 0~git20261206.3fba506+stone2 5bb4616291c02ee33632010075f14a1a7bcfbc83f4b791c049879de781e91ec0 store-provider_0~git20261206.3fba506+stone2_all.deb
-gnome-software-plugin-android 1.0.0~git20261206.492f593+stone1 612888b4f0694db5ea158f28655973c638f56d72d7df4d049001eb49cd82be52 gnome-software-plugin-android_1.0.0~git20261206.492f593+stone1_arm64.deb
-# external desktop: GNOME Shell beside Phosh streamed to a PC, FuriLabs' mutter and gnome-shell ported to 48 with stone's patches, stone-cast/stone-input as user services and their quick setting, its desktop apps, and Chromium with the hardware video decoder (rootfs/patches/mutter, gnome-shell; rootfs/packages/stone-desktop, phosh-stone-desktop-quick-setting, stone-desktop-apps, chromium-stone; docs/desktop-convergence.md)
-gnome-shell 48.4-1+stone6 12fedcd5bf0dd0abc76125fdf6d36dc6448ab8e31c27fb2ee47a687cf5f3a3b5 gnome-shell_48.4-1+stone6_arm64.deb
-gnome-shell-common 48.4-1+stone6 d29cf3e02a1887f818381f165dfaf6b58bacbf17a04c1ad4e45edf1e0ccb42da gnome-shell-common_48.4-1+stone6_all.deb
-libmutter-16-0 48.4-2+stone6 5f55599daac6f8148756493153c4ee2ba1f3fb5920408886f9d7332c7bad8e9c libmutter-16-0_48.4-2+stone6_arm64.deb
-mutter-common 48.4-2+stone6 fdd6a9849f0a623062f36bb5078319a0f4059305fa24f01c585abb2fa4ce292c mutter-common_48.4-2+stone6_all.deb
-mutter-common-bin 48.4-2+stone6 d084fda1630be49fd5e7c7fd1e80fa0d273f45c853ac6a858bacb2ca5d33a6ef mutter-common-bin_48.4-2+stone6_arm64.deb
-gir1.2-mutter-16 48.4-2+stone6 702f398ba279cebd5ec0ceb7c8074a97134056c87c84557cec6989931f2f0f69 gir1.2-mutter-16_48.4-2+stone6_arm64.deb
-stone-desktop 16 36dffad872ba01799b1b127c49c454b2300434c8a3531459d747808b28a78db4 stone-desktop_16_arm64.deb
-stone-desktop-apps 2 851f637c31830eec3efe1099b781666e0f6b62fde9ec4a8d214dfd8113af1190 stone-desktop-apps_2_all.deb
-chromium-stone 156.0.8078.47+stone3 e82ba6430799b4ddaf3e8eea55d3fb2d64ecb43d0c692f1794f3b0f29772e1cd chromium-stone_156.0.8078.47+stone3_arm64.deb
-phosh-stone-desktop-quick-setting 2 6d2f5e69a81d6205d6f1a45dfbddd78d0636ef066cc4623eceac5d6c79427b64 phosh-stone-desktop-quick-setting_2_arm64.deb

@@ -1,6 +1,0 @@
-phosh-android-quick-setting (1) unstable; urgency=medium
-
-  * Initial release: FuriLabs' Android quick setting (furios-phosh-plugins),
-    starting and stopping andromeda-session.service.
-
- -- stone-droidian <stone@localhost>  Wed, 16 Dec 2026 11:30:00 -0500

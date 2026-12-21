@@ -1,7 +1,0 @@
-[Plugin]
-Id=@name@
-Name=Android Quick Setting
-Types=quick-setting;
-Comment=Start or stop Android
-Plugin=@plugins_dir@/libphosh-plugin-@name@.so
-Icon=android

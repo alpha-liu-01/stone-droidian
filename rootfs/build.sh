@@ -14,12 +14,22 @@
 # STONE_GSI     Halium 14 android-rootfs.img (default: stone-ut's third_party copy)
 # SSH_PUBKEY    key authorised for root and droidian (default ~/.ssh/id_ed25519.pub;
 #               not used by a release build)
+# The three addons' built repositories (docs/roadmap-07-addons.md), each checked
+# against its lock in rootfs/:
+# ADDON_REPO          droidian-graphics-addon (graphics-addon-debs.lock; default its
+#                     out/repo on the build drive)
+# ANDROID_ADDON_REPO  droidian-android-addon (android-addon-debs.lock; the same)
+# POCKETDESK_REPO     PocketDesk's phone side (pocketdesk-debs.lock; default the
+#                     pocketdesk checkout's out/repo)
 set -eu
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 W=${STONE_BUILD:-/run/media/alpha/YMTC/stone-droidian-build}
 GSI=${STONE_GSI:-$HERE/../../stone-ut/third_party/halium14/system/var/lib/lxc/android/android-rootfs.img}
 PUBKEY=${SSH_PUBKEY:-$HOME/.ssh/id_ed25519.pub}
+ADDON_REPO=${ADDON_REPO:-/run/media/alpha/YMTC/droidian-graphics-addon/out/repo}
+ANDROID_ADDON_REPO=${ANDROID_ADDON_REPO:-/run/media/alpha/YMTC/droidian-android-addon/out/repo}
+POCKETDESK_REPO=${POCKETDESK_REPO:-$HOME/Documents/GitHub/pocketdesk/out/repo}
 DROIDIAN_IMAGES_COMMIT=b1fe26b4da12227094a19b7665b63cfa5e7dd2c0
 API=34
 SRC=$W/src/droidian
@@ -84,26 +94,44 @@ if [ "$MODE" != upstream ]; then
         awk '!/^#/ {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1003\n", $1, $2}' "$HERE/next-debs.lock"
     } > "$P/50-stone-next"
     # stone's own builds (+stone, rootfs/patches/README.md) from the build
-    # drive, checked against rootfs/stone-debs.lock. stone.yaml installs them
-    # after Droidian's packages, with the final pin file: the next pins
-    # above, except for packages a +stone build replaces, then the +stone
-    # versions. (Until then the next pins hold, so the later apt steps
-    # cannot move the next packages.)
+    # drive, checked against rootfs/stone-debs.lock, and the three addons'
+    # packages from their repositories, checked against their locks.
+    # stone.yaml installs them in one step after Droidian's packages, with the
+    # final pin file: the next pins above, except for packages a +stone or
+    # addon build replaces, then the +stone versions (1003), then the addons'
+    # (1005, as each addon's installer pins its repository). (Until then the
+    # next pins hold, so the later apt steps cannot move the next packages.)
     O=$SRC/stone/stone-debs
     mkdir -p "$O"
     awk '!/^#/ {print $3 "  " $4}' "$HERE/stone-debs.lock" | (cd "$W/debs-stone" && sha256sum -c --quiet -)
     for f in $(awk '!/^#/ {print $4}' "$HERE/stone-debs.lock"); do
         cp "$W/debs-stone/$f" "$O/"
     done
+    ADDON_LOCKS="$HERE/graphics-addon-debs.lock $HERE/android-addon-debs.lock $HERE/pocketdesk-debs.lock"
+    for pair in "$ADDON_REPO graphics-addon" "$ANDROID_ADDON_REPO android-addon" "$POCKETDESK_REPO pocketdesk"; do
+        repo=${pair% *}; lock=$HERE/${pair#* }-debs.lock
+        awk '!/^#/ {print $3 "  " $4}' "$lock" | (cd "$repo" && sha256sum -c --quiet -)
+        for f in $(awk '!/^#/ {print $4}' "$lock"); do
+            cp "$repo/$f" "$O/"
+        done
+    done
     {
         echo "# stone: packages from Droidian's next snapshot (rootfs/next-debs.lock)."
         echo "# Droidian's 10-droidian pins o=Droidian at 1002; this keeps these versions."
-        awk 'NR == FNR { if (!/^#/) own[$1] = 1; next }
+        # shellcheck disable=SC2086
+        cat "$HERE/stone-debs.lock" $ADDON_LOCKS |
+            awk '!/^#/ {print $1}' > "$W/tmp/own-packages"
+        awk 'NR == FNR { own[$1] = 1; next }
              !/^#/ && !($1 in own) {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1003\n", $1, $2}' \
-            "$HERE/stone-debs.lock" "$HERE/next-debs.lock"
+            "$W/tmp/own-packages" "$HERE/next-debs.lock"
         echo
         echo "# stone's own builds (rootfs/stone-debs.lock, rootfs/patches/README.md)."
         awk '!/^#/ {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1003\n", $1, $2}' "$HERE/stone-debs.lock"
+        echo
+        echo "# droidian-graphics-addon, droidian-android-addon and PocketDesk (rootfs/graphics-addon-debs.lock,"
+        echo "# rootfs/android-addon-debs.lock, rootfs/pocketdesk-debs.lock), above the rest."
+        # shellcheck disable=SC2086
+        awk '!/^#/ {printf "\nPackage: %s\nPin: version %s\nPin-Priority: 1005\n", $1, $2}' $ADDON_LOCKS
     } > "$O/50-stone-next"
     RECIPE=stone/stone.yaml
 else

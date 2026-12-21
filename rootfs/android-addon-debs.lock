@@ -1,0 +1,20 @@
+# droidian-android-addon (github.com/alpha-liu-01/droidian-android-addon, commit 1c7fe37): Android apps
+# (Andromeda), its Settings panel, tile and GNOME Software integration, and the setup
+# that adapts the generic Android image to this phone's vendor at each start (it replaces
+# andromeda-config-stone). Its lock/addon-debs.lock without -dev packages and
+# andromeda-vndk-compat-30 (this vendor is VNDK 34). rootfs/build.sh checks the files in
+# $ANDROID_ADDON_REPO (default the addon's out/repo on the build drive) against these
+# SHA256s, installs them with stone's own builds and pins them at 1005.
+# Format: name version sha256 filename.
+andromeda-images 16.0+lineage23.2.20261217+stone16 31783f9f5c50ba9239b6d5202c727e47b4b0b751744288bbe475ca5a65c195b0 andromeda-images_16.0+lineage23.2.20261217+stone16_arm64.deb
+andromeda-vndk-compat-34 1 86493b3f2c831d25bfdf78ec602fad19b346de63ba409be0f5179da7fe4b3d88 andromeda-vndk-compat-34_1_arm64.deb
+andromeda 0~git20261212.a475293+stone15+andr1 3c0450663172340ae5f32c34e3324d96d6a031ad4bee0db89e553ed6b434bfa6 andromeda_0~git20261212.a475293+stone15+andr1_all.deb
+andromedafs 0~git20261206.c3312ad+stone3 e1c116306e6088f3a66e753f2d707448c5fb350c444cc900fb3315024a81b872 andromedafs_0~git20261206.c3312ad+stone3_arm64.deb
+droidian-android-addon 2 2bf46b45964ad1252b07e012310083d4865d8e088689c927cdb80b895139251a droidian-android-addon_2_all.deb
+droidian-android-config 2 e2e4f4ffeb4acd8b19b07b93dca1ab7c28165fa4b0d3a9b7193b5f41d471ee1d droidian-android-config_2_all.deb
+gnome-control-center-data 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 a2a202637b0cf32b3183bddf83f6a9b89577b9277eceab66499aa36dfe35222d gnome-control-center-data_48.2-1~git20250927161056.64a9027.101.updates+stone2_all.deb
+gnome-control-center 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 4bec10bae8c587f13b3caefdf00a8f3b85694218857c61e0528ca716dae28cca gnome-control-center_48.2-1~git20250927161056.64a9027.101.updates+stone2_arm64.deb
+gnome-software-plugin-android 1.0.0~git20261206.492f593+stone1 4ca385639d1e826ec10479006daed589a49538e82c3a7f4d853a9bd1f306b2b5 gnome-software-plugin-android_1.0.0~git20261206.492f593+stone1_arm64.deb
+phosh-android-quick-setting 2 5d5994d296fdae7338d11e34cf28859e24f47a4b22e0f22c865a94206286d7eb phosh-android-quick-setting_2_arm64.deb
+python3-gbinder 1.3.1+stone2 e00f48342159374ea8bb56608a31c84fbc188d622b3ad7d7144e14866f5fdfe5 python3-gbinder_1.3.1+stone2_arm64.deb
+store-provider 0~git20261206.3fba506+stone2 eebdea65d4cf3fee518ab3d7ed780ed20243345cdd1aefd708e3f4e4e1104446 store-provider_0~git20261206.3fba506+stone2_all.deb

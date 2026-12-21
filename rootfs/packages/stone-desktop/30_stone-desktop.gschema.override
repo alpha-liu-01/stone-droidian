@@ -1,6 +1,0 @@
-# stone-desktop: the external desktop's default extensions (docs/desktop-convergence.md,
-# "Polishing 2"): the system tray (AppIndicator) and a dock (Dash to Dock), both
-# recommended by the package. Phosh doesn't read this key, so the phone is unaffected.
-# A list set by the user (Extension Manager, Extensions) takes precedence.
-[org.gnome.shell]
-enabled-extensions=['ubuntu-appindicators@ubuntu.com', 'dash-to-dock@micxgx.gmail.com', 'stone-desktop@stone-droidian']

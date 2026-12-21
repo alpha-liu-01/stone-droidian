@@ -1,6 +1,0 @@
-[Plugin]
-Id=@name@
-Name=Refresh Rate Quick Setting
-Types=quick-setting;
-Comment=Switch the display between 120 Hz and 60 Hz
-Plugin=@plugins_dir@/libphosh-plugin-@name@.so

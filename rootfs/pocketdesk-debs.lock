@@ -1,0 +1,21 @@
+# PocketDesk's phone side (github.com/alpha-liu-01/pocketdesk, v2, commit a5694dc): the
+# external desktop (GNOME Shell nested beside Phosh, FuriLabs' mutter and
+# gnome-shell ported to 48, +pdN), streamed by the phone's hardware encoder to a
+# PocketDesk receiver over USB, its phosh tile, the desktop apps, and Chromium
+# with the phone's hardware video decoder (chromium-droidmedia). Its
+# lock/phone-debs.lock without the build-only and unused packages
+# (libmutter-16-dev, libmutter-test-16, mutter-16-tests, mutter,
+# gnome-shell-extension-prefs). rootfs/build.sh checks the files in
+# $POCKETDESK_REPO (default the repository's out/repo; the same packages as the
+# v2 release's pocketdesk-phone-repo-2.tar) and pins them at 1005.
+chromium-droidmedia 156.0.8078.47+pd3 5a22907673271d12902b68c37ef795186bf134691196c76471373aa0d895bf67 chromium-droidmedia_156.0.8078.47+pd3_arm64.deb
+droidian-pocketdesk-addon 7 bdcf951205aa069cc20562ea38ed9dddb7f72c375e8ca080379eddae050427a9 droidian-pocketdesk-addon_7_all.deb
+gir1.2-mutter-16 48.4-2+pd2 19f15b91a4cd8f3ab957348e5775e966070e334d9ae3747df076c665c9a5ce7f gir1.2-mutter-16_48.4-2+pd2_arm64.deb
+gnome-shell-common 48.4-1+pd3 e73a5de02e28e91e13824c7ea5c3e1dcba085f7fc948c2cdf5bcc1c55a07bab0 gnome-shell-common_48.4-1+pd3_all.deb
+gnome-shell 48.4-1+pd3 5a5217e332891d6391307a5de8acf14b2cf5737e4891f51d1b15eab02d06d920 gnome-shell_48.4-1+pd3_arm64.deb
+libmutter-16-0 48.4-2+pd2 922fa6a1696f070d2da06f21a9ac47cd5d4d687dade02dd4095fe674e1268a3e libmutter-16-0_48.4-2+pd2_arm64.deb
+mutter-common-bin 48.4-2+pd2 85d76f8370eb8b0ca28735a2446f359aa588d180d4732810813612062fc49eac mutter-common-bin_48.4-2+pd2_arm64.deb
+mutter-common 48.4-2+pd2 ace2d1dc391bba851a6756f715b98ab09b3a31c4686eb356a5139fb46fbe33d8 mutter-common_48.4-2+pd2_all.deb
+phosh-pocketdesk-quick-setting 5 299dfe35a84a7ddc7bc2595fb9a53e0cd45d3ffb5dfaf82e050ff3c087d89eda phosh-pocketdesk-quick-setting_5_arm64.deb
+pocketdesk-desktop-apps 3 091567d4f15066b05d182c0e1640df1c1773e1c89b96367b75096a74a23d1b8a pocketdesk-desktop-apps_3_all.deb
+pocketdesk-phone 6 ee30ed18665d834840a94989a3df3a4659a10618d01ccf8b868870bb63f84370 pocketdesk-phone_6_arm64.deb

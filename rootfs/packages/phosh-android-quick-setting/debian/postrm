@@ -1,9 +1,0 @@
-#!/bin/sh
-set -e
-# phosh scans its plugin folder with GIO, which keeps a giomodule.cache there
-D=/usr/lib/aarch64-linux-gnu/phosh/plugins
-Q=/usr/lib/aarch64-linux-gnu/glib-2.0/gio-querymodules
-if [ -x "$Q" ] && [ -d "$D" ]; then
-    "$Q" "$D" || true
-fi
-#DEBHELPER#

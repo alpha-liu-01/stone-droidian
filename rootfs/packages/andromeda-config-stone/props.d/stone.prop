@@ -1,5 +1,0 @@
-# stone (SM6375 "holi"): read by Qualcomm's Codec2 store for its target's spec
-# (/vendor_extra/etc/media_holi/video_system_specs.json)
-vendor.media.target_variant=_holi
-# ffmpeg's video codecs after Qualcomm's, as fallbacks for formats Qualcomm lacks (AV1)
-debug.ffmpeg-codec2.rank.video=0x200
