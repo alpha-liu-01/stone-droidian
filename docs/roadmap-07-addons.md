@@ -104,8 +104,22 @@ The three locks here moved with them. On stone (2026-12-21), the three packages 
 - The test window: `ngl` 119.4 fps, `cairo` 119.7 (median 8.33 ms for both). `gl`, four runs of 8–15 s: 115.4 to 116.0 fps (median 8.33, p90 8.68–8.77), against 119.5 at +gfx3. About 3 % of its frames now miss a vsync. The session sets `GSK_RENDERER=gl`, so that is what apps get. Without it, GTK 4.18 picks `ngl` (119.7). Which of the changes since +gfx3 costs this (0007, or phoc +gfx2) wasn't looked into: telling them apart means installing each alone. The Nothing Phone wasn't connected to compare.
 - The session crash wasn't reproduced on stone: no app that triggers it was tried here. Its stack on spacewar is the one of stone's open crash (`docs/roadmap-05-hardware.md` item 16, "Still open": `eglDestroyImageKHR` into `libgsl.so`, on a freed small heap block). So that crash is probably the same bug, but stone never reproduced it, so that is not confirmed. The README says so.
 
+## 6. Release 2026.12.21
+
+- **The image** (`sh rootfs/build.sh release`, 2026-12-21, 20:14–20:51): `db0da0163a78b2895cd4be5e5708d6c673487479229a02cfe3f7f7beac6981de`, 7144996864 bytes, built 01:51Z. The 2026.12.19 image is kept as `out/stone-droidian-rootfs-release-2026.12.19.img`. Checked with `debugfs`:
+  - no ssh keys and an empty machine ID;
+  - `build-info.txt` says "release build" and lists 29 addon packages;
+  - every locked package is installed at its version: stone 29, graphics 12, Android 12, PocketDesk 11;
+  - none of the packages the addons replaced (andromeda-config-stone, stone-desktop, stone-desktop-apps, chromium-stone, the two stone tiles) is installed, and neither is WirePlumber, whose user unit is masked;
+  - the pin file pins the 35 addon packages at 1005 and stone's 29 plus 13 of Droidian's next snapshot at 1003. There are no addon apt sources;
+  - none of the retired overlay files is there. Stone's power-saver override has no `devfreq-blacklist` key;
+  - the addons' units are enabled: the GPU governor and memory reserve (multi-user), the refresh rate (through phosh's `Wants=`), `droidian-android-host`, the tiles' enable services and `pocketdesk-power-restore` (user, default.target).
+- **Dry run** (`bash tools/release.sh 2026.12.21 --local`): xz took 70 s, and the image compresses to 2031367100 bytes, 116 MB under GitHub's limit, so it ships as one file. `SHA256SUMS` checked, and the `.xz` unpacks to `db0da016…`. `notes.md` includes `docs/releases/2026.12.21.md` and names the addons in its sources. The folder was deleted before the real run.
+- The boot image is unchanged (`49ae0362…`).
+- Not done: a fresh flash of this image. The phone runs the same packages, moved in place (sections 2 and 5).
+
 ## Still to do
 
-- The release image built from these locks (2026.12.21), checked as the release images are.
+- Release 2026.12.21: commit and push, then `bash tools/release.sh 2026.12.21` (a draft), and publish it.
 - `gl` at 116 fps against 119.5 at +gfx3 (section 5): find which change costs it.
 - The phone's apt sources point at `~/addon-repos` (the test copies). Keep them for updates, or take them out.
