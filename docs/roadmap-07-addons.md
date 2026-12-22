@@ -89,8 +89,23 @@ The figures before the addons are from `docs/roadmap-05-hardware.md` (the presen
 - `tools/android-release.sh` now releases only the image package (`andromeda-images`) and its source. Andromeda and the rest ship with droidian-android-addon.
 - README, the install guide (PocketDesk's settings), NOTICE and `rootfs/patches/README.md` are updated.
 
+## 5. The fixes from spacewar (wlroots +gfx6, phoc +gfx2, droidian-android-config 3)
+
+Committed on the Nothing Phone (spacewar-droidian `d977f92`; droidian-graphics-addon `dd3417f`, droidian-android-addon `7b8224d`):
+
+- **wlroots +gfx6:** patch 0006 as at +gfx3 (byte for byte), and 0007: one texture and EGLImage per Android buffer, kept for the buffer's life. Before, a new one was made on every commit, about 700 a second with Android apps on screen.
+- **phoc +gfx2:** upstream's idle-inhibit fix (`ad8fc0e`). An inhibitor destroyed during phoc's D-Bus call left its listener in freed memory. Android apps that toggle keep-screen-on quickly crashed the session on spacewar, in Adreno's `libgsl.so`.
+- **droidian-android-config 3:** when Halium's init can't restart the camera provider after the composer restarts (spacewar: "createProcessGroup ... Read-only file system"), it is killed from the host.
+
+The three locks here moved with them. On stone (2026-12-21), the three packages were installed in place (a clean simulation: 3 upgraded, nothing removed), then phosh was restarted:
+
+- phoc measured 8.356 ms once, at its start.
+- The camera provider restarted at 20:09:59, two seconds after the new composer (20:09:57). The refresh works here after a session restart. Whether it was init's restart or the host's kill wasn't read: the service's journal needs root.
+- The test window: `ngl` 119.4 fps, `cairo` 119.7 (median 8.33 ms for both). `gl`, four runs of 8–15 s: 115.4 to 116.0 fps (median 8.33, p90 8.68–8.77), against 119.5 at +gfx3. About 3 % of its frames now miss a vsync. The session sets `GSK_RENDERER=gl`, so that is what apps get. Without it, GTK 4.18 picks `ngl` (119.7). Which of the changes since +gfx3 costs this (0007, or phoc +gfx2) wasn't looked into: telling them apart means installing each alone. The Nothing Phone wasn't connected to compare.
+- The session crash wasn't reproduced on stone: no app that triggers it was tried here. Its stack on spacewar is the one of stone's open crash (`docs/roadmap-05-hardware.md` item 16, "Still open": `eglDestroyImageKHR` into `libgsl.so`, on a freed small heap block). So that crash is probably the same bug, but stone never reproduced it, so that is not confirmed. The README says so.
+
 ## Still to do
 
-- Commit droidian-graphics-addon (patch 0006, wlroots +gfx3, its lock), and move spacewar-droidian's `rootfs/graphics-addon-debs.lock` to +gfx3.
-- A root filesystem built from the new locks, and checked as the release images are.
+- The release image built from these locks (2026.12.21), checked as the release images are.
+- `gl` at 116 fps against 119.5 at +gfx3 (section 5): find which change costs it.
 - The phone's apt sources point at `~/addon-repos` (the test copies). Keep them for updates, or take them out.

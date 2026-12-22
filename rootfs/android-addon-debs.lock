@@ -1,4 +1,4 @@
-# droidian-android-addon (github.com/alpha-liu-01/droidian-android-addon, commit 1c7fe37): Android apps
+# droidian-android-addon (github.com/alpha-liu-01/droidian-android-addon, commit 7b8224d): Android apps
 # (Andromeda), its Settings panel, tile and GNOME Software integration, and the setup
 # that adapts the generic Android image to this phone's vendor at each start (it replaces
 # andromeda-config-stone). Its lock/addon-debs.lock without -dev packages and
@@ -11,7 +11,7 @@ andromeda-vndk-compat-34 1 86493b3f2c831d25bfdf78ec602fad19b346de63ba409be0f5179
 andromeda 0~git20261212.a475293+stone15+andr1 3c0450663172340ae5f32c34e3324d96d6a031ad4bee0db89e553ed6b434bfa6 andromeda_0~git20261212.a475293+stone15+andr1_all.deb
 andromedafs 0~git20261206.c3312ad+stone3 e1c116306e6088f3a66e753f2d707448c5fb350c444cc900fb3315024a81b872 andromedafs_0~git20261206.c3312ad+stone3_arm64.deb
 droidian-android-addon 2 2bf46b45964ad1252b07e012310083d4865d8e088689c927cdb80b895139251a droidian-android-addon_2_all.deb
-droidian-android-config 2 e2e4f4ffeb4acd8b19b07b93dca1ab7c28165fa4b0d3a9b7193b5f41d471ee1d droidian-android-config_2_all.deb
+droidian-android-config 3 ac8003fa451fe40cda93891317f3ddfcdbdbfd9e738f5d23b1cdbd6801eee5b4 droidian-android-config_3_all.deb
 gnome-control-center-data 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 a2a202637b0cf32b3183bddf83f6a9b89577b9277eceab66499aa36dfe35222d gnome-control-center-data_48.2-1~git20250927161056.64a9027.101.updates+stone2_all.deb
 gnome-control-center 1:48.2-1~git20250927161056.64a9027.101.updates+stone2 4bec10bae8c587f13b3caefdf00a8f3b85694218857c61e0528ca716dae28cca gnome-control-center_48.2-1~git20250927161056.64a9027.101.updates+stone2_arm64.deb
 gnome-software-plugin-android 1.0.0~git20261206.492f593+stone1 4ca385639d1e826ec10479006daed589a49538e82c3a7f4d853a9bd1f306b2b5 gnome-software-plugin-android_1.0.0~git20261206.492f593+stone1_arm64.deb

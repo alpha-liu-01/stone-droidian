@@ -32,7 +32,7 @@ Tested on one `sunstone_cn` unit (Redmi Note 12 5G, China) in December 2026.
 **Known issues:**
 - Only SIM slot 1 is used: with both slots on, ModemManager got the empty one ([hardware log](docs/roadmap-05-hardware.md), items 2 and 25).
 - No deep sleep: the phone stays awake with the screen off, at the low standby current above.
-- Rarely, the compositor crashes inside the Adreno driver while Android is running, and the session restarts. The cause is unknown (item 16).
+- Rarely, the compositor crashed inside the Adreno driver while Android was running, and the session restarted (`docs/roadmap-05-hardware.md`, item 16). On the Nothing Phone the same crash was heap corruption from phoc's idle-inhibit code, fixed in phoc since 2026.12.21. It was never reproducible on stone, so the fix is not confirmed here.
 - Firefox decodes video in software. Android apps decode H.264, HEVC and VP9 in hardware, and so does Chromium on the external desktop for H.264 and VP9 (chromium-droidmedia); AV1 has no hardware decoder on this chip.
 - The battery's time-left estimate jumps around.
 - The external desktop: once, the compositor crashed as the desktop was being stopped, and the phone's session restarted; it didn't happen again in 12 tries. Android apps open on the phone's screen only, and aren't listed on the external desktop. The phone's video hardware is shared by the external desktop's stream and any video played (see the install guide).

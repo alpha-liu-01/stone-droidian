@@ -97,8 +97,9 @@ The default user is \`droidian\` with the password \`1234\`: change it after the
 
 **Sources.**
 - Kernel: [alpha-liu-01/android_kernel_xiaomi_sm6375](https://github.com/alpha-liu-01/android_kernel_xiaomi_sm6375/tree/boot-$boot_sum), tag \`boot-$boot_sum\` (crDroid's 14.0 kernel with this port's patches, \`kernel/patches/\`).
-- This repository at \`$TAG\`: the boot image's init, the root filesystem recipe and its overlay, and the patches for the rebuilt Droidian packages (\`rootfs/patches/README.md\` names each one's upstream commit).
-- Android app support (Andromeda, its images): [alpha-liu-01/andromeda releases](https://github.com/alpha-liu-01/andromeda/releases), with their source archive.
+- This repository at \`$TAG\`: the boot image's init, the root filesystem recipe and its overlay, and the patches for stone's own rebuilt Droidian packages (\`rootfs/patches/README.md\` names each one's upstream commit).
+- The addons, at the commits named in \`rootfs/*-addon-debs.lock\` and \`rootfs/pocketdesk-debs.lock\`: [droidian-graphics-addon](https://github.com/alpha-liu-01/droidian-graphics-addon) (wlroots, phoc, phosh, Xwayland, Turnip), [droidian-android-addon](https://github.com/alpha-liu-01/droidian-android-addon) (Andromeda and its integration) and [PocketDesk](https://github.com/alpha-liu-01/pocketdesk) (the external desktop, Chromium with droidmedia), each with its patches.
+- The Android image: [alpha-liu-01/andromeda releases](https://github.com/alpha-liu-01/andromeda/releases), with its source archive.
 - Everything else is Droidian's and Debian's packages unchanged, from their archives.
 
 Licences: this repository's own files MIT; the kernel and its patches GPL-2.0; the files from stone-ut GPL-3.0 (\`NOTICE\` lists them); the other parts of the images their own.

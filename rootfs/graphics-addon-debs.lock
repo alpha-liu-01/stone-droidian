@@ -1,18 +1,19 @@
-# droidian-graphics-addon (github.com/alpha-liu-01/droidian-graphics-addon): the graphics
+# droidian-graphics-addon (github.com/alpha-liu-01/droidian-graphics-addon, commit dd3417f): the graphics
 # stack that started in this port (wlroots, phoc, phosh, Xwayland with stone's patches,
 # Turnip, the refresh-rate tile, the GPU governor, phosh's nice limit, the free-memory
-# reserve, zink-run), built in its arm64 container. Its lock/addon-debs.lock (wlroots +gfx3:
-# the measured vsync period that works with this phone's jittered timestamps;
-# docs/roadmap-07-addons.md) without the -dev, -examples, gir and libphosh packages (nothing
+# reserve, zink-run), built in its arm64 container. Its lock/addon-debs.lock (wlroots +gfx6:
+# the measured vsync period that works with this phone's jittered timestamps,
+# docs/roadmap-07-addons.md, and one texture per Android buffer; phoc +gfx2: upstream's
+# idle-inhibit fix for session crashes from Android apps) without the -dev, -examples, gir and libphosh packages (nothing
 # here uses them). rootfs/build.sh checks the files in $ADDON_REPO (default the addon's
 # out/repo on the build drive) against these SHA256s, installs them with stone's own builds
 # and pins them at 1005. Format: name version sha256 filename.
 droidian-graphics-addon 2 0b66b360742ab0aced307928e91331a211bcc1d94f61cf5f1562e1123ce96eac droidian-graphics-addon_2_all.deb
 droidian-graphics-config 2 8c2028e7a49815f14a685a48c48f4b2f6d9d9c2068a2e9f7b212d00578a49677 droidian-graphics-config_2_all.deb
 droidian-graphics-tools 2 c87c06052a12dc3aa42e0a9c07181659227e6a252b99752e7cc9622f4a99f1ae droidian-graphics-tools_2_all.deb
-libwlroots12a 0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+gfx3 7d6a64f7c0ec360a98bcacc1b0a7c530714597bfd403406b31eca950eef180c9 libwlroots12a_0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+gfx3_arm64.deb
+libwlroots12a 0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+gfx6 092f03811080b5ee27a3f184175e2b5ad74fb11aa7b0ba474d482afbe71d0575 libwlroots12a_0.17.4-1~git20250516211552.bbe45e2.next.backport.0.18+gfx6_arm64.deb
 mesa-vulkan-turnip-kgsl 26.3.1-1~gfx1 d0e196a09d1d37bb9c5505298839e53da8fa7706b56398b420b4e8d2a732e09c mesa-vulkan-turnip-kgsl_26.3.1-1~gfx1_arm64.deb
-phoc 0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+gfx1 fa26c18e40afd4ec3008a5acaa1a5dd87bef537f2a1c031edd72f362ae7bf5b4 phoc_0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+gfx1_arm64.deb
+phoc 0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+gfx2 29a3a44d533b5e4457ebf042631bd5a9cb75a915aee6e13d117d10d437c99540 phoc_0.47.0-1~git20250520212245.98211ea.next.phosh.0.47+gfx2_arm64.deb
 phosh-common 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+gfx1 c4ff3e7146fddeadc2b68d21a9e492f26d09ab718650d4013233fcb6fc15f3dd phosh-common_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+gfx1_all.deb
 phosh-mobile-tweaks 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+gfx1 0dbe8052f0ec2443da55594b945f9856831e29efcd4c45dfecedcd95407b27d5 phosh-mobile-tweaks_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+gfx1_all.deb
 phosh-plugins 0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+gfx1 d65e2facf9ffead06657efc858774a38081e4e8c1b0a342fddd2035d194fa48c phosh-plugins_0.49.0+git20250824213429.cf38ab5.next.phosh.0.49+gfx1_arm64.deb
